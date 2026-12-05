@@ -4,6 +4,12 @@
 
 你只需要提供模型对应的游戏材质 JSON 和贴图目录，点「扫描」，再点「一键配置并渲染」，就能得到一个可以继续编辑的 .blend 工程和一张预览图。之后导入动作、烘焙物理、摆相机、渲染视频，都按平常的 MMD 流程来。
 
+![仿ZZZ渲染 · MMD 效果封面](docs/images/banner.jpg)
+
+| 伊芙琳 | 耀嘉音 | 维琳娜 |
+|:---:|:---:|:---:|
+| ![伊芙琳](docs/images/evelyn.jpg) | ![耀嘉音](docs/images/astra.jpg) | ![维琳娜](docs/images/velina.jpg) |
+
 > 本项目是同人性质的非官方项目，与米哈游无关。仓库不含任何角色模型、游戏贴图或游戏数据。
 
 当前版本 0.3.1，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
@@ -23,6 +29,8 @@
 - **逐槽背面剔除。** 每个槽可设自动 / 开 / 关，用来处理双面的头发、裙摆和内衬。
 - **法线朝内检测。** 对保留原材质的槽，如果法线整体朝内（原材质会渲染成黑色），会提示并自动改用几何法线渲染。
 - **回退点与兼容预检。** 配置前预检 MMD Tools 兼容性并调用原生「按材质分离」（支持 MMD Tools 4.5.x 保留原始 `custom_normal`），核对顶点、权重、形态键、UV 与自定义法线是否一致；每个阶段都会写一个完整的回退 .blend。原骨骼、动作入口和材质 Morph 保持可用。
+
+![面部 SDF、鼻线与屏幕空间边缘光细节](docs/images/closeup.jpg)
 
 ## 环境要求
 
@@ -125,6 +133,6 @@ blender --factory-startup -b --python tests/blender/blender_zip_install.py -- /�
 
 ## 开发方式
 
-本插件的代码、测试与文档由 [dsh（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 驱动的 AI 编程代理完成，使用的模型有 Opus 5.5、Sonnet 5.5、GPT 6.1 Sol 和 DeepSeek V4.1 Flash。作者负责需求、方向与验收。
+本插件的代码、测试与文档由 [dsh（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 及 Antigravity（Gemini）驱动的 AI 编程代理完成，使用的模型有 Opus 5.5、Sonnet 5.5、GPT 6.1 Sol、DeepSeek V4.1 Flash 和 Gemini。作者负责需求、方向与验收。
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

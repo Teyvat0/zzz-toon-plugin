@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Surface wiring for ZZZ_Toon_Core: textures + JSON parameters -> core inputs.
 
 materials.build_material creates the nodes and texture images; this module owns the
@@ -7,12 +8,12 @@ import bpy
 from .toon_lib import G
 from . import toon_build, toon_maps
 
-VERSION = '4'
+VERSION = '5'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
 FACE_GLOW, FACE_TERMINATOR = 0.3, (1.0, 0.78, 0.70, 1.0)
-STOPS = (0.0, 0.19, 0.39, 0.59, 0.79)   # floor(R*5) = 0..4 -> id = 4 - f
+STOPS = (0.0, 0.2, 0.4, 0.6, 0.8)   # floor(clamp(R*5, 0, 4)) = 0..4 -> id = 4 - f
 
 # JSON-driven parameters (name = JSON key without the leading underscore) and their defaults
 DEFAULTS = {'Color': (1.0, 1.0, 1.0, 1.0), 'NoseLineHoriDisp': 0.92, 'NoseLineLkDnDisp': 0.62}
@@ -33,13 +34,29 @@ def suffix(index):
     return str(index) if index > 1 else ''
 
 
+def _find_owned_group(role, owner):
+    for ng in bpy.data.node_groups:
+        if ng.bl_idname == 'ShaderNodeTree' and ng.get('zzz_toon_role') == role and ng.get('zzz_owner') == owner:
+            return ng
+    cand = bpy.data.node_groups.get(role)
+    if cand is not None and cand.get('zzz_owner') in (None, owner):
+        return cand
+    return None
+
+
 def core_groups(owner):
-    """Build (or reuse) the shared ZZZ_Toon_Core / ZZZ_Toon_Maps groups for this run."""
+    """Build (or reuse) the shared ZZZ_Toon_Core / ZZZ_Toon_Maps groups for this owner without overwriting others."""
     pair = []
     for module in (toon_build, toon_maps):
-        tree = bpy.data.node_groups.get(module.NAME)
+        tree = _find_owned_group(module.NAME, owner)
         if tree is None or tree.get('zzz_toon_version') != VERSION or tree.get('zzz_owner') != owner:
-            tree = module.build()
+            if tree is None:
+                # Avoid clobbering an existing group belonging to a different owner
+                reuse = bpy.data.node_groups.get(module.NAME) is None
+                tree = module.build(name=module.NAME, reuse_existing=reuse)
+            else:
+                tree = module.build(name=tree.name, reuse_existing=True)
+            tree['zzz_toon_role'] = module.NAME
             tree['zzz_toon_version'], tree['zzz_owner'] = VERSION, owner
             tree.use_fake_user = True
         pair.append(tree)
@@ -95,8 +112,8 @@ def wire_caps(tree, c, mp, caps):
         return
     g = G(tree)
     x0, y0 = c.location.x, c.location.y
-    # id 1.0 would land in segment 5 and 8-bit dither flips it to 4: clamp so the top segment is stable
-    f = g.math('MINIMUM', g.math('FLOOR', g.math('MULTIPLY', mp.outputs['ID'], 5.0, x=x0 - 500, y=y0 - 600), 0.0, x=x0 - 400, y=y0 - 600), 4.0, x=x0 - 350, y=y0 - 600)
+    # id 1.0 would land in segment 5 and 8-bit dither flips it to 4: clamp to [0, 4]
+    f = g.math('MINIMUM', g.math('MAXIMUM', g.math('FLOOR', g.math('MULTIPLY', mp.outputs['ID'], 5.0, x=x0 - 500, y=y0 - 600), x=x0 - 400, y=y0 - 600), 0.0, x=x0 - 380, y=y0 - 600), 4.0, x=x0 - 350, y=y0 - 600)
     col = alp = mod = None
     for k, (suf, t, tint, a, mode) in enumerate(caps):
         y = y0 - 700 - 200 * k
@@ -117,15 +134,14 @@ def wire_caps(tree, c, mp, caps):
 def _tints(g, core, maps, p, tex, dom, x, y):
     """Per-material-id shade colours (body) or the skin pair (face)."""
     has_id = dom == 3 and tex.get('data')
-    idf = maps.outputs['ID'] if has_id else 0.0
     core.inputs['Shallow Tint'].default_value = p['ShallowColor5']
     core.inputs['Deep Tint'].default_value = p['ShadowColor5']
     if has_id:
+        idf = maps.outputs['ID']
         g.L(g.math('LESS_THAN', idf, 0.2, x=x - 150, y=y + 700), core.inputs['Skin Mask'])
-    if dom == 3:
         g.L(ramp(g, idf, p, 'ShallowColor', x - 150, y + 300), core.inputs['Shallow Tint'])
         g.L(ramp(g, idf, p, 'ShadowColor', x - 150, y + 500), core.inputs['Deep Tint'])
-    if dom == 1:
+    elif dom == 1:
         core.inputs['Skin Mask'].default_value = 1.0
         core.inputs['Shallow Tint'].default_value = p['ShallowColor']
         core.inputs['Deep Tint'].default_value = p['ShadowColor']
@@ -138,14 +154,17 @@ def _face(g, core, p, tex, x, y):
     core.inputs['Nose Down'].default_value = p['NoseLineLkDnDisp']
     if tex.get('light'):
         g.L(tex['light'].outputs['Alpha'], core.inputs['Face Mask'])
-    edges = []
-    for key, name in (('light', 'Face SDF'), ('data', 'Face SDF Mirror')):
-        sp = g.n('ShaderNodeSeparateColor', x - 300, y - 300)
-        g.L(tex[key].outputs['Color'], sp.inputs[0])
-        g.L(sp.outputs[0], core.inputs[name])
-        edges.append(sp.outputs[1])
-    g.L(edges[0], core.inputs['Face Edge'])
-    g.L(edges[1], core.inputs['Face Edge Mirror'])
+    for key, sdf_name, edge_name, dy in (
+        ('light', 'Face SDF', 'Face Edge', -300),
+        ('data', 'Face SDF Mirror', 'Face Edge Mirror', -450),
+    ):
+        node = tex.get(key)
+        if node is None:
+            continue
+        sp = g.n('ShaderNodeSeparateColor', x - 300, y + dy)
+        g.L(node.outputs['Color'], sp.inputs[0])
+        g.L(sp.outputs[0], core.inputs[sdf_name])
+        g.L(sp.outputs[1], core.inputs[edge_name])
     core.inputs['Glow Amount'].default_value = FACE_GLOW   # warmer terminator: cheeks/jaw fade pink, not grey-beige
     core.inputs['Terminator Glow'].default_value = FACE_TERMINATOR
 
@@ -173,12 +192,17 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False):
     elif transparent and tex.get('main'):   # glass: live alpha x painted alpha, same chain as eyes
         g.L(tex['main'].outputs['Alpha'], am.inputs[1])
     g.L(am.outputs[0], core.inputs['Alpha'])
-    for key, dst in (('light', 'Light Tex'), ('data', 'Other Data'), ('data2', 'Other Data 2')):
-        if tex.get(key):
-            g.L(tex[key].outputs['Color'], maps.inputs[dst])
-    for name in ('Normal', 'Shade Bias', 'AO', 'Metal', 'Spec Mask'):
-        if dom == 3 or name in ('Shade Bias', 'AO'):
+    # Only Domain 3 (body/hair/wing) feeds tangent-space lightmap & data into Maps
+    if dom == 3:
+        for key, dst in (('light', 'Light Tex'), ('data', 'Other Data'), ('data2', 'Other Data 2')):
+            if tex.get(key):
+                g.L(tex[key].outputs['Color'], maps.inputs[dst])
+        for name in ('Normal', 'Shade Bias', 'AO', 'Metal', 'Spec Mask'):
             g.L(maps.outputs[name], core.inputs[name])
+    else:
+        if tex.get('data2'):
+            g.L(tex['data2'].outputs['Color'], maps.inputs['Other Data 2'])
+        g.L(maps.outputs['AO'], core.inputs['AO'])
     _tints(g, core, maps, p, tex, dom, x, y)
     if dom == 1:
         _face(g, core, p, tex, x, y)

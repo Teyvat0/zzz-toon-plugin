@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Native MMD data access. Never imports PMX, rebinds or generates weights."""
 import importlib
 import sys
@@ -12,7 +13,16 @@ def native():
     for name in dict.fromkeys(names):
         mod = importlib.import_module(name)
         if hasattr(bpy.types.PoseBone, 'mmd_bone'):
-            return mod, importlib.import_module(name + '.core.model').Model
+            model_cls = importlib.import_module(name + '.core.model').Model
+            try:
+                fn_mat = importlib.import_module(name + '.core.material').FnMaterial
+                utils_mod = importlib.import_module(name + '.utils')
+                has_ops = hasattr(bpy.ops, 'mmd_tools') and hasattr(bpy.ops.mmd_tools, 'separate_by_materials')
+            except Exception as exc:
+                raise RuntimeError('当前 MMD Tools 版本接口不兼容，请更新至 Blender 4.x 适配版: ' + str(exc)) from exc
+            if not (hasattr(model_cls, 'findRoot') and hasattr(utils_mod, 'separateByMaterials') and fn_mat and has_ops):
+                raise RuntimeError('当前 MMD Tools 缺少必需接口（findRoot / FnMaterial / separate_by_materials）')
+            return mod, model_cls
     raise RuntimeError('请先安装并启用 MMD Tools，再自行导入 PMX（推荐保留日文骨名、DISPLAY、PHYSICS）')
 
 
@@ -102,49 +112,6 @@ def prepare_universal(context, rig, root, arm, meshes, owner):
     parts, report = separate(context, rig, root, arm, meshes, original_materials(meshes), owner)
     report['bone_ui'] = show_complete_rig(root, arm)
     return parts, report
-
-
-def prepare(context, module, rig, root, arm, meshes, materials, owner):
-    slot_by_pointer = {m.as_pointer(): i for i, m in enumerate(materials)}
-    def slot(mat):
-        if mat.as_pointer() not in slot_by_pointer:
-            raise RuntimeError('拆分出现未知材质')
-        return slot_by_pointer[mat.as_pointer()]
-    before = validation.semantic_slots(meshes, slot)
-    bone_before = validation.skeleton(arm)
-    for mat in materials:
-        mat['zzz_source_slot'] = slot(mat)
-    util = importlib.import_module(module.__name__ + '.utils')
-    for ob in list(meshes):
-        used = {p.material_index for p in ob.data.polygons}
-        if len(used) > 1:
-            util.separateByMaterials(ob)
-    meshes = list(rig.meshes())
-    after = validation.semantic_slots(meshes, slot)
-    if before != after or validation.skeleton(arm) != bone_before:
-        raise RuntimeError('按材质拆分的三角/UV/角法线/权重/形态键或骨架等价检查失败，请使用文件回退')
-    parts = {}
-    for ob in meshes:
-        used = {p.material_index for p in ob.data.polygons}
-        if len(used) != 1:
-            raise RuntimeError('不支持空网格或混合材质 part')
-        index = slot(ob.data.materials[next(iter(used))])
-        if index in parts:
-            raise RuntimeError('同一原始材质对应多个独立网格；首版拒绝自动合并，请回退并使用单个原始 PMX 导入')
-        ob['zzz_slot'] = index
-        ob['zzz_source_name'] = material_name(materials[index])
-        ob['zzz_owner'] = owner
-        ob.name = 'ZZZ_%02d_%s' % (index, ob['zzz_source_name'])
-        parts[index] = ob
-    if set(parts) != set(range(len(materials))):
-        raise RuntimeError('拆分后原始材质槽不完整')
-    return parts, {'semantic_equivalence': True, 'per_slot': before, 'skeleton': bone_before,
-                   'mesh': validation.mesh_state(parts), 'bone_ui': show_complete_rig(root, arm)}
-
-
-def archive_duplicates(parts, rows):
-    """Retired rounded-position archive entry; never trust it as a hide proof."""
-    raise RuntimeError('旧版位置近似归档已停用；只允许当前 auto_mapping 的完整独立 MME_DUPLICATE_OFF 证明')
 
 
 def select_root(context, root):

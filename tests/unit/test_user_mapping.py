@@ -93,6 +93,42 @@ class UserMappingTests(unittest.TestCase):
             user_mapping.apply_saved(plan(fresh, d))
             self.assertEqual([r.get('transparency') for r in fresh], ['ON', 'OFF', None])
 
+    def test_save_does_not_freeze_unmapped_or_cull_only_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [row(0, 'mapped', stem='A'), row(1, 'unmapped', keep=True), row(2, 'cull_only', keep=True)]
+            rows[2]['cull'] = 'OFF'
+            user_mapping.choose(rows[0], 'A')
+            names = {r['slot']: r['name'] for r in rows}
+            user_mapping.save(d, rows, names)
+            saved = json.loads((Path(d) / user_mapping.FILE).read_text(encoding='utf-8'))
+            slots = {item['slot']: item for item in saved['slots']}
+            self.assertIn(0, slots)
+            self.assertNotIn(1, slots)
+            self.assertIn(2, slots)
+            self.assertFalse(slots[2]['keep_original'])
+
+            fresh = [row(0, 'mapped', keep=True), row(1, 'unmapped', keep=True), row(2, 'cull_only', keep=True)]
+            p = plan(fresh, d)
+            user_mapping.apply_saved(p)
+            self.assertEqual(fresh[0]['stem'], 'A')
+            self.assertFalse(fresh[1].get('user_selected'))
+            self.assertEqual(fresh[2]['cull'], 'OFF')
+            self.assertFalse(fresh[2].get('user_selected'))
+
+    def test_slot_100_plus_errors_cleared_on_apply(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [row(i, f'm{i}', stem='A') for i in range(106)]
+            rows[105] = row(105, 'm105', keep=True)
+            user_mapping.choose(rows[105], 'A')
+            names = {r['slot']: r['name'] for r in rows}
+            user_mapping.save(d, rows, names)
+            fresh = [row(i, f'm{i}', stem='A') for i in range(106)]
+            fresh[105] = row(105, 'm105', keep=True)
+            p = plan(fresh, d)
+            user_mapping.apply_saved(p)
+            self.assertEqual(p['slot_errors'], [])
+            self.assertEqual(p['errors'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Explicit user decisions for material slots: pick a JSON, or keep the MMD original.
 
 Decisions are plain data (zzz_mapping.json); no character names appear in code.
@@ -5,6 +6,7 @@ A choice must be one of the slot's own offered choices (resource JSONs that have
 can complete from the slot's atlas family, every required map). Nothing is guessed.
 """
 import json
+import re
 from pathlib import Path
 
 FILE = 'zzz_mapping.json'
@@ -42,9 +44,10 @@ def path_for(directory):
 def save(directory, rows, material_names):
     data = {'schema': SCHEMA, 'slots': [
         {'slot': int(r['slot']), 'name': material_names[int(r['slot'])],
-         'keep_original': bool(r.get('keep_original')), 'stem': r.get('stem') or '', 'cull': r.get('cull') or 'AUTO',
+         'keep_original': bool(r.get('keep_original')) and bool(r.get('user_selected')),
+         'stem': r.get('stem') or '', 'cull': r.get('cull') or 'AUTO',
          'transparency': r.get('transparency') or 'AUTO'}
-        for r in rows if r.get('user_selected') or r.get('keep_original')
+        for r in rows if r.get('user_selected')
         or r.get('cull') in ('ON', 'OFF') or r.get('transparency') in ('ON', 'OFF')]}
     target = path_for(directory)
     target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -80,25 +83,33 @@ def apply_saved(plan):
             row = plan['rows'][slot]
             if names[slot] != item.get('name'):
                 raise ValueError('name')
+            flag_changed = False
             if item.get('cull') in ('ON', 'OFF'):
                 row['cull'] = item['cull']
+                flag_changed = True
             if item.get('transparency') in ('ON', 'OFF'):
                 row['transparency'] = item['transparency']
+                flag_changed = True
             if item.get('keep_original'):
                 keep(row)
+                applied += 1
             elif item.get('stem'):
-                if row.get('stem') == item['stem'] and not row.get('keep_original'):
-                    continue
-                choose(row, item['stem'])
-            else:
-                continue
-            applied += 1
+                if row.get('stem') != item['stem'] or row.get('keep_original'):
+                    choose(row, item['stem'])
+                    applied += 1
+                elif flag_changed:
+                    applied += 1
+            elif flag_changed:
+                applied += 1
         except (KeyError, IndexError, ValueError, TypeError, RuntimeError):
             plan['warnings'].append('已保存的映射不再适用，已忽略: 槽 %s / %s' % (item.get('slot'), item.get('name')))
     if applied:
         decided = {r['slot'] for r in plan['rows'] if r.get('stem') or r.get('user_selected')}
+        def _err_slot(msg):
+            m = re.match(r'^(\d+)\s', str(msg))
+            return int(m.group(1)) if m else None
         for key in ('slot_errors', 'errors'):
-            plan[key][:] = [e for e in plan[key] if not (e[:2].isdigit() and int(e[:2]) in decided)]
+            plan[key][:] = [e for e in plan[key] if _err_slot(e) not in decided]
         plan['warnings'].append('已载入 %s：%d 个槽使用用户保存的选择' % (FILE, applied))
         summary = plan.get('summary')
         if summary:

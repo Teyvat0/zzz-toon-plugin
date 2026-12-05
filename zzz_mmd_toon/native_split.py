@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Verified native MMD material separation. No rebind, pruning or color changes.
 
 Temporary integer provenance survives Blender's native Separate operator. Compare
@@ -6,9 +7,13 @@ NEW strict authored-data baseline only after every comparison and Morph migratio
 """
 import hashlib
 import struct
-from collections import Counter
 import bpy
 from . import compat, mmd_adapter, validation
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 def _value(value):
     if hasattr(value,'to_list'):return value.to_list()
@@ -72,13 +77,51 @@ def _shape_meta(me):
         [(k.name,k.relative_key.name if k.relative_key else None,k.value,k.slider_min,k.slider_max,k.mute,k.vertex_group,k.interpolation,k.frame,k.lock_shape) for k in keys.key_blocks])
 
 
-def _vertex_hash(ob,v):
-    h=hashlib.sha256();h.update(struct.pack('<3f',*v.co))
-    weights=sorted((ob.vertex_groups[g.group].name,float(g.weight)) for g in v.groups)
-    h.update(validation.digest(weights).encode('ascii'))
-    if ob.data.shape_keys:
-        for key in ob.data.shape_keys.key_blocks:h.update(struct.pack('<3f',*key.data[v.index].co))
-    return h.digest()
+def _vertex_weights(ob):
+    group_names = [g.name for g in ob.vertex_groups]
+    out = []
+    for v in ob.data.vertices:
+        vg = v.groups
+        out.append(tuple(sorted((group_names[g.group], float(g.weight)) for g in vg)) if len(vg) else ())
+    return out
+
+
+def _mesh_vecs(coll, prop, count, stride, dt):
+    arr = np.empty(count * stride, dtype=dt)
+    if count:
+        coll.foreach_get(prop, arr)
+    return arr.reshape((count, stride)) if stride > 1 else arr
+
+
+def _attribute_fast(attribute, n_items):
+    data_type = attribute.data_type
+    field, _ = validation._ATTRIBUTE_STORAGE[data_type]
+    if data_type == 'BYTE_COLOR':
+        arr = _mesh_vecs(attribute.data, field, n_items, 4, np.float32)
+        scaled = np.rint(arr.astype(np.float64) * 255.0)
+        if n_items and (not np.isfinite(scaled).all() or scaled.min() < 0 or scaled.max() > 255):
+            raise RuntimeError('无效 BYTE_COLOR 作者属性值: ' + attribute.name)
+        return scaled.astype(np.uint8)
+    if data_type == 'INT8':
+        arr = _mesh_vecs(attribute.data, field, n_items, 1, np.int32)
+        if n_items and (arr.min() < -128 or arr.max() > 127):
+            raise RuntimeError('无效 INT8 作者属性值: ' + attribute.name)
+        return arr.astype('<i1')
+    if data_type == 'INT16_2D':
+        arr = _mesh_vecs(attribute.data, field, n_items, 2, np.int32)
+        if n_items and (arr.min() < -32768 or arr.max() > 32767):
+            raise RuntimeError('无效 INT16_2D 作者属性值: ' + attribute.name)
+        return arr.astype('<i2')
+    spec = {
+        'FLOAT': ('<f4', 1), 'INT': ('<i4', 1),
+        'FLOAT_VECTOR': ('<f4', 3), 'FLOAT_COLOR': ('<f4', 4),
+        'BOOLEAN': (np.bool_, 1), 'FLOAT2': ('<f4', 2),
+        'INT32_2D': ('<i4', 2), 'QUATERNION': ('<f4', 4),
+    }.get(data_type)
+    if spec is None:
+        return None
+    dt, stride = spec
+    return _mesh_vecs(attribute.data, field, n_items, stride, dt)
 
 
 def _attribute_values(attribute):
@@ -101,10 +144,15 @@ def _attributes(me, prefix):
     # Exclude only our four precise provenance names. Arbitrary ZZZSplit_* author
     # layers must not become an unguarded namespace escape hatch.
     provenance={prefix+'_'+domain for domain in ('POINT','EDGE','CORNER','FACE')}
+    counts={'POINT':len(me.vertices),'EDGE':len(me.edges),'CORNER':len(me.loops),'FACE':len(me.polygons)}
     result={}
     for a in validation._stable_attributes(me):
         if a.name in provenance:continue
-        if a.domain not in {'POINT','CORNER','EDGE','FACE'}:raise RuntimeError('不支持的作者属性域: '+a.name)
+        if a.domain not in counts:raise RuntimeError('不支持的作者属性域: '+a.name)
+        if np is not None and hasattr(a.data,'foreach_get') and a.data_type not in {'STRING','FLOAT4X4'}:
+            fast=_attribute_fast(a, counts[a.domain])
+            if fast is not None:
+                result[a.name]=(a.domain,a.data_type,fast);continue
         result[a.name]=(a.domain,a.data_type,_attribute_values(a))
     return result
 
@@ -118,49 +166,65 @@ def _uv_meta(me):
 
 def _capture(ob,index,prefix):
     me=ob.data;own={'object':ob,'mesh':me,'keys':me.shape_keys}
+    n_v,n_e,n_l,n_p=len(me.vertices),len(me.edges),len(me.loops),len(me.polygons)
+    if np is None or not hasattr(me.vertices,'foreach_get'):
+        raise RuntimeError('需要 numpy 与 Blender foreach_get 支持以验证拆分等价性')
+    co=_mesh_vecs(me.vertices,'co',n_v,3,'<f4')
+    weights=_vertex_weights(ob)
+    shape_coords=[_mesh_vecs(k.data,'co',n_v,3,'<f4') for k in (me.shape_keys.key_blocks if me.shape_keys else ())]
+    edges=_mesh_vecs(me.edges,'vertices',n_e,2,'<i4')
+    c_v=_mesh_vecs(me.loops,'vertex_index',n_l,1,'<i4')
+    c_e=_mesh_vecs(me.loops,'edge_index',n_l,1,'<i4')
+    f_ls=_mesh_vecs(me.polygons,'loop_start',n_p,1,'<i4')
+    f_lt=_mesh_vecs(me.polygons,'loop_total',n_p,1,'<i4')
+    f_mi=_mesh_vecs(me.polygons,'material_index',n_p,1,'<i4')
+    f_sm=_mesh_vecs(me.polygons,'use_smooth',n_p,1,np.bool_)
+    mat_ptrs=np.array([m.as_pointer() if m is not None else 0 for m in me.materials],dtype=np.int64)
+    f_mat=mat_ptrs[f_mi] if n_p else np.empty(0,dtype=np.int64)
+    # Every UV FLOAT2 CORNER layer's values are already protected bit-exactly by _attributes().
+    # Only record UV layer order when attributes lack them (should never happen in Blender 4.4).
     record={'name':ob.name,'own':own,'state':_object_state(ob,own),'shapes':_shape_meta(me),
-            'vertices':[_vertex_hash(ob,v) for v in me.vertices],
-            'edges':[tuple(e.vertices) for e in me.edges],
-            'corners':[(l.vertex_index,l.edge_index) for l in me.loops],
-            'faces':[(tuple(p.vertices),tuple(p.loop_indices),me.materials[p.material_index],p.use_smooth) for p in me.polygons],
+            'co':co,'weights':weights,'shape_coords':shape_coords,
+            'edges':edges,'c_v':c_v,'c_e':c_e,'f_ls':f_ls,'f_lt':f_lt,'f_mat':f_mat,'f_sm':f_sm,
             'attributes':_attributes(me,prefix),'uv_names':[u.name for u in me.uv_layers],
             'uv_meta':_uv_meta(me),
             'groups':[(g.name,bool(g.lock_weight)) for g in ob.vertex_groups],
             'uv_active':me.uv_layers.active_index,'uv_render':[u.name for u in me.uv_layers if u.active_render],
             'uv_clone':[u.name for u in me.uv_layers if u.active_clone],
-            'uv':{u.name:[tuple(d.uv) for d in u.data] for u in me.uv_layers},
-            'counts':{'POINT':len(me.vertices),'EDGE':len(me.edges),'CORNER':len(me.loops),'FACE':len(me.polygons)},
+            'counts':{'POINT':n_v,'EDGE':n_e,'CORNER':n_l,'FACE':n_p},
             'active_key':ob.active_shape_key_index}
     ob[prefix]=index
     for domain,count in record['counts'].items():
-        a=me.attributes.new(prefix+'_'+domain,'INT',domain);a.data.foreach_set('value',list(range(count)))
+        a=me.attributes.new(prefix+'_'+domain,'INT',domain);a.data.foreach_set('value',np.arange(count,dtype=np.int32))
     return record
 
 
-_STATE={'operator_ran':False,'mmd_tools':'unknown'}
+_STATE = {'operator_ran': False, 'mmd_tools': 'unknown'}
 
 
-def _require(ok,message):
+def _require(ok, message):
     if not ok:
-        hint=compat.environment_hint(_STATE['mmd_tools']) if _STATE['operator_ran'] else ''
-        raise RuntimeError('原生材质分离等价检查失败: '+message+'；请打开00完整回退点'+hint)
+        hint = compat.environment_hint(_STATE['mmd_tools']) if _STATE['operator_ran'] else ''
+        raise RuntimeError('原生材质分离等价检查失败: ' + message + '；请打开00完整回退点' + hint)
 
 
-def separate(context,rig,root,arm,meshes,materials,owner):
+def separate(context, rig, root, arm, meshes, materials, owner):
     """Check the installed MMD Tools first, then run the split; see _separate."""
-    _STATE.update(operator_ran=False,mmd_tools='unknown')
+    _STATE.update(operator_ran=False, mmd_tools='unknown')
     try:
-        module=mmd_adapter.native()[0]
-        _STATE['mmd_tools']=compat.mmd_tools_version(module)
+        module = mmd_adapter.native()[0]
+        _STATE['mmd_tools'] = compat.mmd_tools_version(module)
         # Fail before touching the scene when the installed operator lacks what we rely on.
         compat.separate_kwargs(bpy.ops.mmd_tools.separate_by_materials.get_rna_type().properties.keys())
     except RuntimeError as exc:
-        raise RuntimeError('MMD Tools %s 不兼容，场景未被修改: %s'%(_STATE['mmd_tools'],exc)) from exc
-    try:return _separate(context,rig,root,arm,meshes,materials,owner)
-    finally:_STATE['operator_ran']=False
+        raise RuntimeError('MMD Tools %s 不兼容，场景未被修改: %s' % (_STATE['mmd_tools'], exc)) from exc
+    try:
+        return _separate(context, rig, root, arm, meshes, materials, owner)
+    finally:
+        _STATE['operator_ran'] = False
 
 
-def _separate(context,rig,root,arm,meshes,materials,owner):
+def _separate(context, rig, root, arm, meshes, materials, owner):
     """Actual sidebar-native operator; return parts + verifiable preparation report."""
     prefix='ZZZSplit_'+owner[:12]
     _require(not any(getattr(m,'data_type',None)=='DATA' for m in root.mmd_root.uv_morphs),'旧式UV Morph DATA索引未迁移；请先在独立文件完成原生转换并验证')
@@ -192,27 +256,53 @@ def _separate(context,rig,root,arm,meshes,materials,owner):
         kwargs=compat.separate_kwargs(bpy.ops.mmd_tools.separate_by_materials.get_rna_type().properties.keys())
         _STATE['operator_ran']=True
         _require(bpy.ops.mmd_tools.separate_by_materials(**kwargs)=={'FINISHED'},'原生operator未完成')
-    new=list(rig.meshes());seen={i:{d:Counter() for d in r['counts']} for i,r in records.items()}
+    new=list(rig.meshes());seen={i:{d:np.zeros(cnt,dtype=np.int32) for d,cnt in r['counts'].items()} for i,r in records.items()}
     slot_by_material={m.as_pointer():i for i,m in enumerate(materials)};parts={};part_records=[];restored_attributes=[]
     for ob in new:
         _require(prefix in ob,'原网格来源标记丢失: '+ob.name)
         origin=int(ob[prefix]);r=records[origin];me=ob.data
+        pn_v,pn_e,pn_l,pn_p=len(me.vertices),len(me.edges),len(me.loops),len(me.polygons)
+        part_counts={'POINT':pn_v,'EDGE':pn_e,'CORNER':pn_l,'FACE':pn_p}
         ids={}
-        for domain in r['counts']:
+        for domain,cnt in part_counts.items():
             a=me.attributes.get(prefix+'_'+domain)
             _require(a is not None and a.domain==domain and a.data_type=='INT','原索引属性丢失 '+domain)
-            ids[domain]=[d.value for d in a.data]
-            _require(all(0<=v<r['counts'][domain] for v in ids[domain]),'原索引越界 '+domain)
-            seen[origin][domain].update(ids[domain])
+            arr=_mesh_vecs(a.data,'value',cnt,1,'<i4')
+            if cnt:
+                _require(int(arr.min())>=0 and int(arr.max())<r['counts'][domain],'原索引越界 '+domain)
+                np.add.at(seen[origin][domain],arr,1)
+            ids[domain]=arr
         _require(_shape_meta(me)==r['shapes'],'形态键名称/值/相对关系变化 '+ob.name)
         _require([(g.name,bool(g.lock_weight)) for g in ob.vertex_groups]==r['groups'],'作者顶点组结构/锁变化 '+ob.name)
-        for v in me.vertices:_require(_vertex_hash(ob,v)==r['vertices'][ids['POINT'][v.index]],'坐标/权重/形态键变化 '+ob.name)
-        for e in me.edges:_require(tuple(ids['POINT'][i] for i in e.vertices)==r['edges'][ids['EDGE'][e.index]],'边拓扑变化')
-        for l in me.loops:_require((ids['POINT'][l.vertex_index],ids['EDGE'][l.edge_index])==r['corners'][ids['CORNER'][l.index]],'角拓扑变化')
-        for p in me.polygons:
-            vs,ls,mat,smooth=r['faces'][ids['FACE'][p.index]]
-            _require(tuple(ids['POINT'][i] for i in p.vertices)==vs and tuple(ids['CORNER'][i] for i in p.loop_indices)==ls,'面绕序/原角引用变化')
-            _require(me.materials[p.material_index]==mat and p.use_smooth==smooth,'原Material身份或smooth变化')
+        p_ids=ids['POINT'];e_ids=ids['EDGE'];c_ids=ids['CORNER'];f_ids=ids['FACE']
+        part_co=_mesh_vecs(me.vertices,'co',pn_v,3,'<f4')
+        _require(np.array_equal(part_co.view(np.uint32),r['co'][p_ids].view(np.uint32)),'坐标/权重/形态键变化 '+ob.name)
+        part_weights=_vertex_weights(ob);old_weights=r['weights']
+        _require(all(w==old_weights[int(pi)] for w,pi in zip(part_weights,p_ids.tolist())),'坐标/权重/形态键变化 '+ob.name)
+        if me.shape_keys:
+            for ki,k in enumerate(me.shape_keys.key_blocks):
+                k_co=_mesh_vecs(k.data,'co',pn_v,3,'<f4')
+                _require(np.array_equal(k_co.view(np.uint32),r['shape_coords'][ki][p_ids].view(np.uint32)),'坐标/权重/形态键变化 '+ob.name)
+        part_edges=_mesh_vecs(me.edges,'vertices',pn_e,2,'<i4')
+        _require(np.array_equal(p_ids[part_edges],r['edges'][e_ids]),'边拓扑变化')
+        part_lv=_mesh_vecs(me.loops,'vertex_index',pn_l,1,'<i4')
+        part_le=_mesh_vecs(me.loops,'edge_index',pn_l,1,'<i4')
+        _require(np.array_equal(p_ids[part_lv],r['c_v'][c_ids]) and np.array_equal(e_ids[part_le],r['c_e'][c_ids]),'角拓扑变化')
+        part_ls=_mesh_vecs(me.polygons,'loop_start',pn_p,1,'<i4')
+        part_lt=_mesh_vecs(me.polygons,'loop_total',pn_p,1,'<i4')
+        part_mi=_mesh_vecs(me.polygons,'material_index',pn_p,1,'<i4')
+        part_sm=_mesh_vecs(me.polygons,'use_smooth',pn_p,1,np.bool_)
+        part_mat_ptrs=np.array([m.as_pointer() if m is not None else 0 for m in me.materials],dtype=np.int64)
+        _require(np.array_equal(part_mat_ptrs[part_mi],r['f_mat'][f_ids]) and np.array_equal(part_sm,r['f_sm'][f_ids]),'原Material身份或smooth变化')
+        _require(np.array_equal(part_lt,r['f_lt'][f_ids]),'面绕序/原角引用变化')
+        old_ls=r['f_ls'][f_ids]
+        if pn_p and int(part_lt.min())==3 and int(part_lt.max())==3 and pn_l==pn_p*3 and np.array_equal(part_ls,np.arange(0,pn_l,3,dtype='<i4')):
+            expected_c=np.column_stack((old_ls,old_ls+1,old_ls+2)).ravel()
+            _require(np.array_equal(c_ids,expected_c),'面绕序/原角引用变化')
+        else:
+            p_ls_l=part_ls.tolist();p_lt_l=part_lt.tolist();o_ls_l=old_ls.tolist();c_l=c_ids.tolist()
+            for pls,plt,ols in zip(p_ls_l,p_lt_l,o_ls_l):
+                _require(c_l[pls:pls+plt]==list(range(ols,ols+plt)),'面绕序/原角引用变化')
         # Separate may elide an all-false sharp/UV-pin storage layer in a part.
         # Restore only these precise BOOLEAN layers and only a proven all-false
         # subset of the captured author store. Never infer/recompute normals or
@@ -222,21 +312,38 @@ def _separate(context,rig,root,arm,meshes,materials,owner):
         restorable.update({'.pn.'+uv.name:'CORNER' for uv in me.uv_layers})
         for name in sorted(set(r['attributes'])-set(attrs)):
             domain,typ,values=r['attributes'][name]
-            subset=[struct.unpack('<?',values[i])[0] for i in ids[domain]] if typ=='BOOLEAN' else None
-            _require(restorable.get(name)==domain and typ=='BOOLEAN' and not any(subset),'作者属性丢失 '+name)
-            attr=me.attributes.new(name,typ,domain)
-            for i,item in enumerate(attr.data):item.value=subset[i]
+            d_ids=ids[domain]
+            if isinstance(values,np.ndarray):
+                subset=values[d_ids] if typ=='BOOLEAN' else None
+                is_false=subset is not None and not bool(subset.any())
+                _require(restorable.get(name)==domain and typ=='BOOLEAN' and is_false,'作者属性丢失 '+name)
+                attr=me.attributes.new(name,typ,domain)
+                attr.data.foreach_set('value',subset)
+                raw_sha=hashlib.sha256(subset.tobytes()).hexdigest()
+            else:
+                subset=[struct.unpack('<?',values[i])[0] for i in d_ids.tolist()] if typ=='BOOLEAN' else None
+                _require(restorable.get(name)==domain and typ=='BOOLEAN' and not any(subset),'作者属性丢失 '+name)
+                attr=me.attributes.new(name,typ,domain)
+                for i,item in enumerate(attr.data):item.value=subset[i]
+                raw_sha=hashlib.sha256(b''.join(values[i] for i in d_ids.tolist())).hexdigest()
             restored_attributes.append({'object':ob.name,'attribute':name,'domain':domain,'source_layer_existed':True,
-                'source_values_exact':True,'all_false_subset':True,'subset_count':len(subset),
-                'subset_typed_sha256':hashlib.sha256(b''.join(values[i] for i in ids[domain])).hexdigest()})
+                'source_values_exact':True,'all_false_subset':True,'subset_count':int(len(subset)),
+                'subset_typed_sha256':raw_sha})
         attrs=_attributes(me,prefix)
         _require(set(attrs)==set(r['attributes']),'作者属性集合变化 '+ob.name+' added='+repr(sorted(set(attrs)-set(r['attributes'])))+' missing='+repr(sorted(set(r['attributes'])-set(attrs))))
         for name,(domain,typ,values) in attrs.items():
             old_domain,old_typ,old_values=r['attributes'][name]
             _require((domain,typ)==(old_domain,old_typ),'作者属性类型变化 '+name)
-            _require(all(v==old_values[ids[domain][i]] for i,v in enumerate(values)),'作者属性字节值变化 '+name)
+            d_ids=ids[domain]
+            if isinstance(values,np.ndarray) and isinstance(old_values,np.ndarray):
+                if np.issubdtype(values.dtype,np.floating):
+                    ok=np.array_equal(values.view(np.uint32),old_values[d_ids].view(np.uint32))
+                else:
+                    ok=np.array_equal(values,old_values[d_ids])
+                _require(ok,'作者属性字节值变化 '+name)
+            else:
+                _require(all(v==old_values[i] for v,i in zip(values,d_ids.tolist())),'作者属性字节值变化 '+name)
         _require([u.name for u in me.uv_layers]==r['uv_names'],'UV层结构变化')
-        for u in me.uv_layers:_require(all(tuple(d.uv)==r['uv'][u.name][ids['CORNER'][i]] for i,d in enumerate(u.data)),'UV坐标变化 '+u.name)
         # The sidebar operator resets the active UV selection; restore author UI.
         me.uv_layers.active_index=r['uv_active']
         for u in me.uv_layers:
@@ -248,7 +355,7 @@ def _separate(context,rig,root,arm,meshes,materials,owner):
         for item in own.values():
             if item is not None:_remap_self(item,r['own'],own)
         _require(_object_state(ob,own)==r['state'],'父级/变换/修改器/动画或driver引用变化 '+ob.name)
-        used={p.material_index for p in me.polygons}
+        used={int(x) for x in part_mi.tolist()}
         _require(len(used)==1,'分离后仍是混合材质 '+ob.name)
         mat=me.materials[next(iter(used))];source_slot=slot_by_material.get(mat.as_pointer())
         _require(source_slot is not None,'未知Material ID')
@@ -257,8 +364,9 @@ def _separate(context,rig,root,arm,meshes,materials,owner):
         parts[part_slot]=ob;part_records.append({'part':part_slot,'source_mesh':origin,'source_material':source_slot,'object':ob.name,'faces':len(me.polygons),'vertices':len(me.vertices)})
     for origin,r in records.items():
         for domain,count in r['counts'].items():
-            _require(set(seen[origin][domain])==set(range(count)),'原数据覆盖丢失 '+str(origin)+' '+domain)
-            if domain in {'FACE','CORNER'}:_require(all(n==1 for n in seen[origin][domain].values()),'原面/角被复制')
+            counts_arr=seen[origin][domain]
+            _require(bool((counts_arr>0).all()),'原数据覆盖丢失 '+str(origin)+' '+domain)
+            if domain in {'FACE','CORNER'}:_require(bool((counts_arr==1).all()),'原面/角被复制')
     _require(validation.skeleton(arm)==bone_before,'原骨rest/父级变化')
     migrations=[]
     for name,offset,material,numeric,related in targets:

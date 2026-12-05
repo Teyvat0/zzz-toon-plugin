@@ -1,9 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reproducible data-preservation checks; not a solid/collision certificate."""
 import hashlib
 import json
 import math
 import struct
 from pathlib import Path
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+_FILE_HASH_CACHE = {}
+_EMPTY_WEIGHTS_TOKEN = struct.pack('<Q', 2) + b'[]'
+_NORMALS_POLY_DT = np.dtype([('ls', '<i4'), ('lt', '<i4'), ('sm', np.bool_)], align=False) if np is not None else None
+_MESH_TRI_DT = np.dtype([('v', '<3i4'), ('m', '<i4')], align=False) if np is not None else None
 
 
 def digest(value):
@@ -11,16 +21,34 @@ def digest(value):
 
 
 def file_hash(path):
+    p = Path(path)
+    try:
+        st = p.stat()
+        key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and key in _FILE_HASH_CACHE:
+        return _FILE_HASH_CACHE[key]
     h = hashlib.sha256()
-    with Path(path).open('rb') as f:
+    with p.open('rb') as f:
         for block in iter(lambda: f.read(1048576), b''):
             h.update(block)
-    return h.hexdigest()
+    out = h.hexdigest()
+    if key is not None:
+        if len(_FILE_HASH_CACHE) >= 512:
+            _FILE_HASH_CACHE.clear()
+        _FILE_HASH_CACHE[key] = out
+    return out
 
 
 def artifact(path):
     path = Path(path)
-    return {'path': str(path), 'bytes': path.stat().st_size, 'sha256': file_hash(path), 'md5': hashlib.md5(path.read_bytes()).hexdigest()}
+    sha, md5 = hashlib.sha256(), hashlib.md5()
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(1048576), b''):
+            sha.update(block)
+            md5.update(block)
+    return {'path': str(path), 'bytes': path.stat().st_size, 'sha256': sha.hexdigest(), 'md5': md5.hexdigest()}
 
 
 def skeleton(arm):
@@ -103,6 +131,42 @@ def authored_attributes(mesh):
             raise RuntimeError('Invalid stable authored attribute length: ' + repr((name, domain, len(attribute.data), counts[domain])))
         _mesh_token(h, (name, data_type, domain, len(attribute.data)))
         field, fmt = _ATTRIBUTE_STORAGE[data_type]
+        n_items = len(attribute.data)
+        if np is not None and hasattr(attribute.data, 'foreach_get') and n_items and data_type not in {'STRING', 'FLOAT4X4'}:
+            if data_type == 'BYTE_COLOR':
+                buf = np.empty(n_items * 4, dtype=np.float32)
+                attribute.data.foreach_get(field, buf)
+                scaled = np.rint(buf.astype(np.float64) * 255.0)
+                if not np.isfinite(scaled).all() or scaled.min() < 0 or scaled.max() > 255:
+                    raise RuntimeError('Invalid BYTE_COLOR value in authored attribute: ' + repr(name))
+                h.update(scaled.astype(np.uint8).tobytes())
+                continue
+            if data_type == 'INT8':
+                buf = np.empty(n_items, dtype=np.int32)
+                attribute.data.foreach_get(field, buf)
+                if buf.min() < -128 or buf.max() > 127:
+                    raise RuntimeError('Invalid INT8 value in authored attribute: ' + repr(name))
+                h.update(buf.astype('<i1').tobytes())
+                continue
+            if data_type == 'INT16_2D':
+                buf = np.empty(n_items * 2, dtype=np.int32)
+                attribute.data.foreach_get(field, buf)
+                if buf.min() < -32768 or buf.max() > 32767:
+                    raise RuntimeError('Invalid INT16_2D value in authored attribute: ' + repr(name))
+                h.update(buf.astype('<i2').tobytes())
+                continue
+            fast_dt = {
+                'FLOAT': ('<f4', 1), 'INT': ('<i4', 1),
+                'FLOAT_VECTOR': ('<f4', 3), 'FLOAT_COLOR': ('<f4', 4),
+                'BOOLEAN': (np.bool_, 1), 'FLOAT2': ('<f4', 2),
+                'INT32_2D': ('<i4', 2), 'QUATERNION': ('<f4', 4),
+            }.get(data_type)
+            if fast_dt is not None:
+                dt, stride = fast_dt
+                buf = np.empty(n_items * stride, dtype=dt)
+                attribute.data.foreach_get(field, buf)
+                h.update(buf.tobytes())
+                continue
         for item in attribute.data:
             value = getattr(item, field)
             if data_type == 'STRING':
@@ -177,14 +241,42 @@ def normal_inputs(mesh):
     Positions are separately included by mesh_state. Never mutate/update normals.
     """
     h = hashlib.sha256()
-    h.update(json.dumps(('normal-inputs.v1', len(mesh.vertices), len(mesh.edges),
-                         len(mesh.loops), len(mesh.polygons)), separators=(',', ':')).encode('ascii'))
-    for edge in mesh.edges:
-        h.update(struct.pack('<2i', *edge.vertices))
-    for loop in mesh.loops:
-        h.update(struct.pack('<2i', loop.vertex_index, loop.edge_index))
-    for polygon in mesh.polygons:
-        h.update(struct.pack('<2i?', polygon.loop_start, polygon.loop_total, polygon.use_smooth))
+    n_edges, n_loops, n_polys = len(mesh.edges), len(mesh.loops), len(mesh.polygons)
+    h.update(json.dumps(('normal-inputs.v1', len(mesh.vertices), n_edges,
+                         n_loops, n_polys), separators=(',', ':')).encode('ascii'))
+    if np is not None and hasattr(mesh.edges, 'foreach_get'):
+        if n_edges:
+            ev = np.empty(n_edges * 2, dtype='<i4')
+            mesh.edges.foreach_get('vertices', ev)
+            h.update(ev.tobytes())
+        if n_loops:
+            lv = np.empty(n_loops, dtype='<i4')
+            le = np.empty(n_loops, dtype='<i4')
+            mesh.loops.foreach_get('vertex_index', lv)
+            mesh.loops.foreach_get('edge_index', le)
+            lp = np.empty((n_loops, 2), dtype='<i4')
+            lp[:, 0] = lv
+            lp[:, 1] = le
+            h.update(lp.tobytes())
+        if n_polys:
+            ls = np.empty(n_polys, dtype='<i4')
+            lt = np.empty(n_polys, dtype='<i4')
+            sm = np.empty(n_polys, dtype=np.bool_)
+            mesh.polygons.foreach_get('loop_start', ls)
+            mesh.polygons.foreach_get('loop_total', lt)
+            mesh.polygons.foreach_get('use_smooth', sm)
+            pa = np.empty(n_polys, dtype=_NORMALS_POLY_DT)
+            pa['ls'] = ls
+            pa['lt'] = lt
+            pa['sm'] = sm
+            h.update(pa.tobytes())
+    else:
+        for edge in mesh.edges:
+            h.update(struct.pack('<2i', *edge.vertices))
+        for loop in mesh.loops:
+            h.update(struct.pack('<2i', loop.vertex_index, loop.edge_index))
+        for polygon in mesh.polygons:
+            h.update(struct.pack('<2i?', polygon.loop_start, polygon.loop_total, polygon.use_smooth))
     for name, data_type, domain in (('custom_normal', 'INT16_2D', 'CORNER'),
                                     ('sharp_edge', 'BOOLEAN', 'EDGE'),
                                     ('sharp_face', 'BOOLEAN', 'FACE')):
@@ -195,7 +287,19 @@ def normal_inputs(mesh):
             continue
         if attribute.data_type != data_type or attribute.domain != domain:
             raise RuntimeError('Unsupported authored normal attribute: ' + repr((name, metadata)))
-        if data_type == 'INT16_2D':
+        n_attr = len(attribute.data)
+        if np is not None and hasattr(attribute.data, 'foreach_get') and n_attr:
+            if data_type == 'INT16_2D':
+                buf = np.empty(n_attr * 2, dtype=np.int32)
+                attribute.data.foreach_get('value', buf)
+                if buf.min() < -32768 or buf.max() > 32767:
+                    raise RuntimeError('Invalid INT16_2D normal value: ' + repr(name))
+                h.update(buf.astype('<i2').tobytes())
+            else:
+                buf = np.empty(n_attr, dtype=np.bool_)
+                attribute.data.foreach_get('value', buf)
+                h.update(buf.tobytes())
+        elif data_type == 'INT16_2D':
             for item in attribute.data:
                 h.update(struct.pack('<2h', *item.value))
         else:
@@ -210,25 +314,81 @@ def mesh_state(parts):
     for slot, ob in sorted(parts.items()):
         mesh = ob.data
         h = hashlib.sha256()
-        _mesh_token(h, ('mesh-part.v3', len(mesh.vertices), len(mesh.edges), len(mesh.loops), len(mesh.polygons)))
+        n_v, n_e, n_l, n_p = len(mesh.vertices), len(mesh.edges), len(mesh.loops), len(mesh.polygons)
+        _mesh_token(h, ('mesh-part.v3', n_v, n_e, n_l, n_p))
         # Keep all groups including unused/zero weights and lock flags. Evaluated
         # GN outline does not author groups; no name-based renderer escape hatch.
+        group_names = [group.name for group in ob.vertex_groups]
         _mesh_token(h, [(group.name, bool(group.lock_weight)) for group in ob.vertex_groups])
-        for v in mesh.vertices:
-            h.update(struct.pack('<3f', *v.co))
-            weights = sorted((ob.vertex_groups[g.group].name, float(g.weight)) for g in v.groups)
-            _mesh_token(h, weights)
-        for p in mesh.polygons:
-            h.update(struct.pack('<%di' % len(p.vertices), *p.vertices))
-            h.update(struct.pack('<i', p.material_index))
+        weight_cache = {}
+        if np is not None and hasattr(mesh.vertices, 'foreach_get'):
+            if n_v:
+                co = np.empty(n_v * 3, dtype='<f4')
+                mesh.vertices.foreach_get('co', co)
+                co_mv = memoryview(co.tobytes())
+                for vi, v in enumerate(mesh.vertices):
+                    h.update(co_mv[vi * 12 : (vi + 1) * 12])
+                    v_groups = v.groups
+                    if len(v_groups):
+                        weights = tuple(sorted((group_names[g.group], float(g.weight)) for g in v_groups))
+                        tok = weight_cache.get(weights)
+                        if tok is None:
+                            payload = json.dumps(weights, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+                            tok = struct.pack('<Q', len(payload)) + payload
+                            if len(weight_cache) < 8192:
+                                weight_cache[weights] = tok
+                        h.update(tok)
+                    else:
+                        h.update(_EMPTY_WEIGHTS_TOKEN)
+            if n_p:
+                ls = np.empty(n_p, dtype='<i4')
+                lt = np.empty(n_p, dtype='<i4')
+                mi = np.empty(n_p, dtype='<i4')
+                lv = np.empty(n_l, dtype='<i4')
+                mesh.polygons.foreach_get('loop_start', ls)
+                mesh.polygons.foreach_get('loop_total', lt)
+                mesh.polygons.foreach_get('material_index', mi)
+                if n_l:
+                    mesh.loops.foreach_get('vertex_index', lv)
+                if int(lt.min()) == 3 and int(lt.max()) == 3 and n_l == n_p * 3 and np.array_equal(ls, np.arange(0, n_l, 3, dtype='<i4')):
+                    tris = np.empty(n_p, dtype=_MESH_TRI_DT)
+                    tris['v'] = lv.reshape(n_p, 3)
+                    tris['m'] = mi
+                    h.update(tris.tobytes())
+                else:
+                    lv_mv = memoryview(lv.tobytes())
+                    mi_mv = memoryview(mi.tobytes())
+                    for pi in range(n_p):
+                        s = int(ls[pi]) * 4
+                        t = int(lt[pi]) * 4
+                        h.update(lv_mv[s : s + t])
+                        h.update(mi_mv[pi * 4 : (pi + 1) * 4])
+        else:
+            for v in mesh.vertices:
+                h.update(struct.pack('<3f', *v.co))
+                weights = sorted((group_names[g.group], float(g.weight)) for g in v.groups)
+                _mesh_token(h, weights)
+            for p in mesh.polygons:
+                h.update(struct.pack('<%di' % len(p.vertices), *p.vertices))
+                h.update(struct.pack('<i', p.material_index))
         h.update(normal_inputs(mesh).encode('ascii'))
         h.update(authored_attributes(mesh).encode('ascii'))
         _mesh_token(h, uv_structure(mesh))
         _mesh_token(h, shape_structure(mesh))
         if mesh.shape_keys:
-            for key in mesh.shape_keys.key_blocks:
-                for v in key.data:
-                    h.update(struct.pack('<3f', *v.co))
+            if np is not None and n_v and hasattr(mesh.vertices, 'foreach_get'):
+                kb_buf = np.empty(n_v * 3, dtype='<f4')
+                for key in mesh.shape_keys.key_blocks:
+                    if len(key.data) == n_v and hasattr(key.data, 'foreach_get'):
+                        key.data.foreach_get('co', kb_buf)
+                        h.update(kb_buf.tobytes())
+                    else:
+                        for v in key.data:
+                            h.update(struct.pack('<3f', *v.co))
+            else:
+                for key in mesh.shape_keys.key_blocks:
+                    for v in key.data:
+                        h.update(struct.pack('<3f', *v.co))
         rows.append((slot, h.hexdigest(), bool(mesh.has_custom_normals)))
     return digest({'schema': MESH_GUARD_SCHEMA, 'parts': rows})
 
@@ -256,18 +416,47 @@ def link_key(link):
             link.to_node.name, socket_key(link.to_socket))
 
 
+def _socket_index_map(tree):
+    idxs = {}
+    for node in tree.nodes:
+        for i, s in enumerate(node.inputs):
+            idxs[s.as_pointer() if hasattr(s, 'as_pointer') else id(s)] = (s.identifier, i, s.name)
+        for i, s in enumerate(node.outputs):
+            idxs[s.as_pointer() if hasattr(s, 'as_pointer') else id(s)] = (s.identifier, i, s.name)
+    return idxs
+
+
+def _fast_socket_key(socket, idxs):
+    k = socket.as_pointer() if hasattr(socket, 'as_pointer') else id(socket)
+    res = idxs.get(k)
+    return res if res is not None else socket_key(socket)
+
+
 def graph_state(tree, seen=None):
     seen = set() if seen is None else seen
     if tree.as_pointer() in seen:
         return {'shared': tree.name}
     seen.add(tree.as_pointer())
     nodes = []
+    sidxs = _socket_index_map(tree)
+    is_light_head = (
+        tree.get('zzz_role') == 'light_head'
+        or (
+            getattr(tree, 'bl_idname', '') == 'GeometryNodeTree'
+            and tree.get('zzz_owner') is not None
+            and tree.name.split('.')[0] == 'ZZZ_LightHead'
+        )
+    )
     # Driven values are evaluated inputs, not authored defaults. Protect the
     # driver contract itself, allowing Sun color/energy to evaluate normally.
     curves = list(tree.animation_data.drivers) if tree.animation_data else []
     driven = {f.data_path for f in curves}
+    def _target_id(target):
+        if is_light_head and target.data_path in {'color.r', 'color.g', 'color.b', 'energy'} and target.id is not None:
+            return '<live_main_light>'
+        return target.id.name if target.id else None
     driver_state = [(f.data_path, f.array_index, f.driver.type, f.driver.expression,
-                     [(v.name, v.type, [(t.id.name if t.id else None, t.data_path) for t in v.targets])
+                     [(v.name, v.type, [(_target_id(t), t.data_path) for t in v.targets])
                       for v in f.driver.variables]) for f in curves]
     interface = []
     if hasattr(tree, 'interface'):
@@ -284,13 +473,21 @@ def graph_state(tree, seen=None):
                 if isinstance(v, (str, bool, int, float)):
                     val = v
                 elif hasattr(v, 'name'):
-                    val = {'id': v.name}
+                    if (
+                        is_light_head
+                        and getattr(socket, 'type', '') == 'OBJECT'
+                        and getattr(v, 'type', None) == 'LIGHT'
+                        and getattr(getattr(v, 'data', None), 'type', None) == 'SUN'
+                    ):
+                        val = {'live_main_light': True}
+                    else:
+                        val = {'id': v.name}
                 else:
                     try:
                         val = list(v)
                     except TypeError:
                         val = str(v)
-                defaults.append((socket_key(socket), val))
+                defaults.append((_fast_socket_key(socket, sidxs), val))
         row = {'name': node.name, 'type': node.bl_idname, 'defaults': defaults}
         for prop in ('operation', 'blend_type', 'aov_name', 'attribute_name', 'attribute_type', 'uv_map',
                      'layer', 'interpolation', 'extension', 'projection', 'data_type', 'use_clamp',
@@ -304,14 +501,22 @@ def graph_state(tree, seen=None):
             row['image'] = [image_path, node.image.colorspace_settings.name, node.image.alpha_mode]
         if getattr(node, 'node_tree', None):
             row['tree'] = graph_state(node.node_tree, seen)
-        if node.type in {'RGB','VALUE'}:
-            row['outputs']=[(socket.name,list(socket.default_value) if hasattr(socket.default_value,'__len__') else socket.default_value) for socket in node.outputs if hasattr(socket,'default_value')]
+        if node.type in {'RGB', 'VALUE'}:
+            row['outputs'] = [
+                (
+                    socket.name,
+                    {'driven': True} if socket.path_from_id('default_value') in driven
+                    else (list(socket.default_value) if hasattr(socket.default_value, '__len__') else socket.default_value),
+                )
+                for socket in node.outputs if hasattr(socket, 'default_value')
+            ]
         if node.type=='VALTORGB':
             row['ramp']={'interpolation':node.color_ramp.interpolation,'elements':[(float(e.position),list(e.color)) for e in node.color_ramp.elements]}
         nodes.append(row)
     return {'identity': tree.name, 'interface': interface, 'nodes': nodes,
             'drivers': sorted(driver_state, key=lambda item: (item[0], item[1])),
-            'links': sorted(link_key(link) for link in tree.links)}
+            'links': sorted((link.from_node.name, _fast_socket_key(link.from_socket, sidxs),
+                             link.to_node.name, _fast_socket_key(link.to_socket, sidxs)) for link in tree.links)}
 
 
 def material_targets(root):
@@ -326,9 +531,14 @@ def shader_state_data(parts):
     """Authored renderer contract; native Morph INSTANCE inputs remain live."""
     rows = []
     for slot, ob in sorted(parts.items()):
-        masks = {name: [(v.index, float(g.weight)) for v in ob.data.vertices for g in v.groups
-                        if ob.vertex_groups[g.group].name == name]
-                 for name in ('GN_Outline', 'OutlineMask')}
+        masks = {}
+        for name in ('GN_Outline', 'OutlineMask'):
+            grp = ob.vertex_groups.get(name)
+            if grp is None:
+                masks[name] = []
+            else:
+                gi = grp.index
+                masks[name] = [(v.index, float(g.weight)) for v in ob.data.vertices for g in v.groups if g.group == gi]
         stack = []
         for mod in ob.modifiers:
             item = [mod.name, mod.type, mod.show_viewport, mod.show_render]
@@ -359,6 +569,7 @@ def shader_state_data(parts):
             if tint_control is not None and not all(math.isfinite(float(x)) and 0. <= float(x) <= 1. for x in tint_control.default_value):
                 raise RuntimeError('目影透射颜色必须是有限的0..1 RGB(A): ' + mat.name)
             nodes = sorted((n for n in mat.node_tree.nodes if n.name.startswith('ZZZ_')), key=lambda n: n.name)
+            mat_sidxs = _socket_index_map(mat.node_tree)
             authored = []
             for n in nodes:
                 defaults = []
@@ -367,18 +578,20 @@ def shader_state_data(parts):
                         if tint_control is not None and socket == tint_control:
                             # One explicit user-facing transmittance control. Its
                             # socket identity and every link/node remain protected.
-                            defaults.append((socket_key(socket), {'live_eye_shadow_transmittance': True}))
+                            defaults.append((_fast_socket_key(socket, mat_sidxs), {'live_eye_shadow_transmittance': True}))
                             continue
                         value = socket.default_value
                         if not isinstance(value, (str, bool, int, float)):
                             value = {'id':value.name} if hasattr(value, 'name') else list(value)
-                        defaults.append((socket_key(socket), value))
+                        defaults.append((_fast_socket_key(socket, mat_sidxs), value))
                 props = {p:getattr(n,p) for p in ('operation','blend_type','use_clamp','convert_from','convert_to',
                          'vector_type','mute','domain','transform_space','is_active_output','attribute_name') if hasattr(n,p)}
                 authored.append((n.name, n.bl_idname, props, defaults,
                                  graph_state(n.node_tree) if getattr(n,'node_tree',None) else None))
             rows.append((slot, mat.name, 'live_morph_wrapper', mat.blend_method, mat.use_backface_culling,
-                         authored, sorted(link_key(l) for l in mat.node_tree.links if l.from_node in nodes or l.to_node in nodes)))
+                         authored, sorted((l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
+                                           l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
+                                          for l in mat.node_tree.links if l.from_node in nodes or l.to_node in nodes)))
         for mod in ob.modifiers:
             if mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner'):
                 rows.append((slot, 'GN', graph_state(mod.node_group), mod.show_viewport, mod.show_render))

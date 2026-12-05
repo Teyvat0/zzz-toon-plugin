@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Required-resource, character-independent ZZZ workflow; original MMD IDs stay intact."""
 import copy
 import json
@@ -6,7 +7,7 @@ from pathlib import Path
 import bpy
 from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit
 
-VERSION = '0.3.0'
+VERSION = '0.3.1'
 ROLE_SET = {'face','body','hair','wing','eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -174,7 +175,7 @@ def _existing(context, root, resource_dir, outline_scale):
         raise RuntimeError('此前配置未完成，请打开文件回退点')
     if root.get('zzz_physics_phase') in {'failed','building'}:
         raise RuntimeError('物理此前构建未完成，请打开最新02回退点')
-    scene = bpy.data.scenes.get(data['scene'])
+    scene = next((s for s in bpy.data.scenes if s.get('zzz_owner') == data['owner']), None) or bpy.data.scenes.get(data['scene'])
     if scene != context.scene:
         raise RuntimeError('请切换到已配置的通用渲染场景')
     if _resource_path(resource_dir) != data['resource_dir']:
@@ -238,7 +239,9 @@ def _apply(parts, source_materials, rows, groups, directory, owner, outline_scal
 def _render(scene, output, samples, resolution):
     scene.eevee.taa_render_samples=int(samples)
     scene.render.resolution_x,scene.render.resolution_y=int(resolution*4/3),int(resolution)
-    output=Path(output);target=output/'仿ZZZ渲染_正面.png';index=2
+    output=Path(output)
+    output.mkdir(parents=True,exist_ok=True)
+    target=output/'仿ZZZ渲染_正面.png';index=2
     while target.exists():target=output/('仿ZZZ渲染_正面_%03d.png'%index);index+=1
     scene.render.filepath=str(target)
     result=bpy.ops.render.render(write_still=True,scene=scene.name)
@@ -266,7 +269,7 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
     settings.status='通用配置完成：使用所选游戏JSON/贴图；原骨架、网格、材质ID与Morph入口保留。'
 
 
-def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1., samples=64, resolution=960):
+def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1., samples=32, resolution=960):
     if not .05<=float(outline_scale)<=5 or not 1<=int(samples)<=1024 or not 128<=int(resolution)<=4096:
         raise RuntimeError('描边/采样/分辨率超出安全范围')
     renderer.preflight()
@@ -378,10 +381,18 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         report['status']='pass_configured_rendered' if render else 'pass_configured';transaction.write_json(output/'配置验证报告.json',report)
         return report
     except Exception as exc:
-        if not saved:_phase(context.scene,root,'configuration_failed')
+        if not saved:
+            _phase(context.scene,root,'configuration_failed')
+            if context.window and context.scene != source_scene:
+                try:
+                    context.window.scene = source_scene
+                except ReferenceError:
+                    pass
         report.update(status='render_failed_config_saved' if saved else 'failed_use_file_checkpoint',error=str(exc),traceback=__import__('traceback').format_exc(),rollback_path=cp['path'])
         transaction.write_json(output/'配置失败_请文件回退.json',report)
         raise RuntimeError(str(exc)+'\n完整回退文件: '+cp['path']) from exc
+    finally:
+        _progress_end(context)
 
 
 def build_physics(context, output_dir=None):

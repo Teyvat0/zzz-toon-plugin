@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Self-built geometry-node writer: sun direction / colour and head frame as point attributes.
 
 The ZZZ_Toon shader reads these attributes, so a moved sun or head follows with no constants.
@@ -25,6 +26,7 @@ def _object(tree, ob):
 def build(owner, sun, head_center, head_forward, head_right):
     tree = bpy.data.node_groups.new(NAME, 'GeometryNodeTree')
     tree['zzz_owner'] = owner
+    tree['zzz_role'] = 'light_head'
     tree.interface.new_socket(name='Geometry', in_out='INPUT', socket_type='NodeSocketGeometry')
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     N, L = tree.nodes, tree.links
@@ -48,7 +50,7 @@ def build(owner, sun, head_center, head_forward, head_right):
                                         'nodes["Combine Color"].inputs[2].default_value',
                                         'nodes["Value"].outputs[0].default_value')):
         driver = tree.driver_add(path).driver
-        driver.type, driver.expression = 'SCRIPTED', 'v'
+        driver.type = 'AVERAGE'
         var = driver.variables.new(); var.name, var.type = 'v', 'SINGLE_PROP'
         target = var.targets[0]
         target.id_type, target.id, target.data_path = 'LIGHT', sun.data, channel

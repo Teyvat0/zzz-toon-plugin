@@ -19,6 +19,10 @@ jobs:
         run: python build_release.py --check
         env:
           PYTHONUTF8: '1'
+      - name: Compile check
+        run: python -m compileall -q zzz_mmd_toon tests build_release.py release.py
+        env:
+          PYTHONUTF8: '1'
       - name: Unit tests
         run: python -m unittest discover -s tests/unit -p "test_*.py" -v
         env:

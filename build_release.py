@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build a unique local package from a closed runtime allow-list.
 
 No models/game files/MMD Tools/obsolete backends. Integrity-only manifest is not a
@@ -39,7 +40,7 @@ def sha(path):
 
 def checked_sources():
     paths = [SOURCE / (m + '.py') for m in MODULES]
-    paths += [SOURCE / 'README.md', SOURCE / 'LICENSE']
+    paths += [SOURCE / 'README.md', SOURCE / 'LICENSE', SOURCE / 'blender_manifest.toml']
     for path in paths:
         if not path.is_file():
             raise RuntimeError('Required release input missing: ' + str(path))
@@ -96,7 +97,7 @@ def main():
                           'render_policy': render_policy}))
         return
     DIST.mkdir(parents=True, exist_ok=True)
-    basename = '仿ZZZ渲染_MMD_v%s_通用原生分材质_' % '.'.join(map(str, VERSION)) + args.label
+    basename = 'zzz_mmd_toon_v%s_%s' % ('.'.join(map(str, VERSION)), args.label)
     zip_path, manifest = DIST / (basename + '.zip'), DIST / (basename + '.manifest.json')
     if zip_path.exists() or manifest.exists():
         raise RuntimeError('Refuse to overwrite release artifact or manifest: ' + basename)
@@ -114,9 +115,9 @@ def main():
     record = {
         'schema': 'zzz-mmd-universal-release.v021', 'built_at': datetime.now(timezone.utc).isoformat(),
         'version': '.'.join(map(str, VERSION)), 'mesh_guard_schema': schema, 'render_policy': render_policy,
-        'artifact': {'path': str(zip_path), 'bytes': zip_path.stat().st_size, 'sha256': sha(zip_path),
+        'artifact': {'path': zip_path.relative_to(ROOT).as_posix(), 'bytes': zip_path.stat().st_size, 'sha256': sha(zip_path),
                      'md5': hashlib.md5(zip_path.read_bytes()).hexdigest()},
-        'files': [{'path': str(p), 'entry': 'zzz_mmd_toon/' + p.relative_to(SOURCE).as_posix(),
+        'files': [{'path': p.relative_to(ROOT).as_posix(), 'entry': 'zzz_mmd_toon/' + p.relative_to(SOURCE).as_posix(),
                    'bytes': len(frozen[p]), 'sha256': hashlib.sha256(frozen[p]).hexdigest()} for p in paths],
         'runtime_modules': list(MODULES), 'character_assets_in_zip': False,
         'character_profile_module_in_zip': False, 'no_json_backend_in_zip': False,

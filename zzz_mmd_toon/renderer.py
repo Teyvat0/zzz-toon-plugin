@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Self-built renderer scene: model attachment, head frame and camera framing."""
 import re
 import bpy
@@ -145,11 +146,13 @@ def fit_camera(context, scene, camera, parts, resolution):
             continue
         ev = ob.evaluated_get(dg)
         me = ev.to_mesh()
-        co = np.empty(len(me.vertices) * 3, dtype=np.float32)
-        me.vertices.foreach_get('co', co)
-        matrix = np.array(ev.matrix_world, dtype=np.float64)
-        chunks.append(co.reshape(-1, 3).astype(np.float64) @ matrix[:3, :3].T + matrix[:3, 3])
-        ev.to_mesh_clear()
+        try:
+            co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+            me.vertices.foreach_get('co', co)
+            matrix = np.array(ev.matrix_world, dtype=np.float64)
+            chunks.append(co.reshape(-1, 3).astype(np.float64) @ matrix[:3, :3].T + matrix[:3, 3])
+        finally:
+            ev.to_mesh_clear()
     points = np.concatenate(chunks) if chunks else np.empty((0, 3))
     if not len(points):
         raise RuntimeError('没有可渲染顶点')

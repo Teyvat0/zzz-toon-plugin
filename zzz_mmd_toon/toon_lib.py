@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Small helpers for building node groups by script (Goo Engine 4.4)."""
 import bpy
 
@@ -8,12 +9,23 @@ class G:
     def __init__(self, nt):
         self.nt = nt
         self.x = 0
+        self.parent_frame = None
 
-    def n(self, idname, x=0, y=0, label=None, **props):
+    def frame(self, label, x=0, y=0):
+        """Create a NodeFrame for visual grouping without affecting shader wiring."""
+        fr = self.nt.nodes.new('NodeFrame')
+        fr.label = label
+        fr.location = (x, y)
+        return fr
+
+    def n(self, idname, x=0, y=0, label=None, parent=None, **props):
         node = self.nt.nodes.new(idname)
         node.location = (x, y)
         if label:
             node.label = label
+        frame = parent if parent is not None else self.parent_frame
+        if frame is not None and idname != 'NodeFrame':
+            node.parent = frame
         for k, v in props.items():
             setattr(node, k, v)
         return node
@@ -44,8 +56,8 @@ class G:
                 self.set(m.inputs[3 if (op == 'SCALE' and i == 1) else i], v)
         return m
 
-    def mix(self, fac, a, b, x=0, y=0, kind='RGBA'):
-        m = self.n('ShaderNodeMix', x, y, data_type=kind)
+    def mix(self, fac, a, b, x=0, y=0, kind='RGBA', clamp_factor=True, label=None):
+        m = self.n('ShaderNodeMix', x, y, label=label, data_type=kind, clamp_factor=clamp_factor)
         i = {'RGBA': (6, 7, 2), 'FLOAT': (2, 3, 0), 'VECTOR': (4, 5, 1)}[kind]
         self.set(m.inputs[0], fac)
         self.set(m.inputs[i[0]], a)

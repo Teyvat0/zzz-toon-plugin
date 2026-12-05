@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Read-only audit: kept-original materials whose custom normals face inward.
 
 Native MMD shading uses the shading normal, so such a material renders black
@@ -46,7 +47,7 @@ def reversed_fractions(meshes, materials):
 
 def audit(meshes, source, rows):
     """Flag unmapped rows; returns the warning lines that were added."""
-    pending = [(i, r) for i, r in enumerate(rows) if r.get('keep_original') and not r.get('user_selected')]
+    pending = [(i, r) for i, r in enumerate(rows) if r.get('keep_original')]
     if not pending:
         return []
     stats = reversed_fractions(meshes, [source[i] for i, _ in pending if i < len(source)])

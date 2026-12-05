@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Self-built compositor: screen-space rim group and the body / eye two-layer chain."""
 import bpy
 
@@ -18,14 +19,28 @@ def _math(tree, op, a=None, b=None, clamp=False):
     return node.outputs[0]
 
 
-def rim_group():
+def rim_group(owner=None):
     """Depth-edge mask: displaces depth along the normal's screen direction and compares it."""
-    tree = bpy.data.node_groups.get(GROUP)
-    if tree is not None and tree.get('zzz_version') == VERSION:
+    tree = None
+    for ng in bpy.data.node_groups:
+        if ng.bl_idname == 'CompositorNodeTree' and ng.get('zzz_role') == GROUP and (owner is None or ng.get('zzz_owner') == owner):
+            tree = ng
+            break
+    if tree is None:
+        cand = bpy.data.node_groups.get(GROUP)
+        if cand is not None and (owner is None or cand.get('zzz_owner') in (None, owner)):
+            tree = cand
+    if tree is not None and tree.get('zzz_version') == VERSION and (owner is None or tree.get('zzz_owner') == owner):
         return tree
-    if tree is not None:
-        tree.name = GROUP + '.old'
-    tree = bpy.data.node_groups.new(GROUP, 'CompositorNodeTree'); tree['zzz_version'] = VERSION
+    if tree is None:
+        tree = bpy.data.node_groups.new(GROUP, 'CompositorNodeTree')
+    else:
+        tree.nodes.clear()
+        tree.interface.clear()
+    tree['zzz_version'] = VERSION
+    tree['zzz_role'] = GROUP
+    if owner is not None:
+        tree['zzz_owner'] = owner
     spec = (('Normal', 'NodeSocketVector', 0, -10000, 10000), ('Width', 'NodeSocketFloat', 1, 0, 10),
             ('Threshold', 'NodeSocketFloat', .01, 0, 1), ('Fadeout', 'NodeSocketFloat', .2, 0, 10),
             ('Brightness', 'NodeSocketFloat', 1, 0, 10), ('Depth', 'NodeSocketFloat', 0, -3.4e38, 3.4e38))
@@ -67,7 +82,7 @@ def chain(scene):
         node = N.new('CompositorNodeRLayers'); node.scene = scene; node.layer = name
         return node
     body, eye = rl('ViewLayer'), rl('Eye')
-    group = N.new('CompositorNodeGroup'); group.node_tree = rim_group(); group.name = 'Group'
+    group = N.new('CompositorNodeGroup'); group.node_tree = rim_group(scene.get('zzz_owner')); group.name = 'Group'
     group.inputs['Width'].default_value, group.inputs['Fadeout'].default_value = RIM_WIDTH, RIM_FADEOUT
     group.inputs['Threshold'].default_value, group.inputs['Brightness'].default_value = .01, 1.
     L.new(body.outputs['Normal'], group.inputs['Normal']); L.new(body.outputs['Depth'], group.inputs['Depth'])

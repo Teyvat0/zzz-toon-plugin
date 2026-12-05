@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build/prehash all detached shaders before committing to any original material."""
 from pathlib import Path
 import bpy
@@ -21,7 +22,7 @@ def is_transparent(row):
 
 def apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root):
     materials.configure(directory,groups,owner)
-    pending=[];used_hashes={};diagnostics=[]
+    pending=[];used_hashes={};diagnostics=[];checked_images=set()
     # Nothing touches original materials until ALL selected JSON/data images have
     # decoded and ALL used file hashes are readable. No false generic fallback.
     try:
@@ -40,12 +41,17 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
             for item in info.get('images',[]):paths.add(item['path'])
             for path in sorted(paths):
                 target=str(Path(path).resolve())
+                if target in used_hashes:continue
                 if not Path(target).is_file():raise RuntimeError('必需游戏资源丢失: '+target)
                 used_hashes[target]=validation.file_hash(target)
             for node in surface.node_tree.nodes:
                 im=getattr(node,'image',None)
-                if im is not None and (min(im.size)<=0 or not len(im.pixels)):
-                    raise RuntimeError('游戏贴图解码失败: '+str(im.filepath))
+                if im is not None:
+                    ptr=im.as_pointer()
+                    if ptr not in checked_images:
+                        if min(im.size)<=0 or not len(im.pixels):
+                            raise RuntimeError('游戏贴图解码失败: '+str(im.filepath))
+                        checked_images.add(ptr)
             # Source overrides are deliberate PMX edited duplicate overlays. Record
             # their provenance too; original image colorspace/alpha are untouched.
             if row.get('preserve_source_texture'):
@@ -91,3 +97,4 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
             for construction in (surface,outline):
                 if bpy.data.materials.get(construction.name)==construction and construction.users == 0:
                     bpy.data.materials.remove(construction)
+        materials.cleanup()

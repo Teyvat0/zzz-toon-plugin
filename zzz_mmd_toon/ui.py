@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sidebar deliberately follows imported model -> material folder -> render."""
 import json
 from pathlib import Path
@@ -64,6 +65,8 @@ class ZZZ_MappingRow(bpy.types.PropertyGroup):
     transparent_auto: BoolProperty(default=False)
     keep_original: BoolProperty(name='保留MMD原材质', default=False,
         description='该槽不套用游戏JSON，保持PMX原材质；不会参与描边')
+    reversed_normals: BoolProperty(default=False)
+    warning_text: StringProperty(default='')
     evidence_json: StringProperty(default='{}')
 
 
@@ -93,7 +96,7 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     checkpoint_path: StringProperty(name='文件回退点', subtype='FILE_PATH')
     outline_scale: FloatProperty(name='描边倍率', min=.05, max=5., default=1.,
         description='所有材质槽描边宽度的总乘数，和每个槽自己的「描边宽度」相乘；1 为默认，首次配置前设置')
-    samples: IntProperty(name='采样', min=1, max=1024, default=64)         # not shown: export settings are the user's own
+    samples: IntProperty(name='采样', min=1, max=1024, default=32)         # not shown: export settings are the user's own
     resolution: IntProperty(name='高度像素', min=128, max=4096, default=960)   # not shown: preview render height
     unmapped_ack: BoolProperty(default=False)  # first click warns about unmapped slots, second click renders anyway
 
@@ -121,6 +124,8 @@ def _populate_rows(settings, plan):
         row.transparent_auto = bool(data.get('transparent_auto'))
         row.user_selected = bool(data.get('user_selected'))
         row.backend = 'MMD_ORIGINAL' if row.keep_original else 'GAME_JSON'
+        row.reversed_normals = bool(data.get('reversed_normals'))
+        row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
         row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals')},ensure_ascii=False)
     settings.scan_directory = plan.get('resource_dir','')
     kept = sum(bool(r.get('keep_original')) for r in plan['rows'])
@@ -290,8 +295,7 @@ class ZZZ_UL_mapping(bpy.types.UIList):
         left.alert = right.alert = pending(item)
         left.label(text='%02d  %s' % (item.slot, item.source_name), icon=_row_icon(item))
         if pending(item):
-            flagged = bool(json.loads(item.evidence_json or '{}').get('reversed_normals'))
-            right.label(text='未映射 · 法线朝内' if flagged else '未映射')
+            right.label(text='未映射 · 法线朝内' if item.reversed_normals else '未映射')
         elif item.keep_original:
             right.label(text='保留MMD原材质')
         else:
@@ -429,8 +433,7 @@ class ZZZ_PT_mapping(bpy.types.Panel):
             if row.role in ('body', 'wing'):
                 col.label(text='透明材质')
                 col.row(align=True).prop(row, 'transparency', expand=True)
-        evidence = json.loads(row.evidence_json or '{}')
-        for message in (evidence.get('warnings') or [])[:2]:
+        for message in (row.warning_text.splitlines() if row.warning_text else ())[:2]:
             _wrapped(box, context, str(message), 'INFO', limit=4)
         if row.role in game_bridge.EYE_SHADOW_ROLES:
             _draw_eye_shadow_tint(box, context, row)

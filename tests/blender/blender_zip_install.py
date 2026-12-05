@@ -17,7 +17,7 @@ All installation, reports, checkpoints, saved projects and renders stay in the
 unique user_scripts parent. Existing reports are not overwritten. The addon is
 installed/enabled with preferences operators, never loaded from its source tree.
 Native MMD Tools remains an independently installed test prerequisite. The test
-imports PMX through its normal user-side API; installed addon 0.3.0 must then run
+imports PMX through its normal user-side API; installed addon 0.3.1 must then run
 mmd_tools.separate_by_materials(clean_shape_keys=False) BEFORE shading, prove exact
 original-index provenance, and save the distinct 01 pre-shading checkpoint. New
 Object/Mesh IDs are expected: only the post-split authored mesh is a strict guard
@@ -51,7 +51,7 @@ import bpy
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'zzz_mmd_toon'
-FIXTURES = ROOT / 'tests' / 'blender' / 'blender_universal.py'
+FIXTURES = ROOT / 'tests' / 'fixtures.json'
 PACKAGE = 'zzz_mmd_toon'
 KINDS = ('evelyn', 'astra')
 DATA_COLLECTIONS = ('scenes', 'objects', 'meshes', 'armatures', 'materials',
@@ -188,14 +188,10 @@ def verify_protected(report, protected):
 
 
 def fixture_paths(kind):
-    # Do not import blender_universal.py: it performs registration/import/render
-    # at module scope. Only literal test metadata may cross this boundary.
-    parsed = ast.parse(FIXTURES.read_text(encoding='utf-8-sig'), filename=str(FIXTURES))
-    declarations = [node.value for node in parsed.body if isinstance(node, ast.Assign)
-                    and any(isinstance(target, ast.Name) and target.id == 'INPUTS' for target in node.targets)]
-    require(len(declarations) == 1, 'Expected exactly one literal INPUTS declaration in the integration fixture')
-    inputs = ast.literal_eval(declarations[0])
-    require(isinstance(inputs, dict) and kind in inputs, 'Selected test fixture has no INPUTS entry')
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import testenv
+    inputs = testenv.fixtures()
+    require(isinstance(inputs, dict) and kind in inputs, 'Selected test fixture has no entry in fixtures')
     row = inputs[kind]
     require(isinstance(row, (tuple, list)) and len(row) == 2 and all(isinstance(x, str) for x in row),
             'Fixture must declare exactly (absolute PMX path, resource directory)')
@@ -234,9 +230,11 @@ def zip_manifest(report, archive):
             source = SOURCE / Path(rel)
             require(source.is_file() and sha256(source) == value, 'ZIP bytes differ from current source: ' + raw)
             expected[rel] = value
-    required = {'__init__.py', 'ui.py', 'workflow.py', 'renderer.py', 'renderer_scene.py', 'renderer_rim.py', 'light_head.py', 'mmd_adapter.py', 'native_split.py', 'validation.py', 'user_mapping.py', 'ui_text.py', 'compat.py',
+    required = {'__init__.py', 'ui.py', 'workflow.py', 'renderer.py', 'renderer_scene.py', 'renderer_rim.py', 'light_head.py', 'lighting.py', 'mmd_adapter.py', 'native_split.py', 'normal_audit.py', 'validation.py', 'user_mapping.py', 'ui_text.py', 'compat.py',
                 'resources.py', 'auto_mapping.py', 'materials.py', 'game_bridge.py', 'outline_geometry.py',
-                'application.py', 'dependencies.py', 'transaction.py'}
+                'application.py', 'dependencies.py', 'transaction.py',
+                'toon_build.py', 'toon_core.py', 'toon_lib.py', 'toon_maps.py', 'toon_outline.py', 'toon_surface.py',
+                'blender_manifest.toml', 'README.md', 'LICENSE'}
     check(report, 'zip_required_universal_files_present', required.issubset(expected), sorted(required - set(expected)))
     check(report, 'zip_current_source_sha256_match', bool(expected), {'files': len(expected), 'manifest_sha256': digest(expected)})
     report['zip_entries'] = expected
@@ -350,7 +348,7 @@ def check_strict_baseline(report, workflow, validation, root, data, label):
     before = counts()
     state, parts, _, arm = workflow._existing(bpy.context, root, data['resource_dir'], data['outline_scale'])
     check(report, label + '_post_split_strict_guard',
-          state == data and data['version'] == workflow.VERSION == '0.3.0'
+          state == data and data['version'] == workflow.VERSION == '0.3.1'
           and data['mesh_guard_schema'] == validation.MESH_GUARD_SCHEMA
           and validation.mesh_state(parts) == data['mesh']
           and validation.skeleton(arm) == data['skeleton']
@@ -504,8 +502,8 @@ def execute(args, output, scripts, report, protected):
     addon = importlib.import_module(PACKAGE)
     workflow, validation, adapter, renderer, ui = (importlib.import_module(PACKAGE + '.' + name)
                                                  for name in ('workflow', 'validation', 'mmd_adapter', 'renderer', 'ui'))
-    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 3, 0)
-          and workflow.VERSION == '0.3.0', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
+    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 3, 1)
+          and workflow.VERSION == '0.3.1', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
     default_bundle(report, addon, renderer, ui, installed, expected, 'first_enable')
     module_origins(report, installed, expected, 'first_enable')
     enable_native_mmd(report, protected, adapter)

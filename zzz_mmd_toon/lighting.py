@@ -1,8 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """User-selected main light for the plugin's own geometry light writer.
 
 The ZZZ_LightHead group reads ONE sun object (direction) and four drivers
 (colour r/g/b and strength). set_main_light retargets those to another sun light.
 """
+import json
 import re
 import bpy
 
@@ -12,9 +14,20 @@ CHANNELS = {'color.r', 'color.g', 'color.b', 'energy'}
 
 def group_for(scene):
     """The owned 'ZZZ_LightHead' group of this ZZZ scene, or None for any other scene."""
+    scene_owner = scene.get('zzz_owner')
+    if not scene_owner and scene.get('zzz_run'):
+        try:
+            scene_owner = json.loads(scene['zzz_run']).get('owner')
+        except (ValueError, TypeError):
+            scene_owner = None
     for tree in bpy.data.node_groups:
         owner = tree.get('zzz_owner')
-        if owner and re.sub(r'\.\d{3}$', '', tree.name) == 'ZZZ_LightHead' and scene.name.endswith(owner[:8]):
+        if not owner or re.sub(r'\.\d{3}$', '', tree.name) != 'ZZZ_LightHead':
+            continue
+        if scene_owner:
+            if owner == scene_owner:
+                return tree
+        elif scene.name.endswith(owner[:8]):
             return tree
     return None
 

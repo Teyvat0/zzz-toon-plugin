@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: MIT
 """ZZZ_Toon_Maps: decodes the game's data textures into plain floats/vectors
-for ZZZ_Toon_Core.  (LightTex RG=tangent normal xy, B=shade bias;
+for ZZZ_Toon_Core. (LightTex RG=tangent normal xy, B=shade bias;
 OtherData R=material id, G=metal, B=spec mask; OtherData2 R=AO, G=smooth.)
 """
 import bpy
@@ -13,12 +14,18 @@ OUTS = [('Normal', V), ('Shade Bias', F), ('AO', F), ('Metal', F),
         ('Spec Mask', F), ('Smooth', F), ('ID', F), ('MatCap Mask', F), ('MatCap UV', V)]
 
 
-def build():
-    ng = bpy.data.node_groups.get(NAME) or bpy.data.node_groups.new(NAME, 'ShaderNodeTree')
-    ng.nodes.clear()
+def build(name=NAME, reuse_existing=True):
+    if reuse_existing:
+        ng = bpy.data.node_groups.get(name) or bpy.data.node_groups.new(name, 'ShaderNodeTree')
+        ng.nodes.clear()
+    else:
+        ng = bpy.data.node_groups.new(name, 'ShaderNodeTree')
     ng.interface.clear()
     for n, t, d in INS:
-        ng.interface.new_socket(n, in_out='INPUT', socket_type=t).default_value = d
+        s = ng.interface.new_socket(n, in_out='INPUT', socket_type=t)
+        s.default_value = d
+        if n == 'Bump Scale':
+            s.min_value = 0.0
     for n, t in OUTS:
         ng.interface.new_socket(n, in_out='OUTPUT', socket_type=t)
     g = G(ng)
@@ -44,7 +51,6 @@ def build():
     g.L(i['Bump Scale'], nm.inputs['Strength'])
     g.L(nm.outputs[0], o['Normal'])
     # matcap lookup coordinate (radius .46: silhouette normals stay inside the image disc, no black edge ring)
-    # was: = view-space normal remapped to 0..1
     vn = g.n('ShaderNodeVectorTransform', 450, 400, vector_type='NORMAL',
              convert_from='WORLD', convert_to='CAMERA')
     g.L(nm.outputs[0], vn.inputs[0])
@@ -52,9 +58,9 @@ def build():
     g.L(uv.outputs[0], o['MatCap UV'])
     g.L(A[2], o['MatCap Mask'])
     g.L(g.math('MULTIPLY', g.math('SUBTRACT', L[2], 0.5, x=300, y=150), 4.0, x=450, y=150), o['Shade Bias'])   # (2B-1)*2: painted shade strength
-    for name, src in (('AO', A[0]), ('Smooth', A[1]), ('ID', M[0]),
-                      ('Metal', M[1]), ('Spec Mask', M[2])):
-        g.L(src, o[name])
+    for name_out, src in (('AO', A[0]), ('Smooth', A[1]), ('ID', M[0]),
+                          ('Metal', M[1]), ('Spec Mask', M[2])):
+        g.L(src, o[name_out])
     return ng
 
 

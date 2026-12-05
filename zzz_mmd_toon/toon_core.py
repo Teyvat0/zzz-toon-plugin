@@ -1,25 +1,26 @@
-"""ZZZ-style toon core node group for Goo Engine 4.4 (own design).
+# SPDX-License-Identifier: MIT
+"""ZZZ-style toon core node group interface for Goo Engine 4.4 (own design).
 
-Run inside Blender: creates node group 'ZZZ_Toon_Core'.
+Run inside Blender: defines sockets for node group 'ZZZ_Toon_Core'.
 Light model: scalar N.L from Goo ShaderInfo (any light/shadow works),
 3-band toon, optional face SDF, toon spec, screen-space rim, tone curve.
 """
-import bpy, math
-from .toon_lib import G
+import bpy
 
 NAME = 'ZZZ_Toon_Core'
 F, C, V, I = 'NodeSocketFloat', 'NodeSocketColor', 'NodeSocketVector', 'NodeSocketInt'
 
-# (panel, name, type, default, min, max)
+# (panel, name, type, default, min, max) - socket names are part of the public contract.
 INPUTS = [
     ('Surface', 'Base Color', C, (0.8, 0.8, 0.8, 1), 0, 1),
     ('Surface', 'Alpha', F, 1.0, 0, 1),
     ('Surface', 'Domain', I, 3, 1, 3),          # 1 face, 2 eye, 3 body
-    ('Surface', 'Model Scale', F, 1.0, 0.1, 10),  # 1 = metres; scales contact-shadow / rim reach
+    ('Surface', 'Model Scale', F, 1.0, 0.1, 10),  # 1 = metres; scales contact-shadow / rim / head-sphere reach
     ('Surface', 'Multiply Mode', F, 0.0, 0, 1),  # 1: darken the backdrop (eye shadow overlay)
     ('Surface', 'Normal', V, (0, 0, 0), -1, 1),
     ('Surface', 'Normal Blend', F, 1.0, 0, 1),  # lightmap normal vs geometry normal
-    ('Shade', 'Shade Bias', F, 0.0, -1, 1),
+    ('Surface', 'Light Dir', V, (0.3, -0.6, 0.7), -1, 1),
+    ('Shade', 'Shade Bias', F, 0.0, -2, 2),
     ('Shade', 'AO', F, 1.0, 0, 1),
     ('Shade', 'Receive Shadow', F, 1.0, 0, 1),
     ('Shade', 'Light Edge', F, 0.665, 0, 1),
@@ -40,25 +41,24 @@ INPUTS = [
     ('Specular', 'Chrome Tint', F, 1.0, 0, 1),   # 1: reflection takes the albedo hue at full brightness (gold stays gold)
     ('Specular', 'Metal', F, 0.0, 0, 1),
     ('Specular', 'Hair Spec', F, 0.0, 0, 1),    # >0 switches to the hair highlight model; value = strength
-    ('Specular', 'Hair Soft', F, 0.5, 0.01, 0.5),
-    ('Specular', 'Head Sphere', F, 0.1, 0, 1),  # metres (x Model Scale): head-sphere normals inside this radius
+    ('Specular', 'Hair Soft', F, 0.5, 0.01, 1.0),
+    ('Specular', 'Head Center', V, (0, 0, 1.4), -100, 100),
+    ('Specular', 'Head Sphere', F, 0.28, 0, 2.0),  # metres (x Model Scale): head-sphere normals inside this radius
     ('Rim', 'Rim Strength', F, 0.18, 0, 2),
     ('Rim', 'Rim Width', F, 0.6, 0, 5),
     ('Rim', 'Rim Color', C, (1, 1, 1, 1), 0, 1),
     ('Rim', 'Rim AOV Strength', F, 0.18, 0, 4),   # colour handed to the compositor's screen-space rim (soft, lit side only); 0 = off
     ('Face', 'Face SDF', F, 0.5, 0, 1),
     ('Face', 'Face SDF Mirror', F, 0.5, 0, 1),
-    ('Face', 'Light Dir', V, (0.3, -0.6, 0.7), -1, 1),
     ('Face', 'Face Soft', F, 0.05, 0.01, 0.5),   # edge softness of the face shadow
     ('Face', 'Face Edge Mirror', F, 0.0, 0, 1),
-    ('Face', 'Nose Shade', F, 1.0, 0, 2),        # strength of the painted nose shadow (SDF green blob), only when the light is off to the side
+    ('Face', 'Nose Shade', F, 1.0, 0, 1),        # strength of the painted nose shadow (SDF green blob), only when the light is off to the side
     ('Face', 'Face Edge', F, 0.0, 0, 1),         # SDF green: high = crisp shadow edge (nose, lip) instead of the soft cheek gradient
     ('Face', 'Face Mask', F, 1.0, 0, 1),        # SDF alpha: 0 outside the lit face area (jaw, neck) -> body lighting
     ('Face', 'Face Bias', F, 0.0, -0.5, 0.5),
     ('Face', 'Face Shadow', F, 1.0, 0, 1),      # scales the game's face threshold 1-|light angle|
     ('Face', 'Head Forward', V, (0, -1, 0), -1, 1),
     ('Face', 'Head Right', V, (-1, 0, 0), -1, 1),
-    ('Face', 'Head Center', V, (0, 0, 1.4), -100, 100),
     ('Face', 'Nose Line', F, 1.0, 0, 1),         # strength of the nose-tip line (0 = off)
     ('Face', 'Nose Alpha', F, 1.0, 0, 1),        # face texture alpha: <1 marks the painted nose-tip texels
     ('Face', 'Nose Front', F, 0.92, 0, 1),       # view must be this close to head-forward (looking level)
@@ -72,6 +72,32 @@ INPUTS = [
     ('Grade', 'Saturation', F, 1.0, 0, 2),
     ('Grade', 'Exposure', F, 0.93, 0, 4),
 ]
+
+DESCRIPTIONS = {
+    'Base Color': '基础反照率颜色（来自 _MainTex * _Color）',
+    'Alpha': '不透明度或 Multiply 叠加透明度',
+    'Domain': '着色域：1=脸部(SDF)，2=眼睛/眉毛，3=身体/头发',
+    'Model Scale': '模型尺度（1=标准米制），等比例缩放接触阴影、边缘光深度阈值与头部高光球半径',
+    'Multiply Mode': '1=正片叠底叠加模式（用于无贴图眼影）',
+    'Normal': '切线空间转换后的世界法线；未连接(0,0,0)时使用几何法线',
+    'Normal Blend': '法线贴图与模型几何法线的混合比例',
+    'Light Dir': '世界空间主光方向（指向光源）',
+    'Shade Bias': '明暗偏移（由 LightTex.B 解码，范围 [-2, 2]）',
+    'AO': '预留接口：当前着色曲线暂不将 AO 乘入明暗以保持已有渲染观感一致',
+    'Receive Shadow': '接收实时投影与屏幕空间接触阴影的强度',
+    'Light Edge': '亮部与浅阴影分界阈值',
+    'Softness': '身体阴影边缘过渡柔化度',
+    'Shadow Depth': '浅阴影到深阴影分界偏移',
+    'Shade Gain': '阴影整体亮度倍率',
+    'Hair Spec': '大于 0 启用头发丝高光模型，数值即高光强度',
+    'Hair Soft': '发丝高光阶梯柔和度（0.01~1.0）',
+    'Head Center': '头部球心世界坐标（用于发丝高光球面法线，0 半径关闭）',
+    'Head Sphere': '发丝高光头部球面法线半径（米 × Model Scale；默认 0.28 覆盖头部与刘海，0 表示关闭）',
+    'Rim Strength': '材质内屏幕空间边缘光强度',
+    'Rim AOV Strength': '输出到合成器 AOV Rim 的强度（0 关闭）',
+    'Nose Shade': '侧面光照时鼻侧投影（FaceMap.G）的锐化强度（0~1）',
+}
+
 OUTPUTS = [('Shader', 'NodeSocketShader'), ('Color', C), ('Avatar', F), ('AOV Normal', C), ('AOV Rim', C)]
 
 
@@ -84,6 +110,8 @@ def make_interface(ng):
         s = ng.interface.new_socket(name, in_out='INPUT', socket_type=st,
                                     parent=panels[pn])
         s.default_value = dv
+        if name in DESCRIPTIONS:
+            s.description = DESCRIPTIONS[name]
         if st in (F, I):
             s.min_value, s.max_value = lo, hi
         if name == 'Normal':

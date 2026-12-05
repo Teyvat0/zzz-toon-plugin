@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Self-contained Goo 4.4 material backend for 仿ZZZ渲染.
 
 The caller supplies appended, authorized algorithm groups through ``configure``.
@@ -41,11 +42,6 @@ _OPAQUE_DOUBLE_ROLES = frozenset(("eye", "mouth"))
 _BLEND_DOUBLE_ROLES = frozenset((
     "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight",
 ))
-_GROUP_KEYS = ()
-_TEXTURE_INPUTS = frozenset((
-    "MainTex", "MainAlpha", "LightTex", "LightAlpha", "OtherDataTex",
-    "OtherDataAlpha", "OtherDataTex2", "OtherDataAlpha2",
-))
 _CONFIG = None
 _GROUPS = {}
 _CATALOG = {}
@@ -55,14 +51,6 @@ _IMAGE_CACHE = {}
 
 def _suffix(index):
     return str(index) if index > 1 else ""
-
-
-def _interface_names(group, direction):
-    return {
-        item.name for item in group.interface.items_tree
-        if getattr(item, "item_type", "") == "SOCKET"
-        and getattr(item, "in_out", "") == direction
-    }
 
 
 def _validate_groups(groups):
@@ -195,10 +183,20 @@ def _set(node, socket_name, value, diagnostics, source="manual"):
 
 def _uv(tree, location=(-1200, 0)):
     node = tree.nodes.new("ShaderNodeUVMap")
-    node.uv_map = "UVMap"
+    node.uv_map = ""
     node.name = "ZZZ UVMap"
     node.location = location
     return node.outputs["UV"]
+
+
+def cleanup():
+    """Release per-run image cache and any unreferenced images created by this run."""
+    owner = _CONFIG.get("owner") if _CONFIG else None
+    _IMAGE_CACHE.clear()
+    if owner:
+        for image in list(bpy.data.images):
+            if image.get("zzz_owner") == owner and image.users == 0:
+                bpy.data.images.remove(image)
 
 
 def _resolve_texture(md, key, *, required=False):

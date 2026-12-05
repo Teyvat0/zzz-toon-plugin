@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Character-independent ZZZ material association.
 
 A required JSON/texture directory supplies game parameters. Image similarity
@@ -14,6 +15,11 @@ import sys
 import unicodedata
 from collections import Counter
 from . import resources
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 ROLES = {'body','face','hair','wing','eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 NO_EDGE = {'eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
@@ -42,7 +48,8 @@ def classify_name(name):
 def looks_transparent(name, role, pmx_alpha=1.):
     """Glass/sheer evidence for a body slot: material name token or PMX alpha < 1.
 
-    Only a hint (the row stays user-overridable): hair/eyes/face keep their own alpha rules."""
+    Only a hint (the row stays user-overridable): hair/eyes/face keep their own alpha rules.
+    """
     if role not in {'body','wing'}:return False
     t = _text(name)
     if any(x in t for x in ('镜片','鏡片','眼镜片','玻璃','透明','薄纱','レンズ','ガラス','lens','glass','sheer','transparent')):
@@ -79,8 +86,14 @@ def _thumbnail(im, cache):
         cp = im.copy()
         try:
             cp.scale(32,32)
-            pixels = list(cp.pixels)
-            result = (tuple(im.size),[pixels[i] for i in range(len(pixels)) if i%4 != 3])
+            if np is not None and hasattr(cp.pixels, 'foreach_get'):
+                n_px = int(cp.size[0]) * int(cp.size[1])
+                buf = np.empty(n_px * 4, dtype=np.float32)
+                cp.pixels.foreach_get(buf)
+                result = (tuple(im.size), buf.reshape(n_px, 4)[:, :3].ravel().tolist())
+            else:
+                pixels = list(cp.pixels)
+                result = (tuple(im.size),[pixels[i] for i in range(len(pixels)) if i%4 != 3])
         finally:bpy.data.images.remove(cp)
         cache[key] = result
         return result
@@ -100,12 +113,23 @@ def _alpha_range(image):
         return None
     try:
         pixels = image.pixels
+        total = int(image.size[0]) * int(image.size[1]) * 4
         # A truncated buffer, alpha-less image, or out-of-range alpha is not
         # evidence for a genuinely low-alpha source. Do not sample a thumbnail.
-        if len(pixels) != int(image.size[0]) * int(image.size[1]) * 4:
+        if len(pixels) != total:
             return None
         if int(getattr(image, 'channels', 4)) != 4:
             return None
+        if np is not None and hasattr(pixels, 'foreach_get'):
+            values = np.empty(total, dtype=np.float32)
+            pixels.foreach_get(values)
+            alpha = values[3::4]
+            if not alpha.size or not np.isfinite(alpha).all():
+                return None
+            lo, hi = float(alpha.min()), float(alpha.max())
+            if lo < 0. or hi > 1.:
+                return None
+            return [lo, hi]
         from array import array
         values = array('f', [0.]) * len(pixels)
         if hasattr(pixels, 'foreach_get'):
@@ -213,37 +237,91 @@ def _normal_corners(me, vertex_keys):
     separately authored fan equivalence, including coincident split points.
     """
     attributes=me.attributes
+    has_fast = (np is not None and hasattr(me.edges, 'foreach_get')
+                and hasattr(me.loops, 'foreach_get') and hasattr(me.polygons, 'foreach_get'))
     def values(name, data_type, domain, length, default):
         attribute=attributes.get(name)
         if attribute is None:return [default]*length
         if (attribute.data_type,attribute.domain,len(attribute.data))!=(data_type,domain,length):
             raise ValueError('unsupported normal attribute '+name)
+        if has_fast and hasattr(attribute.data, 'foreach_get') and length:
+            if data_type=='INT16_2D':
+                buf=np.empty(length*2,dtype=np.int32)
+                attribute.data.foreach_get('value',buf)
+                if buf.min()<-32768 or buf.max()>32767:
+                    raise ValueError('invalid authored signed-short2 normal')
+                return [tuple(pair) for pair in buf.reshape(length,2).tolist()]
+            buf=np.empty(length,dtype=np.bool_)
+            attribute.data.foreach_get('value',buf)
+            return buf.tolist()
         if data_type=='INT16_2D':
             result=[tuple(int(v) for v in item.value) for item in attribute.data]
             if any(len(v)!=2 or any(x < -32768 or x > 32767 for x in v) for v in result):
                 raise ValueError('invalid authored signed-short2 normal')
             return result
         return [bool(item.value) for item in attribute.data]
-    custom=values('custom_normal','INT16_2D','CORNER',len(me.loops),None)
+    n_edges, n_loops, n_polys = len(me.edges), len(me.loops), len(me.polygons)
+    custom=values('custom_normal','INT16_2D','CORNER',n_loops,None)
     if bool(me.has_custom_normals)!=any(v is not None for v in custom):
         raise ValueError('incomplete authored custom-normal evidence')
-    sharp_edge=values('sharp_edge','BOOLEAN','EDGE',len(me.edges),False)
-    sharp_face=values('sharp_face','BOOLEAN','FACE',len(me.polygons),False)
-    incident={};edge_users={};corners={};smooth={}
-    for pi,polygon in enumerate(me.polygons):
-        loops=tuple(polygon.loop_indices)
-        if len(loops)<3:raise ValueError('invalid polygon normal topology')
-        smooth[pi]=bool(polygon.use_smooth) and not sharp_face[pi]
-        for n,li in enumerate(loops):
-            loop=me.loops[li];vi=loop.vertex_index;next_vi=me.loops[loops[(n+1)%len(loops)]].vertex_index
-            if set(me.edges[loop.edge_index].vertices)!={vi,next_vi}:
-                raise ValueError('invalid edge/corner normal provenance')
-            edge_users.setdefault(loop.edge_index,[]).append((pi,li))
-            incident.setdefault(vi,[]).append((pi,li))
-            # A full oriented polygon (not just a tessellation triangle) defines
-            # a flat corner's normal space under later deformation as well.
-            polygon_key=tuple(vertex_keys[me.loops[q].vertex_index] for q in loops[n:]+loops[:n])
-            corners[li]=('flat',polygon_key,custom[li])
+    sharp_edge=values('sharp_edge','BOOLEAN','EDGE',n_edges,False)
+    sharp_face=values('sharp_face','BOOLEAN','FACE',n_polys,False)
+    incident={};edge_users={};corners={};smooth={};poly_loops=[]
+    if has_fast:
+        ev_buf=np.empty(n_edges*2,dtype=np.int32)
+        if n_edges: me.edges.foreach_get('vertices',ev_buf)
+        e0_l=ev_buf[0::2].tolist();e1_l=ev_buf[1::2].tolist()
+        lv_buf=np.empty(n_loops,dtype=np.int32);le_buf=np.empty(n_loops,dtype=np.int32)
+        if n_loops:
+            me.loops.foreach_get('vertex_index',lv_buf)
+            me.loops.foreach_get('edge_index',le_buf)
+        loop_vi=lv_buf.tolist();loop_ei=le_buf.tolist()
+        ls_buf=np.empty(n_polys,dtype=np.int32);lt_buf=np.empty(n_polys,dtype=np.int32);sm_buf=np.empty(n_polys,dtype=np.bool_)
+        if n_polys:
+            me.polygons.foreach_get('loop_start',ls_buf)
+            me.polygons.foreach_get('loop_total',lt_buf)
+            me.polygons.foreach_get('use_smooth',sm_buf)
+            if int(lt_buf.min())<3:
+                raise ValueError('invalid polygon normal topology')
+        ls_l=ls_buf.tolist();lt_l=lt_buf.tolist();sm_l=sm_buf.tolist()
+        for pi in range(n_polys):
+            ls=ls_l[pi];lt=lt_l[pi]
+            loops=tuple(range(ls,ls+lt))
+            poly_loops.append(loops)
+            is_smooth=sm_l[pi] and not sharp_face[pi]
+            smooth[pi]=is_smooth
+            for n in range(lt):
+                li=loops[n];vi=loop_vi[li];next_vi=loop_vi[loops[(n+1)%lt]];ei=loop_ei[li]
+                e0=e0_l[ei];e1=e1_l[ei]
+                if not ((e0==vi and e1==next_vi) or (e0==next_vi and e1==vi)):
+                    raise ValueError('invalid edge/corner normal provenance')
+                edge_users.setdefault(ei,[]).append((pi,li))
+                incident.setdefault(vi,[]).append((pi,li))
+                if not is_smooth:
+                    polygon_key=tuple(vertex_keys[loop_vi[q]] for q in loops[n:]+loops[:n])
+                    corners[li]=('flat',polygon_key,custom[li])
+    else:
+        edge_sets=[set(e.vertices) for e in me.edges]
+        loop_vi=[l.vertex_index for l in me.loops]
+        loop_ei=[l.edge_index for l in me.loops]
+        for pi,polygon in enumerate(me.polygons):
+            loops=tuple(polygon.loop_indices)
+            poly_loops.append(loops)
+            m=len(loops)
+            if m<3:raise ValueError('invalid polygon normal topology')
+            is_smooth=bool(polygon.use_smooth) and not sharp_face[pi]
+            smooth[pi]=is_smooth
+            for n,li in enumerate(loops):
+                vi=loop_vi[li];next_vi=loop_vi[loops[(n+1)%m]];ei=loop_ei[li]
+                if edge_sets[ei]!={vi,next_vi}:
+                    raise ValueError('invalid edge/corner normal provenance')
+                edge_users.setdefault(ei,[]).append((pi,li))
+                incident.setdefault(vi,[]).append((pi,li))
+                if not is_smooth:
+                    # A full oriented polygon (not just a tessellation triangle) defines
+                    # a flat corner's normal space under later deformation as well.
+                    polygon_key=tuple(vertex_keys[loop_vi[q]] for q in loops[n:]+loops[:n])
+                    corners[li]=('flat',polygon_key,custom[li])
     for vi,uses in incident.items():
         remaining={pi:li for pi,li in uses if smooth[pi]}
         while remaining:
@@ -252,8 +330,8 @@ def _normal_corners(me, vertex_keys):
                 pi=stack.pop()
                 if pi not in remaining:continue
                 li=remaining.pop(pi);component[pi]=li
-                loops=tuple(me.polygons[pi].loop_indices);n=loops.index(li)
-                for ei in (me.loops[li].edge_index,me.loops[loops[n-1]].edge_index):
+                loops=poly_loops[pi];n=loops.index(li)
+                for ei in (loop_ei[li],loop_ei[loops[n-1]]):
                     # Nonmanifold edges are split normal boundaries in Blender;
                     # do not invent a connection across their coincident faces.
                     users=edge_users[ei]
@@ -261,11 +339,11 @@ def _normal_corners(me, vertex_keys):
                         stack.extend(p for p,_ in users if p in remaining)
             fan=min(component.values())
             for li in component.values():corners[li]=('smooth-source-fan',vi,fan,custom[li])
-    if len(corners)!=len(me.loops):raise ValueError('incomplete normal corner provenance')
+    if len(corners)!=n_loops:raise ValueError('incomplete normal corner provenance')
     return corners
 
 
-def _material_geometry(meshes, *, binding_only=False):
+def _material_geometry(meshes, *, binding_only=False, only_pointers=None):
     """Exact oriented CORNER multisets, scoped to the SAME original object.
 
     binding_only proves a source position/UV-to-data-family association, NOT
@@ -278,6 +356,7 @@ def _material_geometry(meshes, *, binding_only=False):
     Unsupported/incomplete reads invalidate the whole material, never just the bad
     triangle. This is evidence for a conservative policy, not an MME emulator.
     """
+    target_ptrs = set(only_pointers) if only_pointers is not None else None
     bymat={};vertex_ids={}
     for object_index,ob in enumerate(meshes):
         me=ob.data
@@ -307,30 +386,125 @@ def _material_geometry(meshes, *, binding_only=False):
                 if any(len(k.data)!=len(me.vertices) for k in blocks):
                     raise ValueError('incomplete shape-key vertex data')
             else:shape_meta=None
-            vertex_keys=[]
-            for vi,v in enumerate(me.vertices):
-                weights=tuple(sorted((ob.vertex_groups[g.group].name,float(g.weight)) for g in v.groups)) if not binding_only else ()
-                if not all(math.isfinite(w) and 0.<=w<=1. for _,w in weights):
-                    raise ValueError('invalid vertex-group weight')
-                value=(_exact_vector(v.co,3),weights,tuple(_exact_vector(k.data[vi].co,3) for k in blocks))
-                # Intern full exact tuples, rather than hash rounded coordinates.
-                vertex_keys.append(vertex_ids.setdefault(value,len(vertex_ids)))
-            normals=_normal_corners(me,vertex_keys) if not binding_only else {li:None for li in range(len(me.loops))}
+            n_v, n_l = len(me.vertices), len(me.loops)
+            has_fast = np is not None and hasattr(me.vertices, 'foreach_get') and hasattr(me.loops, 'foreach_get')
+            group_names = [g.name for g in ob.vertex_groups]
+            if has_fast:
+                co_buf = np.empty(n_v * 3, dtype=np.float32)
+                if n_v:
+                    me.vertices.foreach_get('co', co_buf)
+                    if not np.isfinite(co_buf).all():
+                        raise ValueError('non-finite or incomplete geometry vector')
+                co_rows = [tuple(row) for row in co_buf.reshape(n_v, 3).tolist()]
+                kb_rows = []
+                for k in blocks:
+                    kb = np.empty(n_v * 3, dtype=np.float32)
+                    if n_v:
+                        k.data.foreach_get('co', kb)
+                        if not np.isfinite(kb).all():
+                            raise ValueError('non-finite or incomplete geometry vector')
+                    kb_rows.append([tuple(row) for row in kb.reshape(n_v, 3).tolist()])
+                if binding_only:
+                    vertex_keys = [vertex_ids.setdefault((co_row, (), ()), len(vertex_ids)) for co_row in co_rows]
+                else:
+                    vertex_keys = []
+                    for vi, v in enumerate(me.vertices):
+                        if not len(v.groups):
+                            weights = ()
+                        else:
+                            weights = tuple(sorted((group_names[g.group], float(g.weight)) for g in v.groups))
+                            if not all(math.isfinite(w) and 0. <= w <= 1. for _, w in weights):
+                                raise ValueError('invalid vertex-group weight')
+                        value = (co_rows[vi], weights, tuple(kr[vi] for kr in kb_rows))
+                        vertex_keys.append(vertex_ids.setdefault(value, len(vertex_ids)))
+                normals = _normal_corners(me, vertex_keys) if not binding_only else None
+                uv_lists = []
+                for u in uv_layers:
+                    uv_buf = np.empty(n_l * 2, dtype=np.float32)
+                    if n_l:
+                        u.data.foreach_get('uv', uv_buf)
+                        if not np.isfinite(uv_buf).all():
+                            raise ValueError('non-finite or incomplete geometry vector')
+                    uv_lists.append([tuple(pair) for pair in uv_buf.reshape(n_l, 2).tolist()])
+                lv_buf = np.empty(n_l, dtype=np.int32)
+                if n_l:
+                    me.loops.foreach_get('vertex_index', lv_buf)
+                loop_vi_l = lv_buf.tolist()
+            else:
+                vertex_keys = []
+                for vi, v in enumerate(me.vertices):
+                    weights = tuple(sorted((group_names[g.group], float(g.weight)) for g in v.groups)) if not binding_only else ()
+                    if not all(math.isfinite(w) and 0. <= w <= 1. for _, w in weights):
+                        raise ValueError('invalid vertex-group weight')
+                    value = (_exact_vector(v.co, 3), weights, tuple(_exact_vector(k.data[vi].co, 3) for k in blocks))
+                    # Intern full exact tuples, rather than hash rounded coordinates.
+                    vertex_keys.append(vertex_ids.setdefault(value, len(vertex_ids)))
+                normals = _normal_corners(me, vertex_keys) if not binding_only else None
+                uv_lists = [[_exact_vector(d.uv, 2) for d in u.data] for u in uv_layers]
+                loop_vi_l = [l.vertex_index for l in me.loops]
             me.calc_loop_triangles()
-            pending={pointer:Counter() for pointer in pointers}
-            for tri in me.loop_triangles:
-                mat=me.materials[tri.material_index]
-                if mat is None:continue
-                loops=tuple(tri.loops);vertices=tuple(tri.vertices)
-                if len(loops)!=3 or len(vertices)!=3 or any(me.loops[li].vertex_index!=vi for li,vi in zip(loops,vertices)):
-                    raise ValueError('incomplete triangle corner provenance')
-                corners=tuple((vertex_keys[vi],tuple(_exact_vector(u.data[li].uv,2) for u in uv_layers),normals[li])
-                              for vi,li in zip(vertices,loops))
-                # Cyclic rotations are equal; reversed winding is NOT equal.
-                oriented=min(corners[n:]+corners[:n] for n in range(3))
-                key=(object_index,uv_meta,shape_meta,oriented)
-                pending[mat.as_pointer()][key]+=1
-            for pointer,triangles in pending.items():bymat[pointer]['triangles'].update(triangles)
+            mats_l = list(me.materials)
+            mat_ptrs = [m.as_pointer() if m is not None else 0 for m in mats_l]
+            pending = {pointer: Counter() for pointer in pointers}
+            if has_fast and hasattr(me.loop_triangles, 'foreach_get'):
+                n_tris = len(me.loop_triangles)
+                if n_tris:
+                    tri_loops = np.empty(n_tris * 3, dtype=np.int32)
+                    tri_verts = np.empty(n_tris * 3, dtype=np.int32)
+                    tri_mi = np.empty(n_tris, dtype=np.int32)
+                    me.loop_triangles.foreach_get('loops', tri_loops)
+                    me.loop_triangles.foreach_get('vertices', tri_verts)
+                    me.loop_triangles.foreach_get('material_index', tri_mi)
+                    if not np.array_equal(lv_buf[tri_loops], tri_verts):
+                        raise ValueError('incomplete triangle corner provenance')
+                    tri_ptrs = np.array(mat_ptrs, dtype=np.int64)[tri_mi]
+                    if target_ptrs is not None:
+                        keep = np.isin(tri_ptrs, list(target_ptrs))
+                    else:
+                        keep = tri_ptrs != 0
+                    if keep.any():
+                        f_ptrs = tri_ptrs[keep].tolist()
+                        f_verts = tri_verts.reshape(n_tris, 3)[keep].tolist()
+                        f_loops = tri_loops.reshape(n_tris, 3)[keep].tolist()
+                        n_uv = len(uv_lists)
+                        uv0 = uv_lists[0]
+                        for ptr, (v0, v1, v2), (l0, l1, l2) in zip(f_ptrs, f_verts, f_loops):
+                            if n_uv == 1:
+                                u0, u1, u2 = (uv0[l0],), (uv0[l1],), (uv0[l2],)
+                            else:
+                                u0 = tuple(ul[l0] for ul in uv_lists)
+                                u1 = tuple(ul[l1] for ul in uv_lists)
+                                u2 = tuple(ul[l2] for ul in uv_lists)
+                            if normals is not None:
+                                c0 = (vertex_keys[v0], u0, normals[l0])
+                                c1 = (vertex_keys[v1], u1, normals[l1])
+                                c2 = (vertex_keys[v2], u2, normals[l2])
+                            else:
+                                c0 = (vertex_keys[v0], u0, None)
+                                c1 = (vertex_keys[v1], u1, None)
+                                c2 = (vertex_keys[v2], u2, None)
+                            if c0 <= c1 and c0 <= c2:
+                                oriented = (c0, c1, c2)
+                            elif c1 <= c0 and c1 <= c2:
+                                oriented = (c1, c2, c0)
+                            else:
+                                oriented = (c2, c0, c1)
+                            key = (object_index, uv_meta, shape_meta, oriented)
+                            pending[ptr][key] += 1
+            else:
+                for tri in me.loop_triangles:
+                    ptr = mat_ptrs[tri.material_index]
+                    if not ptr or (target_ptrs is not None and ptr not in target_ptrs): continue
+                    loops = tuple(tri.loops); vertices = tuple(tri.vertices)
+                    if len(loops) != 3 or len(vertices) != 3 or any(loop_vi_l[li] != vi for li, vi in zip(loops, vertices)):
+                        raise ValueError('incomplete triangle corner provenance')
+                    corners = tuple((vertex_keys[vi], tuple(ul[li] for ul in uv_lists), normals[li] if normals is not None else None)
+                                    for vi, li in zip(vertices, loops))
+                    # Cyclic rotations are equal; reversed winding is NOT equal.
+                    oriented = min(corners[n:] + corners[:n] for n in range(3))
+                    key = (object_index, uv_meta, shape_meta, oriented)
+                    pending[ptr][key] += 1
+            for pointer, triangles in pending.items(): bymat[pointer]['triangles'].update(triangles)
         except (AttributeError,IndexError,KeyError,RuntimeError,TypeError,ValueError,OverflowError) as exc:
             for pointer in pointers:bymat[pointer]['blockers'].append(str(exc))
     return bymat
@@ -572,105 +746,125 @@ def plan(materials, meshes, arm, resource_dir='') -> dict:
                 if role=='eye_shadow':row['color_override']=[0.,0.,0.,1.]
             else:
                 row['unresolved_reason']='无法唯一关联材质JSON/atlas/state'
-        # Build once from the complete PRE-RANKING catalog binding space. A
-        # recovered overlay must never become a donor for a subsequent overlay.
-        geometry=_material_geometry(meshes);bindings=_material_geometry(meshes,binding_only=True);families={}
-        for source_row,source_mat in zip(result['rows'],mats):
-            pointer=source_mat.as_pointer()
-            if source_row.get('preserve_source_texture'):continue
-            for _,md,overrides in binding_candidates.get(pointer,[]):
-                identity=(*_json_identity(md,overrides),source_row['role'])
-                entry=families.setdefault(identity,{'md':md,'overrides':dict(overrides),'rows':[], 'geometry':{},'binding':{}})
-                entry['rows'].append(source_row)
-                if pointer in geometry:entry['geometry'][pointer]=geometry[pointer]
-                if pointer in bindings:entry['binding'][pointer]=bindings[pointer]
-        duplicate_proofs={}
-        for row,mat in zip(result['rows'],mats):
-            if row['stem']:continue
-            pointer=mat.as_pointer();own=bindings.get(pointer)
-            eligible={identity:entry for identity,entry in families.items()
-                      if row['role_evidence']=='default-unconstrained' or identity[2]==row['role']}
-            matches=_duplicate_families(own,eligible,geometry_field='binding')
-            matches=_prefer_base_variant(matches)
-            diagnostic={'schema':'exact-source-position-uv-binding.v1','role_evidence':row['role_evidence'],
-                'pre_ranking_families':len(eligible),'candidate_families':[
-                {'json_path':identity[0],'stem':entry['md'].stem,'role':identity[2],
-                 'donor_slots':sorted({r['slot'] for r in entry['rows']})} for identity,entry in matches],
-                'blockers':list(own['blockers']) if own else ['no source triangle evidence']}
-            row['binding_evidence']=diagnostic
-            if len(matches)==1:
-                identity,entry=matches[0];md=entry['md']
+        # Build lazily from the complete PRE-RANKING catalog binding space only
+        # when unresolved slots or MME duplicate verification actually need it.
+        unresolved_ptrs = {m.as_pointer() for r, m in zip(result['rows'], mats) if not r['stem']}
+        has_unresolved = bool(unresolved_ptrs)
+        donor_ptrs = ({m.as_pointer() for r, m in zip(result['rows'], mats)
+                       if not r.get('preserve_source_texture') and m.as_pointer() in binding_candidates}
+                      if has_unresolved else set())
+        geom_ptrs = unresolved_ptrs | donor_ptrs
+        bindings = _material_geometry(meshes, binding_only=True, only_pointers=geom_ptrs) if has_unresolved else {}
+        geometry = None
+        families = {}
+        if has_unresolved:
+            for source_row, source_mat in zip(result['rows'], mats):
+                pointer = source_mat.as_pointer()
+                if source_row.get('preserve_source_texture'): continue
+                for _, md, overrides in binding_candidates.get(pointer, []):
+                    identity = (*_json_identity(md, overrides), source_row['role'])
+                    entry = families.setdefault(identity, {'md': md, 'overrides': dict(overrides), 'rows': [], 'binding': {}})
+                    entry['rows'].append(source_row)
+                    if pointer in bindings: entry['binding'][pointer] = bindings[pointer]
+        duplicate_proofs = {}
+        strict_eligible = None
+        for row, mat in zip(result['rows'], mats):
+            if row['stem']: continue
+            pointer = mat.as_pointer(); own = bindings.get(pointer)
+            eligible = {identity: entry for identity, entry in families.items()
+                        if row['role_evidence'] == 'default-unconstrained' or identity[2] == row['role']}
+            matches = _duplicate_families(own, eligible, geometry_field='binding')
+            matches = _prefer_base_variant(matches)
+            diagnostic = {'schema': 'exact-source-position-uv-binding.v1', 'role_evidence': row['role_evidence'],
+                'pre_ranking_families': len(eligible), 'candidate_families': [
+                {'json_path': identity[0], 'stem': entry['md'].stem, 'role': identity[2],
+                 'donor_slots': sorted({r['slot'] for r in entry['rows']})} for identity, entry in matches],
+                'blockers': list(own['blockers']) if own else ['no source triangle evidence']}
+            row['binding_evidence'] = diagnostic
+            if len(matches) == 1:
+                identity, entry = matches[0]; md = entry['md']
                 # Scores may select just one of several catalog bindings. Require
                 # actual selected donors for this exact path + overrides, not
                 # hypothetical/unresolved donors or inferred overlay chains.
-                donors=[r for r in entry['rows'] if r.get('json_path')==identity[0]
-                        and tuple(sorted(r['texture_overrides'].items()))==identity[1]
-                        and not r.get('preserve_source_texture')]
-                selected={m.as_pointer():bindings[m.as_pointer()] for r,m in zip(result['rows'],mats)
-                          if r in donors and m.as_pointer() in bindings and m!=mat}
-                if _duplicate_families(own,{identity:{'geometry':selected}}):
-                    role=identity[2]
-                    row.update(stem=md.stem,json_path=str(md.path),texture_overrides=dict(entry['overrides']),
-                               preserve_source_texture=True,confidence=.90,role=role,
-                               resolution=getattr(md,'resolution',{}),unresolved=getattr(md,'unresolved',{}))
-                    diagnostic.update(triangles=sum(own['triangles'].values()),unmatched_triangles=0)
+                donors = [r for r in entry['rows'] if r.get('json_path') == identity[0]
+                          and tuple(sorted(r['texture_overrides'].items())) == identity[1]
+                          and not r.get('preserve_source_texture')]
+                selected = {m.as_pointer(): bindings[m.as_pointer()] for r, m in zip(result['rows'], mats)
+                            if r in donors and m.as_pointer() in bindings and m != mat}
+                if _duplicate_families(own, {identity: {'geometry': selected}}):
+                    role = identity[2]
+                    row.update(stem=md.stem, json_path=str(md.path), texture_overrides=dict(entry['overrides']),
+                               preserve_source_texture=True, confidence=.90, role=role,
+                               resolution=getattr(md, 'resolution', {}), unresolved=getattr(md, 'unresolved', {}))
+                    diagnostic.update(triangles=sum(own['triangles'].values()), unmatched_triangles=0)
                     row['evidence'].append('100%精确同绕序源位置/全部UV三角多重集被全局唯一JSON/语义族覆盖；仅数据绑定，不证明动画重复')
                     row['warnings'].append('借用底层JSON数据参数；保留源D/Alpha及可见性，不证明权重/动画重复或原MME效果等价')
-                    row.pop('unresolved_reason',None)
-                    strict_own=geometry.get(pointer)
-                    strict_matches=_duplicate_families(strict_own,eligible)
-                    strict_selected={p:geometry[p] for p in selected if p in geometry}
-                    complete=_duplicate_families(strict_own,{identity:{'geometry':strict_selected}})
-                    covered=Counter()
+                    row.pop('unresolved_reason', None)
+                    if geometry is None:
+                        strict_ptrs = unresolved_ptrs | {p for ent in families.values() for p in ent['binding']}
+                        geometry = _material_geometry(meshes, only_pointers=strict_ptrs)
+                        strict_eligible = {ident: {'geometry': {p: geometry[p] for p in ent['binding'] if p in geometry}}
+                                           for ident, ent in families.items()}
+                    strict_own = geometry.get(pointer)
+                    cur_strict_eligible = {ident: strict_eligible[ident] for ident in eligible}
+                    strict_matches = _duplicate_families(strict_own, cur_strict_eligible)
+                    strict_selected = {p: geometry[p] for p in selected if p in geometry}
+                    complete = _duplicate_families(strict_own, {identity: {'geometry': strict_selected}})
+                    covered = Counter()
                     for g in strict_selected.values():
-                        if not g['blockers']:covered.update(g['triangles'])
-                    duplicate={'schema':'exact-oriented-corners.v1','pre_ranking_families':len(eligible),
-                        'global_candidate_families':len(strict_matches),
-                        'triangles':sum(strict_own['triangles'].values()) if strict_own else 0,
-                        'unmatched_triangles':sum((strict_own['triangles']-covered).values()) if strict_own else None,
-                        'blockers':list(strict_own['blockers']) if strict_own else ['no exact geometry evidence']}
-                    row['duplicate_evidence']=duplicate
-                    if len(strict_matches)==1 and strict_matches[0][0]==identity and complete:
-                        duplicate_proofs[pointer]=(identity,donors)
-                    else:duplicate['blockers'].append('full weights/ShapeKeys/normal-space duplicate coverage or global uniqueness not proved')
-                else:diagnostic['blockers'].append('no complete selected donor family')
+                        if not g['blockers']: covered.update(g['triangles'])
+                    duplicate = {'schema': 'exact-oriented-corners.v1', 'pre_ranking_families': len(eligible),
+                        'global_candidate_families': len(strict_matches),
+                        'triangles': sum(strict_own['triangles'].values()) if strict_own else 0,
+                        'unmatched_triangles': sum((strict_own['triangles'] - covered).values()) if strict_own else None,
+                        'blockers': list(strict_own['blockers']) if strict_own else ['no exact geometry evidence']}
+                    row['duplicate_evidence'] = duplicate
+                    if len(strict_matches) == 1 and strict_matches[0][0] == identity and complete:
+                        duplicate_proofs[pointer] = (identity, donors)
+                    else: duplicate['blockers'].append('full weights/ShapeKeys/normal-space duplicate coverage or global uniqueness not proved')
+                else: diagnostic['blockers'].append('no complete selected donor family')
             else:
-                diagnostic['blockers'].append('global exact JSON family count is %d, not 1'%len(matches))
+                diagnostic['blockers'].append('global exact JSON family count is %d, not 1' % len(matches))
             if not row['stem']:
                 # Never guessed: the slot keeps its native MMD material until the
                 # user picks a JSON (row['choices']) or confirms keeping it.
-                row['keep_original']=True
+                row['keep_original'] = True
                 row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
-                message='%02d %s: %s'%(row['slot'],row['name'],row.get('unresolved_reason','无法关联'))
-                errors.append(message);slot_errors.append(message)
-        for row,mat in zip(result['rows'],mats):
-            if not row.get('preserve_source_texture') or not row.get('stem'):continue
-            proof=duplicate_proofs.get(mat.as_pointer());blockers=[]
-            if proof is None:blockers.append('no globally unique exact duplicate proof; specialized inference is not proof')
-            blockers.extend(_mme_morph_blockers(arm,mat))
-            raster_evidence=[]
+                message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
+                errors.append(message); slot_errors.append(message)
+        alpha_cache = {}
+        for row, mat in zip(result['rows'], mats):
+            if not row.get('preserve_source_texture') or not row.get('stem'): continue
+            proof = duplicate_proofs.get(mat.as_pointer()); blockers = []
+            if proof is None: blockers.append('no globally unique exact duplicate proof; specialized inference is not proof')
+            blockers.extend(_mme_morph_blockers(arm, mat))
+            raster_evidence = []
             if proof:
-                identity=proof[0]
-                md=next((m for m in entries if _json_identity(m,row['texture_overrides'])[0]==identity[0]),None)
-                detached=resources.preview_backface_culling(md,row['role']) if md is not None else None
-                effect_cull=resources.native_preview_culling(mat,detached,preserve_source_texture=True)
-                for donor_row,donor_mat in zip(result['rows'],mats):
+                identity = proof[0]
+                md = next((m for m in entries if _json_identity(m, row['texture_overrides'])[0] == identity[0]), None)
+                detached = resources.preview_backface_culling(md, row['role']) if md is not None else None
+                effect_cull = resources.native_preview_culling(mat, detached, preserve_source_texture=True)
+                for donor_row, donor_mat in zip(result['rows'], mats):
                     if donor_row in proof[1]:
-                        blockers.extend('donor slot %d: %s'%(donor_row['slot'],reason)
-                                        for reason in _mme_morph_blockers(arm,donor_mat))
-                        donor_sides=getattr(donor_mat.mmd_material,'is_double_sided',None)
-                        effect_sides=getattr(mat.mmd_material,'is_double_sided',None)
-                        if donor_sides is None or effect_sides is None or bool(donor_sides)!=bool(effect_sides):
+                        blockers.extend('donor slot %d: %s' % (donor_row['slot'], reason)
+                                        for reason in _mme_morph_blockers(arm, donor_mat))
+                        donor_sides = getattr(donor_mat.mmd_material, 'is_double_sided', None)
+                        effect_sides = getattr(mat.mmd_material, 'is_double_sided', None)
+                        if donor_sides is None or effect_sides is None or bool(donor_sides) != bool(effect_sides):
                             blockers.append('donor/effect double-sided coverage differs or is unavailable')
-                        donor_cull=resources.native_preview_culling(donor_mat,detached,preserve_source_texture=False) if detached is not None else None
-                        raster_evidence.append({'donor_slot':donor_row['slot'],'donor_backface_culling':donor_cull,
-                                                'effect_backface_culling':effect_cull})
-                        if donor_cull is None or effect_cull is None or donor_cull!=effect_cull:
+                        donor_cull = resources.native_preview_culling(donor_mat, detached, preserve_source_texture=False) if detached is not None else None
+                        raster_evidence.append({'donor_slot': donor_row['slot'], 'donor_backface_culling': donor_cull,
+                                                'effect_backface_culling': effect_cull})
+                        if donor_cull is None or effect_cull is None or donor_cull != effect_cull:
                             blockers.append('final donor/effect raster culling differs or is unavailable')
-            base_image=_base_image(mat)
-            if not _static_image(base_image):blockers.append('base source is not a static FILE/GENERATED image')
-            sphere_image=_mme_sphere_image(mat)
-            alpha=_alpha_range(base_image)
+            base_image = _base_image(mat)
+            if not _static_image(base_image): blockers.append('base source is not a static FILE/GENERATED image')
+            sphere_image = _mme_sphere_image(mat)
+            base_ptr = base_image.as_pointer() if hasattr(base_image, 'as_pointer') else id(base_image)
+            if base_ptr in alpha_cache:
+                alpha = alpha_cache[base_ptr]
+            else:
+                alpha = alpha_cache[base_ptr] = _alpha_range(base_image)
             additive=str(getattr(mat.mmd_material,'sphere_texture_type',''))=='2'
             if not additive:blockers.append('source sphere mode is not ADD')
             if sphere_image is None:blockers.append('no readable static native sphere source')

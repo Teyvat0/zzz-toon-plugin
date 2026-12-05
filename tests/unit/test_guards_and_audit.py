@@ -14,10 +14,20 @@ if pkg is None:
     pkg.__path__ = [str(ROOT / 'zzz_mmd_toon')]
     sys.modules['zzz_mmd_toon'] = pkg
 
+_ADDED_NUMPY_STUB = False
 if 'numpy' not in sys.modules:
-    sys.modules['numpy'] = types.ModuleType('numpy')
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        sys.modules['numpy'] = types.ModuleType('numpy')
+        _ADDED_NUMPY_STUB = True
 
-from zzz_mmd_toon import normal_audit, validation  # noqa: E402
+from zzz_mmd_toon import normal_audit  # noqa: E402
+
+if _ADDED_NUMPY_STUB:
+    sys.modules.pop('numpy', None)
+
+from zzz_mmd_toon import validation  # noqa: E402
 
 
 class _FakeSocket:

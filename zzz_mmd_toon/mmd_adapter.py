@@ -71,7 +71,10 @@ def material_name(mat):
 
 def head_bone(arm):
     """Language-independent aliases; no profile, character name or bone count."""
-    for aliases in ({'頭'}, {'head', '頭部', '头', '头部', '頭骨'}):
+    for aliases in (
+        {'頭'},
+        {'head', '頭部', '头', '头部', '頭骨', 'bip001 head', 'bip001_head', 'bone_head', 'j_head', 'head_01'},
+    ):
         found = [b for b in arm.pose.bones if
                  (getattr(getattr(b, 'mmd_bone', None), 'name_j', '') or b.name).casefold() in aliases
                  or b.name.casefold() in aliases]

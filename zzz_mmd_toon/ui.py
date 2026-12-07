@@ -7,10 +7,19 @@ from bpy.props import StringProperty, BoolProperty, IntProperty, FloatProperty, 
 from . import workflow, transaction, mmd_adapter, game_bridge, lighting, ui_text
 
 ROLE_ITEMS = [(x, label, '') for x, label in (
-    ('UNASSIGNED', '默认身体'), ('face', '脸 / 游戏SDF'), ('body', '身体 / 衣物'), ('hair', '头发'), ('wing', '翅膀'),
-    ('eye', '眼白 / 虹膜'), ('eyebrow', '眉睫 / 线条'), ('eye_shadow', '无贴图眼影'),
-    ('eye_shadow_texture', '贴图眼影'), ('eye_highlight', '眼高光'), ('mouth', '口腔 / 牙齿'))]
+    ('UNASSIGNED', '默认身体'), ('face', '脸 / SDF'), ('body', '身体 / 衣物'), ('hair', '头发'), ('wing', '翅膀'),
+    ('eye', '眼白 / 虹膜'), ('eyebrow', '眉睫 / 线条'), ('face_decal', '脸部贴花（不透刘海）'),
+    ('eye_shadow', '无贴图眼影'), ('eye_shadow_texture', '贴图眼影'), ('eye_highlight', '眼高光'), ('mouth', '口腔 / 牙齿'))]
 STATE_ITEMS = [(x, x, '') for x in ('AUTO', 'OPAQUE', 'BLEND', 'CLIP', 'HASHED')]
+PRESET_ITEMS = [(x, label, '') for x, label in (
+    ('cloth', '布料（默认）'), ('skin', '皮肤'), ('leather', '皮革 / 丝袜'),
+    ('metal', '金属（Chrome + MatCap）'), ('hair', '头发（发丝高光）'), ('emissive', '自发光（Bloom）'))]
+FACE_SHADE_ITEMS = [
+    ('AUTO', '自动（绝区零对称 UV 优先数学 SDF）', '若脸部 UV 以 0.5 中轴对称则自动生成自适应 SDF；否则用 3D 椭球平滑法线'),
+    ('SDF_AUTO', '强制自适应数学 SDF', '基于当前模型鼻尖/UV 锚点生成 512×512 纯数学 Face SDF'),
+    ('ELLIPSOID_3D', '3D 头部椭球平滑法线', 'UV 无关平滑脸部阴影，适配原神/星铁/鸣潮/非对称 UV 模型'),
+    ('CUSTOM_SDF', '自定义外部 SDF 贴图', '手动指定 FaceLightmap（Non-Color）贴图文件'),
+]
 
 
 def clear_scan(self, context):
@@ -44,18 +53,32 @@ def _save_cull(self, context):
         settings.status, settings.status_kind = '背面剔除/透明材质已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
 
 
+def _toggle_keep_original(self, context):
+    if _POPULATING[0]:
+        return
+    settings = getattr(context.scene, 'zzz_toon', None)
+    if settings and settings.no_resource_mode:
+        self.backend = 'MMD_ORIGINAL' if self.keep_original else 'PMX_STYLIZED'
+
+
 class ZZZ_MappingRow(bpy.types.PropertyGroup):
     slot: IntProperty()
     source_name: StringProperty()
     stem: StringProperty(name='JSON stem', description='精确 JSON 文件名（不含扩展名），不可用共享主贴图代替语义')
     role: EnumProperty(name='域', items=ROLE_ITEMS)
+    pmx_preset: EnumProperty(name='质感预设', items=PRESET_ITEMS, default='cloth')
+    face_shade_mode: EnumProperty(name='脸部阴影', items=FACE_SHADE_ITEMS, default='AUTO')
+    face_sdf_path: StringProperty(name='自定义 SDF', subtype='FILE_PATH', default='')
     state: EnumProperty(name='状态', items=STATE_ITEMS, default='AUTO')
     alpha: FloatProperty(name='Alpha', min=0., max=1., default=1.)
     outline: FloatProperty(name='描边宽度', min=0., max=5., default=0.)
     palette_json: StringProperty(default='null')
     archive: BoolProperty(default=False)
-    backend: EnumProperty(name='着色来源', items=[('GAME_JSON','游戏JSON与贴图','按原材质槽独立关联JSON、域和状态'),
-        ('MMD_ORIGINAL','保留MMD原材质','该槽没有足够证据或由用户决定保留，不套用游戏着色')], default='GAME_JSON')
+    backend: EnumProperty(name='着色来源', items=[
+        ('GAME_JSON', '游戏JSON与贴图', '按原材质槽独立关联JSON、域和状态'),
+        ('PMX_STYLIZED', '纯PMX仿绝区零', '无需游戏JSON/贴图，按PMX原贴图与质感预设构建'),
+        ('MMD_ORIGINAL', '保留MMD原材质', '该槽没有足够证据或由用户决定保留，不套用游戏着色'),
+    ], default='GAME_JSON')
     user_selected: BoolProperty(default=False)
     cull: EnumProperty(name='背面剔除', items=[('AUTO','自动','按游戏材质的 _Cull/_DoubleSided 决定'),
         ('ON','开','强制开启：隐藏背面；头发、披风等双面薄片会出现缺失'),('OFF','关','强制关闭：双面显示；会露出法线朝内的内层')], default='AUTO', update=_save_cull)
@@ -63,8 +86,8 @@ class ZZZ_MappingRow(bpy.types.PropertyGroup):
         ('ON','透明','强制透明/半透明：不透明度 = 材质Alpha × 贴图Alpha；该槽不生成描边'),('OFF','不透明','忽略贴图Alpha，按普通身体材质')],
         default='AUTO', update=_save_cull)
     transparent_auto: BoolProperty(default=False)
-    keep_original: BoolProperty(name='保留MMD原材质', default=False,
-        description='该槽不套用游戏JSON，保持PMX原材质；不会参与描边')
+    keep_original: BoolProperty(name='保留MMD原材质', default=False, update=_toggle_keep_original,
+        description='该槽不套用游戏着色，保持PMX原材质；不会参与描边')
     reversed_normals: BoolProperty(default=False)
     warning_text: StringProperty(default='')
     evidence_json: StringProperty(default='{}')
@@ -218,6 +241,12 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.55, subtype='FACTOR',
                                 get=_get_brow_opacity, set=_set_brow_opacity,
                                 description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；配置前后均可调节')
+    no_resource_mode: BoolProperty(
+        name='纯 PMX 免资源（无需 JSON / 贴图目录）',
+        default=False,
+        update=clear_scan,
+        description='默认关闭（使用游戏 JSON/贴图目录）；勾选后可对无解包资源的绝区零及原神/星铁/鸣潮/通用 PMX 直接一键渲染',
+    )
     resource_dir: StringProperty(name='必需：对应角色JSON与贴图目录', subtype='DIR_PATH', update=clear_scan,
         description='选择对应角色含Materials/Textures的资源目录；同一算法跨角色关联，不使用角色白名单；未解析项明确报告')
     output_dir: StringProperty(name='输出文件夹', subtype='DIR_PATH')   # not shown: empty = next to the .blend (temp if unsaved)
@@ -247,10 +276,14 @@ def populate(settings, plan):
 def _populate_rows(settings, plan):
     settings.rows.clear()
     settings.unmapped_ack = False
+    mode = plan.get('mode', 'GAME_JSON')
     for data in plan['rows']:
         row = settings.rows.add()
         row.slot, row.source_name = data['slot'], data['name']
         row.stem, row.role = data.get('stem') or '', data.get('role') or 'body'
+        row.pmx_preset = data.get('pmx_preset') or ('hair' if row.role == 'hair' else 'skin' if row.role == 'face' else 'cloth')
+        row.face_shade_mode = data.get('face_shade_mode') or 'AUTO'
+        row.face_sdf_path = data.get('face_sdf_path') or ''
         row.state, row.alpha, row.outline = data.get('state','AUTO'), data.get('alpha',1.), data.get('outline',.34)
         row.palette_json, row.archive = json.dumps(data.get('palette')), data.get('effect_policy')=='MME_DUPLICATE_OFF'
         row.keep_original = bool(data.get('keep_original'))
@@ -258,21 +291,26 @@ def _populate_rows(settings, plan):
         row.transparency = data.get('transparency') if data.get('transparency') in ('AUTO','ON','OFF') else 'AUTO'
         row.transparent_auto = bool(data.get('transparent_auto'))
         row.user_selected = bool(data.get('user_selected'))
-        row.backend = 'MMD_ORIGINAL' if row.keep_original else 'GAME_JSON'
+        row.backend = 'MMD_ORIGINAL' if row.keep_original else ('PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON')
         row.reversed_normals = bool(data.get('reversed_normals'))
         row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
-        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals')},ensure_ascii=False)
+        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range')},ensure_ascii=False)
     settings.scan_directory = plan.get('resource_dir','')
     kept = sum(bool(r.get('keep_original')) for r in plan['rows'])
-    settings.profile_label = '通用关联 · 无角色白名单 · %d / %d 个材质槽已关联，%d 个保留MMD原材质' % (sum(bool(r.get('stem')) for r in plan['rows']),len(plan['rows']),kept)
-    settings.status = '扫描完成：游戏JSON、材质域和状态按原槽保留。'
-    settings.status_kind = 'done'
+    if mode == 'PMX_STYLIZED':
+        settings.profile_label = '纯 PMX 免资源 · %d / %d 个材质槽已自动分类' % (len(plan['rows']) - kept, len(plan['rows']))
+        settings.status = '纯 PMX 扫描完成：已按材质语义、贴图与 UV 自动分类，可直接一键渲染。'
+        settings.status_kind = 'done'
+    else:
+        settings.profile_label = '通用关联 · 无角色白名单 · %d / %d 个材质槽已关联，%d 个保留MMD原材质' % (sum(bool(r.get('stem')) for r in plan['rows']),len(plan['rows']),kept)
+        settings.status = '扫描完成：游戏JSON、材质域和状态按原槽保留。'
+        settings.status_kind = 'done'
     slot_errors = set(plan.get('slot_errors', []))
     fatal = [e for e in plan.get('errors', []) if e not in slot_errors]
     if fatal:
         settings.status = '资源未就绪（不会报告渲染成功）：\n'+'\n'.join(fatal[:6])
         settings.status_kind = 'error'
-    elif kept:
+    elif kept and mode != 'PMX_STYLIZED':
         settings.status = '%d 个材质槽没有足够证据，将保留MMD原材质；可在“材质映射”中为它们手动选JSON。' % kept
         settings.status_kind = 'warn'
     if plan.get('warnings'):
@@ -281,6 +319,7 @@ def _populate_rows(settings, plan):
 
 def mapping(settings):
     return [{'slot': r.slot, 'name': r.source_name, 'role': 'body' if r.role == 'UNASSIGNED' else r.role,
+             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode, 'face_sdf_path': r.face_sdf_path,
              'backend':r.backend, 'alpha': r.alpha, 'state': r.state, 'outline': r.outline, 'cull': r.cull,
              'transparency': r.transparency, 'transparent_auto': r.transparent_auto,
              'palette': json.loads(r.palette_json), 'archive':False, **json.loads(r.evidence_json or '{}'),
@@ -310,7 +349,8 @@ class ZZZ_OT_scan(bpy.types.Operator):
     def execute(self, context):
         settings = context.scene.zzz_toon
         try:
-            populate(settings, workflow.scan(context, settings.resource_dir))
+            mode = 'PMX_STYLIZED' if settings.no_resource_mode else 'GAME_JSON'
+            populate(settings, workflow.scan(context, settings.resource_dir, mode=mode))
             self.report({'INFO'}, settings.status.splitlines()[0])
             return {'FINISHED'}
         except Exception as exc:
@@ -329,10 +369,11 @@ class ZZZ_OT_run(bpy.types.Operator):
         settings = context.scene.zzz_toon
         try:
             _, _, root, _, _ = mmd_adapter.selected(context)
+            mode = 'PMX_STYLIZED' if settings.no_resource_mode else 'GAME_JSON'
             options = {k: getattr(settings, k) for k in ('resource_dir', 'output_dir', 'outline_scale', 'samples', 'resolution', 'eye_opacity', 'brow_opacity')}
             if not settings.rows and 'zzz_run' not in root:
-                populate(settings, workflow.scan(context, settings.resource_dir))
-            todo = [r for r in settings.rows if pending(r)] if 'zzz_run' not in root else []
+                populate(settings, workflow.scan(context, settings.resource_dir, mode=mode))
+            todo = [r for r in settings.rows if pending(r)] if ('zzz_run' not in root and mode != 'PMX_STYLIZED') else []
             if todo and not settings.unmapped_ack:
                 settings.unmapped_ack, settings.status_kind = True, 'warn'
                 settings.status = ('有 %d 个材质槽没有映射（列表顶部红色）：\n' % len(todo)
@@ -343,7 +384,7 @@ class ZZZ_OT_run(bpy.types.Operator):
             # Existing rows are checked, not silently discarded. Changing a row
             # after configure requires file rollback, never a hidden rebuild.
             rows = mapping(settings) if settings.rows else None
-            result = workflow.run(context, mapping=rows, render=self.render, **options)
+            result = workflow.run(context, mapping=rows, render=self.render, mode=mode, **options)
             new = context.scene.zzz_toon
             # workflow inherits paths/mapping BEFORE saving the renderer scene.
             new.status = '完成：' + result['status'] + '\n输出：' + result['output']
@@ -433,6 +474,10 @@ class ZZZ_UL_mapping(bpy.types.UIList):
             right.label(text='未映射 · 法线朝内' if item.reversed_normals else '未映射')
         elif item.keep_original:
             right.label(text='保留MMD原材质')
+        elif item.backend == 'PMX_STYLIZED':
+            right.label(text=ui_text.pmx_row_label(item.role, item.pmx_preset))
+            if ui_text.is_transparent(item.transparency, item.transparent_auto):
+                right.label(text='透明')
         else:
             right.label(text=ui_text.short_stem(item.stem))
             if ui_text.is_transparent(item.transparency, item.transparent_auto):
@@ -499,9 +544,13 @@ class ZZZ_PT_panel(bpy.types.Panel):
             if not mmd:
                 _wrapped(box, context, '没有检测到已启用的 MMD Tools。', 'ERROR')
         col = layout.column(align=True)
-        col.label(text='1  角色资源文件夹')
-        _wrapped(col, context, '选这个角色的游戏资源文件夹（里面要有 Materials 和 Textures，放着材质 JSON 与贴图）。', 'INFO', limit=4)
-        col.prop(settings, 'resource_dir', text='', icon='FILE_FOLDER')
+        col.label(text='1  角色资源设置')
+        col.prop(settings, 'no_resource_mode')
+        if settings.no_resource_mode:
+            _wrapped(col, context, '纯 PMX 免资源模式：无需 JSON 或 DNMA 贴图，直接按原模型贴图/UV 与质感预设生成仿绝区零渲染。', 'INFO', limit=4)
+        else:
+            _wrapped(col, context, '选这个角色的游戏资源文件夹（里面要有 Materials 和 Textures，放着材质 JSON 与贴图）。', 'INFO', limit=4)
+            col.prop(settings, 'resource_dir', text='', icon='FILE_FOLDER')
         layout.separator(factor=.4)
         row = layout.row(align=True)
         row.operator('zzz_toon.scan', text='2  扫描材质', icon='VIEWZOOM')
@@ -555,10 +604,20 @@ class ZZZ_PT_mapping(bpy.types.Panel):
         row = settings.rows[settings.row_index]
         box = layout.box()
         box.label(text='%02d · %s' % (row.slot, row.source_name), icon='MATERIAL')
-        box.prop(settings, 'choice', text='')
-        line = box.row(align=True)
-        line.operator('zzz_toon.apply_choice', text='使用此 JSON').keep = False
-        line.operator('zzz_toon.apply_choice', text='保留原材质').keep = True
+        if row.backend == 'PMX_STYLIZED' or settings.no_resource_mode:
+            col_pmx = box.column(align=True)
+            col_pmx.prop(row, 'role', text='语义域')
+            col_pmx.prop(row, 'pmx_preset', text='质感预设')
+            if row.role == 'face':
+                col_pmx.prop(row, 'face_shade_mode', text='脸部阴影')
+                if row.face_shade_mode == 'CUSTOM_SDF':
+                    col_pmx.prop(row, 'face_sdf_path', text='SDF贴图')
+            col_pmx.prop(row, 'keep_original', text='保留 MMD 原材质')
+        else:
+            box.prop(settings, 'choice', text='')
+            line = box.row(align=True)
+            line.operator('zzz_toon.apply_choice', text='使用此 JSON').keep = False
+            line.operator('zzz_toon.apply_choice', text='保留原材质').keep = True
         box.separator(factor=.3)
         col = box.column(align=True)
         col.prop(row, 'outline', text='描边宽度')

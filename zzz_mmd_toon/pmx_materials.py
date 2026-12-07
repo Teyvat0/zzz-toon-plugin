@@ -1,0 +1,704 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Zero-resource stylized ZZZ material builder for pure PMX models.
+
+Generates adaptive pure-math Face SDF maps (matching the character's symmetric
+UV anchors) or falls back to the UV-agnostic 3D head-ellipsoid mode inside
+ZZZ_Toon_Core, builds procedural studio MatCaps and hair highlights, and wires
+everything to the standard ZZZ_BaseTint / ZZZ_AlphaMul bridge nodes so native
+MMD textures and Diffuse/Alpha Morphs stay live.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+try:
+    import bpy
+except ImportError:
+    bpy = None
+
+from . import toon_outline, toon_surface
+
+
+ROLE_DOMAIN = {
+    'face': 1,
+    'body': 3,
+    'hair': 3,
+    'wing': 3,
+    'eye': 2,
+    'eyebrow': 2,
+    'face_decal': 2,
+    'eye_shadow': 2,
+    'eye_shadow_texture': 2,
+    'eye_highlight': 2,
+    'mouth': 2,
+}
+_BODY_ROLES = frozenset(('body', 'hair', 'wing'))
+_EYE_AOV_ROLES = frozenset(('eye', 'eye_highlight'))
+_BROW_AOV_ROLES = frozenset(('eyebrow',))
+_OPAQUE_DOUBLE_ROLES = frozenset(('eye', 'mouth'))
+_BLEND_DOUBLE_ROLES = frozenset(('eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'))
+_NO_EDGE_ROLES = frozenset(('eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth'))
+
+PRESETS = {
+    'skin': {
+        'ShallowTint': (0.82, 0.56, 0.54, 1.0),
+        'DeepTint': (0.56, 0.30, 0.34, 1.0),
+        'SkinMask': 1.0,
+        'AlbedoPurify': 0.0,
+        'Softness': 0.045,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.35,
+        'TerminatorGlow': (1.0, 0.78, 0.70, 1.0),
+        'SpecMask': 0.04,
+        'Glossiness': 0.25,
+        'SpecSize': 0.55,
+        'SpecSoft': 0.12,
+        'Metal': 0.0,
+        'Chrome': 0.0,
+        'ChromeTint': 0.0,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.0,
+        'Saturation': 1.0,
+        'MatCapAlpha': 0.0,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'OutlinePalette': (0.36, 0.16, 0.19),
+    },
+    'cloth': {
+        'ShallowTint': (0.64, 0.58, 0.72, 1.0),
+        'DeepTint': (0.35, 0.31, 0.46, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.18,
+        'Softness': 0.030,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.85,
+        'TerminatorGlow': (1.0, 0.88, 0.80, 1.0),
+        'SpecMask': 0.08,
+        'Glossiness': 0.35,
+        'SpecSize': 0.58,
+        'SpecSoft': 0.12,
+        'Metal': 0.0,
+        'Chrome': 0.0,
+        'ChromeTint': 0.0,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.0,
+        'Saturation': 1.02,
+        'MatCapAlpha': 0.0,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'OutlinePalette': (0.22, 0.22, 0.29),
+    },
+    'leather': {
+        'ShallowTint': (0.56, 0.52, 0.66, 1.0),
+        'DeepTint': (0.28, 0.25, 0.40, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.32,
+        'Softness': 0.025,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.75,
+        'TerminatorGlow': (1.0, 0.88, 0.80, 1.0),
+        'SpecMask': 0.48,
+        'Glossiness': 0.68,
+        'SpecSize': 0.55,
+        'SpecSoft': 0.08,
+        'Metal': 0.05,
+        'Chrome': 0.2,
+        'ChromeTint': 0.5,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.0,
+        'Saturation': 1.02,
+        'MatCapAlpha': 0.26,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'OutlinePalette': (0.20, 0.20, 0.28),
+    },
+    'metal': {
+        'ShallowTint': (0.54, 0.54, 0.68, 1.0),
+        'DeepTint': (0.24, 0.25, 0.38, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.25,
+        'Softness': 0.020,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.50,
+        'TerminatorGlow': (1.0, 0.88, 0.80, 1.0),
+        'SpecMask': 0.90,
+        'Glossiness': 0.78,
+        'SpecSize': 0.65,
+        'SpecSoft': 0.06,
+        'Metal': 0.88,
+        'Chrome': 1.0,
+        'ChromeTint': 1.0,
+        'MetalDiffuseDarken': 0.90,
+        'HairSpec': 0.0,
+        'Saturation': 1.04,
+        'MatCapAlpha': 0.75,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'OutlinePalette': (0.18, 0.20, 0.28),
+    },
+    'hair': {
+        'ShallowTint': (0.62, 0.54, 0.70, 1.0),
+        'DeepTint': (0.34, 0.28, 0.44, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.22,
+        'Softness': 0.032,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.70,
+        'TerminatorGlow': (1.0, 0.86, 0.80, 1.0),
+        'SpecMask': 0.06,
+        'Glossiness': 0.50,
+        'SpecSize': 0.60,
+        'SpecSoft': 0.10,
+        'Metal': 0.0,
+        'Chrome': 0.0,
+        'ChromeTint': 0.0,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.065,
+        'HairSoft': 0.65,
+        'HeadSphere': 0.28,
+        'Saturation': 1.06,
+        'MatCapAlpha': 0.0,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'OutlinePalette': (0.24, 0.12, 0.19),
+    },
+    'emissive': {
+        'ShallowTint': (0.64, 0.58, 0.72, 1.0),
+        'DeepTint': (0.35, 0.31, 0.46, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.30,
+        'Softness': 0.030,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.85,
+        'TerminatorGlow': (1.0, 0.88, 0.80, 1.0),
+        'SpecMask': 0.08,
+        'Glossiness': 0.35,
+        'SpecSize': 0.58,
+        'SpecSoft': 0.12,
+        'Metal': 0.0,
+        'Chrome': 0.0,
+        'ChromeTint': 0.0,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.0,
+        'Saturation': 1.05,
+        'MatCapAlpha': 0.0,
+        'EmissionStrength': 2.0,
+        'emissive_from_base': True,
+        'OutlinePalette': (0.22, 0.22, 0.29),
+    },
+}
+
+_MATCAP_CACHE = {}
+_FACE_SDF_CACHE = {}
+
+
+def generate_face_sdf_rgba(anchor=None, size: int = 512) -> np.ndarray:
+    """Synthesize a pure-math 512x512 RGBA Face SDF texture aligned to UV anchors.
+
+    Matches ZZZ_Toon_Core Face SDF polarity:
+    - R: >0.5 on right half (u > mid_u), <0.5 on left half (u < mid_u);
+         when Face Light Dir illuminates right cheek (dR > 0), ZZZ_06 samples (1-u, v).
+    - G: sharpened nose/lip edge mask + facial subtle spec mask.
+    - B: 0.0.
+    - A: smooth facial UV mask (1 inside face ellipse, 0 outside).
+    """
+    a = anchor or {}
+    mid_u = float(a.get('mid_u', 0.5))
+    nose_v = float(a.get('nose_v', 0.52))
+    u_min = float(a.get('u_min', 0.02))
+    u_max = float(a.get('u_max', 0.98))
+    v_min = float(a.get('v_min', 0.12))
+    v_max = float(a.get('v_max', 0.98))
+
+    u_half = max(0.5 * (u_max - u_min), 0.15)
+    v_half = max(0.5 * (v_max - v_min), 0.15)
+    center_v = 0.5 * (v_min + v_max)
+
+    xs = np.linspace(0.0, 1.0, size, dtype=np.float32)[None, :]
+    ys = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
+
+    nx = (xs - mid_u) / u_half
+    ny = (ys - nose_v) / v_half
+
+    # 主扫影斜坡（右侧 u>mid_u 亮，左侧暗；斜率匹配真实脸颊宽度，保证轻侧光即出清晰扫脸阴影）
+    horiz = 0.5 + 0.48 * np.tanh((nx + 0.03) * 3.2)
+    # 上下额头与下颌微收窄，避免正面顶光/底光死区过亮
+    vert_curve = -0.05 * np.maximum(np.abs(ny) - 0.35, 0.0) ** 2
+    # 鼻侧三角投影微台阶与 G 通道锐化遮罩
+    nose_w = np.exp(-((nx + 0.04) / 0.11) ** 2 - ((ny - 0.06) / 0.24) ** 2)
+    nose_step = 0.10 * nose_w * np.tanh((nx + 0.04) * 8.0)
+
+    r = np.clip(horiz + vert_curve + nose_step, 0.02, 0.98).astype(np.float32)
+    g = np.clip(0.75 * nose_w, 0.0, 1.0).astype(np.float32)
+    b = np.zeros_like(r, dtype=np.float32)
+
+    ey = (ys - center_v) / max(v_half * 1.18, 0.20)
+    ex = (xs - mid_u) / max(u_half * 1.18, 0.20)
+    ellip_r = np.sqrt(ex * ex + ey * ey)
+    alpha = np.clip(1.0 - np.maximum(ellip_r - 0.88, 0.0) / 0.14, 0.0, 1.0).astype(np.float32)
+
+    out = np.empty((size, size, 4), dtype=np.float32)
+    out[..., 0] = r
+    out[..., 1] = g
+    out[..., 2] = b
+    out[..., 3] = alpha
+    return out
+
+
+def studio_matcap_rgba(size: int = 256) -> np.ndarray:
+    """Synthesize a neutral studio lighting sphere MatCap (0..1 RGBA float32)."""
+    lin = np.linspace(-1.0, 1.0, size, dtype=np.float32)
+    x = lin[None, :]
+    y = lin[:, None]  # +1 top, -1 bottom
+    r2 = x * x + y * y
+    inside = np.clip(1.0 - r2, 0.0, 1.0)
+    z = np.sqrt(inside)
+    # 归一化三维半球法线
+    n_len = np.sqrt(np.maximum(x * x + y * y + z * z, 1e-6))
+    nx, ny, nz = x / n_len, y / n_len, z / n_len
+
+    # 顶置柔光箱主高光 + 右上方补光 + 地平线收缩暗带 + 底部暖地反射
+    key_dir = np.array([-0.22, 0.72, 0.65], dtype=np.float32)
+    key_dir /= np.linalg.norm(key_dir)
+    ndotk = np.maximum(nx * key_dir[0] + ny * key_dir[1] + nz * key_dir[2], 0.0)
+    softbox = (ndotk ** 6) * 0.72 + (ndotk ** 22) * 0.42
+
+    fill_dir = np.array([0.55, 0.35, 0.75], dtype=np.float32)
+    fill_dir /= np.linalg.norm(fill_dir)
+    ndotf = np.maximum(nx * fill_dir[0] + ny * fill_dir[1] + nz * fill_dir[2], 0.0)
+    fill = (ndotf ** 3) * 0.25
+
+    horizon_band = np.exp(-((ny + 0.08) / 0.22) ** 2) * 0.16
+    ground = np.maximum(-ny, 0.0) * 0.22
+    fresnel = (1.0 - nz) ** 2.4 * 0.24
+
+    base = 0.22 + softbox + fill + fresnel - horizon_band
+    r = np.clip(base + ground * 0.12, 0.04, 0.98)
+    g = np.clip(base + ground * 0.08, 0.04, 0.98)
+    b = np.clip(base + fill * 0.08 - ground * 0.04, 0.04, 0.98)
+
+    out = np.empty((size, size, 4), dtype=np.float32)
+    out[..., 0] = r
+    out[..., 1] = g
+    out[..., 2] = b
+    out[..., 3] = 1.0
+    return out
+
+
+def _packed_generated_image(cache, key, name, arr, colorspace, owner):
+    cached = cache.get(key)
+    try:
+        if cached is not None and bpy.data.images.get(cached.name) == cached:
+            return cached
+    except ReferenceError:
+        pass
+    h, w, _ = arr.shape
+    is_data = (colorspace == 'Non-Color')
+    im = bpy.data.images.new(name, width=w, height=h, alpha=True, float_buffer=False, is_data=is_data)
+    im.colorspace_settings.name = colorspace
+    im.alpha_mode = 'CHANNEL_PACKED'
+    im.pixels.foreach_set(arr.ravel().tolist())
+    im['zzz_owned'] = True
+    im['zzz_owner'] = owner
+    im.update()
+    im.pack()
+    if not list(im.packed_files):
+        raise RuntimeError('程序化贴图打包失败: ' + im.name)
+    cache[key] = im
+    return im
+
+
+def studio_matcap_image(owner: str):
+    key = ('matcap', owner)
+    return _packed_generated_image(
+        _MATCAP_CACHE, key, f'ZZZ_PMX_StudioMatCap_{owner[:6]}',
+        studio_matcap_rgba(256), 'sRGB', owner,
+    )
+
+
+def face_sdf_image(owner: str, anchor=None):
+    a = anchor or {}
+    sig = (
+        round(float(a.get('mid_u', 0.5)), 3),
+        round(float(a.get('nose_v', 0.52)), 3),
+        round(float(a.get('u_min', 0.02)), 3),
+        round(float(a.get('u_max', 0.98)), 3),
+        round(float(a.get('v_min', 0.12)), 3),
+        round(float(a.get('v_max', 0.98)), 3),
+    )
+    key = ('face_sdf', owner, sig)
+    return _packed_generated_image(
+        _FACE_SDF_CACHE, key, f'ZZZ_PMX_FaceSDF_{owner[:6]}',
+        generate_face_sdf_rgba(a, 512), 'Non-Color', owner,
+    )
+
+
+def cleanup(owner: str | None = None):
+    for cache in (_MATCAP_CACHE, _FACE_SDF_CACHE):
+        for k in list(cache.keys()):
+            if owner is not None and len(k) >= 2 and k[1] != owner:
+                continue
+            im = cache.pop(k, None)
+            if bpy is None or im is None:
+                continue
+            try:
+                if bpy.data.images.get(im.name) == im and im.users == 0:
+                    bpy.data.images.remove(im)
+            except ReferenceError:
+                pass
+
+
+def _is_transparent(row):
+    mode = row.get('transparency', 'AUTO')
+    return mode == 'ON' or (mode == 'AUTO' and bool(row.get('transparent_auto')))
+
+
+def _srgb_to_linear(color):
+    return tuple((c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4) for c in color[:3])
+
+
+def _aov(tree, name, *, value=None, source=None, location=(500, -300)):
+    node = tree.nodes.new('ShaderNodeOutputAOV')
+    node.name = name
+    node.aov_name = name
+    node.label = name + ' AOV'
+    node.location = location
+    if source is None:
+        node.inputs['Value'].default_value = float(value)
+    else:
+        tree.links.new(source, node.inputs['Value'])
+    return node
+
+
+def _wire_procedural_hair_spec(tree, core, uv_socket):
+    """Build pure-math anisotropic hair strand Spec Mask along UV horizontal bands."""
+    mapping = tree.nodes.new('ShaderNodeMapping')
+    mapping.name = 'ZZZ_HairStrandMapping'
+    mapping.location = (-950, -320)
+    mapping.inputs['Scale'].default_value = (30.0, 3.0, 1.0)
+    tree.links.new(uv_socket, mapping.inputs['Vector'])
+
+    noise = tree.nodes.new('ShaderNodeTexNoise')
+    noise.name = 'ZZZ_HairStrandNoise'
+    noise.location = (-740, -320)
+    noise.inputs['Scale'].default_value = 3.2
+    noise.inputs['Detail'].default_value = 4.0
+    noise.inputs['Roughness'].default_value = 0.55
+    tree.links.new(mapping.outputs['Vector'], noise.inputs['Vector'])
+
+    mr = tree.nodes.new('ShaderNodeMapRange')
+    mr.name = 'ZZZ_HairSpecRange'
+    mr.location = (-520, -320)
+    mr.clamp = True
+    mr.inputs['From Min'].default_value = 0.32
+    mr.inputs['From Max'].default_value = 0.82
+    mr.inputs['To Min'].default_value = 0.0
+    mr.inputs['To Max'].default_value = 0.10
+    tree.links.new(noise.outputs['Fac'], mr.inputs['Value'])
+    tree.links.new(mr.outputs['Result'], core.inputs['Spec Mask'])
+
+
+def _native_sphere_source(source):
+    src_tree = getattr(source, 'node_tree', None)
+    sph_node = src_tree.nodes.get('mmd_sphere_tex') if src_tree else None
+    im = getattr(sph_node, 'image', None)
+    if im is None or min(getattr(im, 'size', (0, 0))) <= 0:
+        return None, '0'
+    stype = str(getattr(getattr(source, 'mmd_material', None), 'sphere_texture_type', '0'))
+    if stype not in {'1', '2'}:
+        return None, stype
+    return im, stype
+
+
+def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_scale: float = 1.0):
+    """Build a detached (surface, outline, diagnostics) pair for pure-PMX rendering."""
+    role = str(row.get('role') or 'body').lower()
+    if role not in ROLE_DOMAIN:
+        raise ValueError(f'Unsupported PMX role: {role!r}')
+    preset_name = str(row.get('pmx_preset') or ('hair' if role == 'hair' else 'skin' if role == 'face' else 'cloth')).lower()
+    preset = PRESETS.get(preset_name, PRESETS['cloth'])
+    domain = ROLE_DOMAIN[role]
+    transparent = _is_transparent(row) and role in _BODY_ROLES
+
+    # 决定哪些角色/槽位采信源贴图 Alpha（防止身体 rgb/脏 alpha 误透明，同时保透明件/眼/贴花/抠图发梢）
+    use_source_alpha = bool(
+        role in {'eye', 'eyebrow', 'face_decal', 'eye_shadow_texture', 'eye_highlight', 'mouth'}
+        or transparent
+        or (role == 'hair' and bool(row.get('transparent_auto')))
+    )
+    is_additive_slot = bool(row.get('role') in {'body', 'wing'} and (
+        '+' in str(row.get('name', '')) or (row.get('alpha_range') and row['alpha_range'][1] <= 0.45)
+    ))
+
+    created = []
+    try:
+        surface = bpy.data.materials.new(f'ZZZ_PMX_{owner[:8]}_{int(row["slot"])}')
+        created.append(surface)
+        surface.use_nodes = True
+        tree = surface.node_tree
+        tree.nodes.clear()
+        output = tree.nodes.new('ShaderNodeOutputMaterial')
+        output.location = (650, 200)
+        core, maps = toon_surface.nodes(tree, owner, output, 200, 200)
+
+        core.inputs['Domain'].default_value = domain
+        core.inputs['Model Scale'].default_value = max(0.1, min(10.0, float(model_scale)))
+
+        # 标准 Bridge 入口节点：game_bridge.attach 依名称连接 SourceColor / DiffuseRatio / Alpha
+        uv = tree.nodes.new('ShaderNodeUVMap')
+        uv.name = 'ZZZ UVMap'
+        uv.uv_map = ''
+        uv.location = (-1350, 100)
+
+        tint = tree.nodes.new('ShaderNodeMixRGB')
+        tint.name = toon_surface.BASE_TINT
+        tint.label = toon_surface.BASE_TINT
+        tint.blend_type = 'MULTIPLY'
+        tint.location = (-450, -200)
+        tint.inputs[0].default_value = 1.0
+        tint.inputs[1].default_value = (1.0, 1.0, 1.0, 1.0)
+        tint.inputs[2].default_value = (1.0, 1.0, 1.0, 1.0)
+        tree.links.new(tint.outputs[0], core.inputs['Base Color'])
+
+        am = tree.nodes.new('ShaderNodeMath')
+        am.name = toon_surface.ALPHA_MUL
+        am.label = toon_surface.ALPHA_MUL
+        am.operation = 'MULTIPLY'
+        am.location = (-300, -700)
+        am.inputs[0].default_value = 1.0
+        am.inputs[1].default_value = 1.0
+        tree.links.new(am.outputs[0], core.inputs['Alpha'])
+
+        if role == 'eye_shadow_texture':
+            src_tree = getattr(source, 'node_tree', None)
+            src_base = src_tree.nodes.get('mmd_base_tex') if src_tree else None
+            src_im = getattr(src_base, 'image', None)
+            if src_im is not None:
+                tex_n = tree.nodes.new('ShaderNodeTexImage')
+                tex_n.name = '_MainTex'
+                tex_n.image = src_im
+                tex_n.location = (-900, -500)
+                tree.links.new(uv.outputs['UV'], tex_n.inputs['Vector'])
+                tree.links.new(tex_n.outputs['Alpha'], am.inputs[1])
+
+        toon_surface.live_vectors(tree, core)
+
+        # 应用质感参数（适用于 Domain 1/3 及常规参数槽）
+        core.inputs['Shallow Tint'].default_value = preset['ShallowTint']
+        core.inputs['Deep Tint'].default_value = preset['DeepTint']
+        core.inputs['Skin Mask'].default_value = preset['SkinMask']
+        core.inputs['Albedo Purify'].default_value = preset['AlbedoPurify']
+        core.inputs['Softness'].default_value = preset['Softness']
+        core.inputs['Light Edge'].default_value = preset['LightEdge']
+        core.inputs['Shadow Depth'].default_value = preset['ShadowDepth']
+        core.inputs['Glow Amount'].default_value = preset['GlowAmount']
+        core.inputs['Terminator Glow'].default_value = preset['TerminatorGlow']
+        core.inputs['Spec Mask'].default_value = preset['SpecMask']
+        core.inputs['Glossiness'].default_value = preset['Glossiness']
+        core.inputs['Spec Size'].default_value = preset['SpecSize']
+        core.inputs['Spec Soft'].default_value = preset['SpecSoft']
+        core.inputs['Metal'].default_value = preset['Metal']
+        core.inputs['Chrome'].default_value = preset['Chrome']
+        core.inputs['Chrome Tint'].default_value = preset['ChromeTint']
+        core.inputs['Metal Diffuse Darken'].default_value = preset['MetalDiffuseDarken']
+        core.inputs['Saturation'].default_value = preset['Saturation']
+
+        face_mode_used = 'NONE'
+        custom_sdf_path = str(row.get('face_sdf_path') or '').strip()
+
+        if domain == 1:
+            core.inputs['Skin Mask'].default_value = 1.0
+            core.inputs['Glow Amount'].default_value = toon_surface.FACE_GLOW
+            core.inputs['Terminator Glow'].default_value = toon_surface.FACE_TERMINATOR
+            core.inputs['Nose Line'].default_value = 0.0
+            core.inputs['Face Spec Mask'].default_value = 0.0
+            core.inputs['Face Mask'].default_value = 1.0
+
+            req_mode = str(row.get('face_shade_mode') or 'AUTO')
+            use_custom = req_mode == 'CUSTOM_SDF' or (req_mode == 'AUTO' and bool(custom_sdf_path))
+            use_sdf_auto = (
+                req_mode == 'SDF_AUTO'
+                or (req_mode == 'AUTO' and not use_custom and bool(face_uv_anchor and face_uv_anchor.get('symmetric')))
+            )
+
+            sdf_img = None
+            if use_custom and custom_sdf_path:
+                p = Path(custom_sdf_path)
+                if not p.is_file():
+                    raise FileNotFoundError('自定义脸部 SDF 贴图不存在: ' + custom_sdf_path)
+                sdf_img = bpy.data.images.load(str(p.resolve()), check_existing=False)
+                sdf_img.name = f'ZZZ_CustomSDF_{owner[:6]}'
+                sdf_img.colorspace_settings.name = 'Non-Color'
+                sdf_img.alpha_mode = 'CHANNEL_PACKED'
+                sdf_img['zzz_owned'] = True
+                sdf_img['zzz_owner'] = owner
+                face_mode_used = 'CUSTOM_SDF'
+            elif use_sdf_auto:
+                sdf_img = face_sdf_image(owner, face_uv_anchor)
+                face_mode_used = 'SDF_AUTO'
+
+            if sdf_img is not None:
+                core.inputs['Face Normal Mix'].default_value = 0.0
+                core.inputs['Face Soft'].default_value = 0.045
+                core.inputs['Nose Shade'].default_value = 0.78
+
+                n_sdf = tree.nodes.new('ShaderNodeTexImage')
+                n_sdf.name = 'PMX_FaceSDF'
+                n_sdf.image = sdf_img
+                n_sdf.location = (-1050, 120)
+                tree.links.new(uv.outputs['UV'], n_sdf.inputs['Vector'])
+
+                mirror = tree.nodes.new('ShaderNodeVectorMath')
+                mirror.name = 'Face mirrored UV: 1-u, v'
+                mirror.operation = 'MULTIPLY_ADD'
+                mirror.location = (-1250, -240)
+                mirror.inputs[1].default_value = (-1.0, 1.0, 1.0)
+                mirror.inputs[2].default_value = (1.0, 0.0, 0.0)
+                tree.links.new(uv.outputs['UV'], mirror.inputs[0])
+
+                n_sdf_m = tree.nodes.new('ShaderNodeTexImage')
+                n_sdf_m.name = 'PMX_FaceSDF_Mirror'
+                n_sdf_m.image = sdf_img
+                n_sdf_m.location = (-1050, -240)
+                tree.links.new(mirror.outputs['Vector'], n_sdf_m.inputs['Vector'])
+
+                for tex_n, sdf_sock, edge_sock in (
+                    (n_sdf, 'Face SDF', 'Face Edge'),
+                    (n_sdf_m, 'Face SDF Mirror', 'Face Edge Mirror'),
+                ):
+                    sp = tree.nodes.new('ShaderNodeSeparateColor')
+                    sp.location = (-800, tex_n.location.y)
+                    tree.links.new(tex_n.outputs['Color'], sp.inputs[0])
+                    tree.links.new(sp.outputs[0], core.inputs[sdf_sock])
+                    tree.links.new(sp.outputs[1], core.inputs[edge_sock])
+                tree.links.new(n_sdf.outputs['Alpha'], core.inputs['Face Mask'])
+            else:
+                face_mode_used = 'ELLIPSOID_3D'
+                core.inputs['Face Normal Mix'].default_value = 1.0
+                core.inputs['Face Ellipsoid Blend'].default_value = 0.88
+                core.inputs['Face Soft'].default_value = 0.045
+                core.inputs['Receive Shadow'].default_value = 0.35
+
+        elif domain == 3:
+            if role == 'hair':
+                core.inputs['Hair Spec'].default_value = preset.get('HairSpec', 0.14)
+                core.inputs['Hair Soft'].default_value = preset.get('HairSoft', 0.45)
+                core.inputs['Head Sphere'].default_value = preset.get('HeadSphere', 0.30)
+                _wire_procedural_hair_spec(tree, core, uv.outputs['UV'])
+                _aov(tree, 'Hair', source=core.outputs['Hair Front'], location=(500, 620))
+
+            # 优先复用 PMX 原生 mmd_sphere_tex（仅读其图像指针，绝不改原图像属性），
+            # 无自带 sphere 时，metal / leather 自动使用程序化工作室 MatCap。
+            sph_img, sph_type = _native_sphere_source(source)
+            if sph_img is not None:
+                mc_node = tree.nodes.new('ShaderNodeTexImage')
+                mc_node.name = 'PMX_NativeSphere'
+                mc_node.image = sph_img
+                mc_node.extension = 'EXTEND'
+                mc_node.location = (-680, -900)
+                tree.links.new(maps.outputs['MatCap UV'], mc_node.inputs['Vector'])
+                tree.links.new(mc_node.outputs['Color'], core.inputs['MatCap'])
+                if sph_type == '2':
+                    core.inputs['MatCap Mode'].default_value = 1.0
+                    core.inputs['MatCap Alpha'].default_value = 0.55 if preset_name == 'metal' else 0.25 if not is_additive_slot else 0.60
+                else:
+                    core.inputs['MatCap Mode'].default_value = 2.0
+                    core.inputs['MatCap Alpha'].default_value = 0.65 if preset_name == 'metal' else 0.42
+            elif preset_name in {'metal', 'leather'}:
+                mc_img = studio_matcap_image(owner)
+                mc_node = tree.nodes.new('ShaderNodeTexImage')
+                mc_node.name = 'PMX_StudioMatCap'
+                mc_node.image = mc_img
+                mc_node.extension = 'EXTEND'
+                mc_node.location = (-680, -900)
+                tree.links.new(maps.outputs['MatCap UV'], mc_node.inputs['Vector'])
+                tree.links.new(mc_node.outputs['Color'], core.inputs['MatCap'])
+                core.inputs['MatCap Mode'].default_value = 2.0
+                core.inputs['MatCap Alpha'].default_value = preset['MatCapAlpha']
+
+            if float(preset.get('EmissionStrength', 0.0)) > 0.0:
+                core.inputs['Emission Strength'].default_value = float(preset['EmissionStrength'])
+
+        # 合成器眼透 AOV（face_decal/mouth 严格不写 Eye/Eyebrow AOV，防腮红透刘海）
+        if role in _EYE_AOV_ROLES:
+            _aov(tree, 'Eye', value=1.0, location=(500, -300))
+        elif role in _BROW_AOV_ROLES:
+            _aov(tree, 'Eyebrow', value=1.0, location=(500, -450))
+
+        # Goo preview 混合与单双面状态（忠实继承 PMX 原生双面设定）
+        native_double = bool(getattr(getattr(source, 'mmd_material', None), 'is_double_sided', False))
+        surface.use_backface_culling = False if role in (_OPAQUE_DOUBLE_ROLES | _BLEND_DOUBLE_ROLES) else (not native_double)
+        if role in _OPAQUE_DOUBLE_ROLES:
+            surface.blend_method = 'OPAQUE'
+        elif role in _BLEND_DOUBLE_ROLES:
+            surface.blend_method = 'BLEND'
+        elif transparent:
+            surface.blend_method = 'HASHED'
+        else:
+            surface.blend_method = 'HASHED'
+        surface.use_screen_refraction = False
+        if hasattr(surface, 'use_transparent_shadow'):
+            surface.use_transparent_shadow = True
+
+        # 描边构造材质
+        outline = bpy.data.materials.new(surface.name + '::Outline')
+        created.append(outline)
+        outline.use_nodes = True
+        ot = outline.node_tree
+        ot.nodes.clear()
+        o_out = ot.nodes.new('ShaderNodeOutputMaterial')
+        o_out.location = (350, 0)
+        o_grp = ot.nodes.new('ShaderNodeGroup')
+        o_grp.node_tree = toon_outline.shader_group(owner)
+        o_grp.name = 'OutlineShader'
+        o_grp.label = 'ZZZ_Toon_Outline'
+        o_grp.location = (0, 0)
+        o_grp.width = 250
+        o_grp.inputs['Domain'].default_value = domain
+        o_grp.inputs['OtherDataTex'].default_value = (1.0, 0.0, 0.0, 1.0)
+        pal_lin = (*_srgb_to_linear(preset['OutlinePalette']), 1.0)
+        for i in range(1, 6):
+            o_grp.inputs['OutlineColor' + (str(i) if i > 1 else '')].default_value = pal_lin
+        ot.links.new(o_grp.outputs['Shader'], o_out.inputs['Surface'])
+        outline.use_backface_culling = True
+        outline.blend_method = 'OPAQUE'
+        outline.use_screen_refraction = False
+
+        for mat in (surface, outline):
+            mat['zzz_owned'] = True
+            mat['zzz_owner'] = owner
+            mat['preview_role'] = role
+            mat['pmx_preset'] = preset_name
+
+        diagnostics = {
+            'backend': 'PMX_STYLIZED',
+            'owner': owner,
+            'slot': int(row['slot']),
+            'role': role,
+            'domain': domain,
+            'pmx_preset': preset_name,
+            'face_shade_mode': face_mode_used,
+            'use_source_alpha': use_source_alpha,
+            'emissive_from_base': bool(preset.get('emissive_from_base', False)),
+            'transparent': transparent,
+            'surface': surface.name,
+            'outline': outline.name,
+            'custom_sdf_path': custom_sdf_path if face_mode_used == 'CUSTOM_SDF' else '',
+        }
+        json.dumps(diagnostics, ensure_ascii=False, allow_nan=False)
+        return surface, outline, diagnostics
+    except Exception:
+        for mat in reversed(created):
+            if bpy is not None and bpy.data.materials.get(mat.name) == mat:
+                bpy.data.materials.remove(mat, do_unlink=True)
+        raise

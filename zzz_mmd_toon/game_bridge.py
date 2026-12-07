@@ -6,7 +6,7 @@ from . import resources, toon_surface
 
 # Incompatible authored shader policy: old saved configurations must be rebuilt
 # from trusted PMX / a pre-shading checkpoint, never silently re-baselined.
-RENDER_POLICY = 'mmd-game.v3-emission-lut-editable'
+RENDER_POLICY = 'mmd-game.v4-pmx-stylized'
 EYE_SHADOW_ROLES = frozenset({'eye_shadow', 'eye_shadow_texture'})
 EYE_SHADOW_TINT_SOCKET = 'EyeShadowTint'
 # Linear transmittance, not display-sRGB pigment or opacity. Alpha is not used.
@@ -145,7 +145,7 @@ def _mask_aovs(tree, surface_factor, only=None):
                 tree.links.new(surface_factor, mul.inputs[1]); tree.links.new(mul.outputs[0], socket)
 
 
-def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, cull='AUTO'):
+def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True, emissive_from_base=False, cull='AUTO'):
     """Commit only predecoded/prehashed inputs; restore local original links on error."""
     if source.get('zzz_owner'):
         raise RuntimeError('原材质已有渲染挂接: ' + source.name)
@@ -190,22 +190,26 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         base_tint, alpha_mul = group.nodes[toon_surface.BASE_TINT], group.nodes[toon_surface.ALPHA_MUL]
         if preserve_source_texture:
             group.links.new(inputs.outputs['SourceColor'], base_tint.inputs[1])
+            if emissive_from_base and 'Emission Color' in core.inputs:
+                group.links.new(base_tint.outputs[0], core.inputs['Emission Color'])
         color = group.nodes.new('ShaderNodeMixRGB'); color.name = 'ZZZ_ColorMorph'
         color.blend_type = 'MULTIPLY'; color.inputs[0].default_value = 1.
         color.inputs[1].default_value = base_tint.inputs[2].default_value
         group.links.new(inputs.outputs['DiffuseRatio'], color.inputs[2]); group.links.new(color.outputs[0], base_tint.inputs[2])
         effective_alpha = inputs.outputs['NativeAlpha']
         if preserve_source_texture:
-            opacity = group.nodes.new('ShaderNodeMath'); opacity.name = 'ZZZ_SourceOverlayAlpha'; opacity.operation = 'MULTIPLY'
-            group.links.new(effective_alpha, opacity.inputs[0]); group.links.new(inputs.outputs['SourceAlpha'], opacity.inputs[1])
-            effective_alpha = opacity.outputs[0]
+            if use_source_alpha:
+                opacity = group.nodes.new('ShaderNodeMath'); opacity.name = 'ZZZ_SourceOverlayAlpha'; opacity.operation = 'MULTIPLY'
+                group.links.new(effective_alpha, opacity.inputs[0]); group.links.new(inputs.outputs['SourceAlpha'], opacity.inputs[1])
+                effective_alpha = opacity.outputs[0]
             for link in list(alpha_mul.inputs[1].links): group.links.remove(link)
             alpha_mul.inputs[1].default_value = 1.
         group.links.new(effective_alpha, alpha_mul.inputs[0])
         tree.links.new(native.outputs['ZZZ_Alpha'], wrapper.inputs['NativeAlpha'])
         if preserve_source_texture:
             tree.links.new(native.outputs['ZZZ_BaseColor'], wrapper.inputs['SourceColor'])
-            tree.links.new(native.outputs['ZZZ_BaseAlpha'], wrapper.inputs['SourceAlpha'])
+            if use_source_alpha:
+                tree.links.new(native.outputs['ZZZ_BaseAlpha'], wrapper.inputs['SourceAlpha'])
         separate = tree.nodes.new('ShaderNodeSeparateRGB'); created.append(separate); separate.name = 'ZZZ_MorphDiffuseSplit'
         tree.links.new(native.outputs['ZZZ_Diffuse'], separate.inputs[0])
         combine = tree.nodes.new('ShaderNodeCombineRGB'); created.append(combine); combine.name = 'ZZZ_MorphDiffuseRatio'

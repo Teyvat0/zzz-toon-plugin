@@ -90,12 +90,34 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     return {'rigids': len(rigid_set), 'joints': len(joint_set), 'built': rig.rootObject().mmd_root.is_built}
 
 
-def head_frame(context, arm, keep, controls, owner):
+def head_frame(context, arm, keep, controls, owner, *, face_parts=None):
     from . import mmd_adapter
     head = mmd_adapter.head_bone(arm)
     context.view_layer.update()
     if head is not None:
+        # validation.scene_gate strictly verifies HeadCenter tracks arm.matrix_world @ head.head.
         center = arm.matrix_world @ head.head
+    elif face_parts:
+        coords = []
+        for ob in face_parts:
+            me = getattr(ob, 'data', None)
+            if me is None or not getattr(me, 'vertices', None):
+                continue
+            mw = ob.matrix_world
+            for v in me.vertices:
+                p = mw @ v.co
+                coords.append((p.x, p.y, p.z))
+        if coords:
+            xs = [c[0] for c in coords]
+            ys = [c[1] for c in coords]
+            zs = [c[2] for c in coords]
+            center = Vector((
+                0.5 * (min(xs) + max(xs)),
+                min(ys) + 0.65 * (max(ys) - min(ys)),
+                0.5 * (min(zs) + max(zs)),
+            ))
+        else:
+            center = arm.matrix_world.translation.copy()
     else:
         # Generic PMX need not expose a Japanese head name. This frame is only a
         # renderer coordinate fallback, never a new deform bone or guessed weight.
@@ -136,6 +158,26 @@ def head_frame(context, arm, keep, controls, owner):
         raise RuntimeError('头部坐标未正确求值；请文件回退')
     return {'head_bone': head.name if head else None, 'center': list(center),
             'fallback': head is None, 'no_deform_bones_created': True}
+
+
+def estimate_model_scale(parts):
+    """Estimate meter scale from visible character height relative to 1.6m reference."""
+    zs = []
+    for ob in parts.values():
+        if getattr(ob, 'hide_render', False):
+            continue
+        me = getattr(ob, 'data', None)
+        if me is None or not getattr(me, 'vertices', None):
+            continue
+        mw = ob.matrix_world
+        for v in me.vertices:
+            zs.append((mw @ v.co).z)
+    if len(zs) < 2:
+        return 1.0
+    height = max(zs) - min(zs)
+    if height <= 1e-4:
+        return 1.0
+    return round(max(0.4, min(15.0, height / 1.6)), 4)
 
 
 def fit_camera(context, scene, camera, parts, resolution):

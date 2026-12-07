@@ -272,6 +272,9 @@ def _build_face_sdf(suffix, reuse_existing):
             ('Face Light Dir', V, (0.3, -0.6, 0.7)),
             ('Head Forward', V, (0.0, -1.0, 0.0)),
             ('Head Right', V, (-1.0, 0.0, 0.0)),
+            ('Head Center', V, (0.0, 0.0, 1.4)),
+            ('Normal', V, (0.0, 0.0, 1.0)),
+            ('Safe Scale', F, 1.0),
             ('Face SDF', F, 0.5),
             ('Face SDF Mirror', F, 0.5),
             ('Face Edge', F, 0.0),
@@ -285,12 +288,15 @@ def _build_face_sdf(suffix, reuse_existing):
             ('Receive Shadow', F, 1.0),
             ('Is Face', F, 0.0),
             ('Face Mask', F, 1.0),
+            ('Face Normal Mix', F, 0.0),
+            ('Face Ellipsoid Blend', F, 0.88),
         ],
         outputs=[('T Face', F), ('Face Soft Out', F), ('Face Region', F)],
     )
     g = G(ng)
     fr_ang = g.frame('01 · Head-Space Light Angle', color=(0.24, 0.19, 0.14))
     fr_nose = g.frame('02 · Mirror SDF & Nose Edge Sharp', color=(0.26, 0.16, 0.15))
+    fr_3d = g.frame('03 · 3D Head-Ellipsoid Fallback (No SDF)', color=(0.20, 0.18, 0.24))
     go = g.n('NodeGroupOutput')
 
     g.parent_frame = fr_ang
@@ -314,16 +320,40 @@ def _build_face_sdf(suffix, reuse_existing):
     thr = g.math('ADD', g.math('MULTIPLY', r_c, inv), 0.6, label='Painted SDF Threshold')
     d = g.math('SUBTRACT', g.math('ADD', thr, gi_n.outputs['Face Bias']), thr_a)
     tface = g.math('ADD', d, gi_n.outputs['Light Edge'], label='T Face Raw')
-    tf = g.math('SUBTRACT', tface, g.math('MULTIPLY', gi_n.outputs['Contact Shadow'],
-                                          g.math('MULTIPLY', gi_n.outputs['Receive Shadow'], 0.5)), label='T Face - Contact')
-    soft_f = g.mix(kk, gi_n.outputs['Face Soft'], 0.03, kind='FLOAT', label='Face Softness Out')
+    tf_sdf = g.math('SUBTRACT', tface, g.math('MULTIPLY', gi_n.outputs['Contact Shadow'],
+                                              g.math('MULTIPLY', gi_n.outputs['Receive Shadow'], 0.5)), label='T Face SDF')
+    soft_sdf = g.mix(kk, gi_n.outputs['Face Soft'], 0.03, kind='FLOAT', label='Face Soft SDF')
     fmask = g.math('MULTIPLY', gi_n.outputs['Is Face'], gi_n.outputs['Face Mask'], label='Face Region Mask')
+
+    g.parent_frame = fr_3d
+    gi_e = g.sub_input(label='3D Face Inputs')
+    geo = g.n('ShaderNodeNewGeometry', label='Face Pos')
+    head_up = g.vmath('NORMALIZE', g.vmath('CROSS_PRODUCT', gi_e.outputs['Head Right'], gi_e.outputs['Head Forward']).outputs[0], label='Head Up').outputs[0]
+    rel = g.vmath('SUBTRACT', geo.outputs['Position'], gi_e.outputs['Head Center'], label='Rel to HeadCenter').outputs[0]
+    dx = g.vmath('DOT_PRODUCT', rel, gi_e.outputs['Head Right'], label='Rel · Right').outputs['Value']
+    dy = g.vmath('DOT_PRODUCT', rel, gi_e.outputs['Head Forward'], label='Rel · Fwd').outputs['Value']
+    dz = g.vmath('DOT_PRODUCT', rel, head_up, label='Rel · Up').outputs['Value']
+    dy_pos = g.math('MULTIPLY_ADD', g.math('MAXIMUM', dy, 0.0), 0.78, g.math('MULTIPLY', gi_e.outputs['Safe Scale'], 0.03), label='Ellipsoid Front Bias')
+    vec_r = g.vmath('SCALE', gi_e.outputs['Head Right'], dx).outputs[0]
+    vec_f = g.vmath('SCALE', gi_e.outputs['Head Forward'], dy_pos).outputs[0]
+    vec_u = g.vmath('SCALE', head_up, g.math('MULTIPLY', dz, 0.35)).outputs[0]
+    n_ellip = g.vmath('NORMALIZE', g.vmath('ADD', g.vmath('ADD', vec_r, vec_f).outputs[0], vec_u).outputs[0], label='Head Ellipsoid Normal').outputs[0]
+    n_face = g.vmath('NORMALIZE', g.mix(gi_e.outputs['Face Ellipsoid Blend'], gi_e.outputs['Normal'], n_ellip, kind='VECTOR', label='Blended Face Normal')).outputs[0]
+    lu = g.vmath('DOT_PRODUCT', gi_e.outputs['Face Light Dir'], head_up, label='Light · Up').outputs['Value']
+    l_flat = g.vmath('NORMALIZE', g.vmath('SUBTRACT', gi_e.outputs['Face Light Dir'],
+                                          g.vmath('SCALE', head_up, g.math('MULTIPLY', lu, 0.70)).outputs[0]).outputs[0], label='Flattened Face Light').outputs[0]
+    hl_3d = g.math('MULTIPLY_ADD', g.vmath('DOT_PRODUCT', n_face, l_flat, label='Face 3D N·L').outputs['Value'], 0.5, 0.5, label='3D Half-Lambert')
+    t3d_raw = g.math('ADD', g.mix(gi_e.outputs['Face Shadow'], 1.0, hl_3d, kind='FLOAT', label='Face Shadow Gate'), gi_e.outputs['Face Bias'], label='T Face 3D Raw')
+    tf_3d = g.math('SUBTRACT', t3d_raw, g.math('MULTIPLY', gi_e.outputs['Contact Shadow'],
+                                               g.math('MULTIPLY', gi_e.outputs['Receive Shadow'], 0.5)), label='T Face 3D - Contact')
+    tf = g.mix(gi_e.outputs['Face Normal Mix'], tf_sdf, tf_3d, kind='FLOAT', label='Select SDF vs 3D Face')
+    soft_f = g.mix(gi_e.outputs['Face Normal Mix'], soft_sdf, gi_e.outputs['Face Soft'], kind='FLOAT', label='Select Face Soft')
     g.parent_frame = None
 
     g.L(tf, go.inputs['T Face'])
     g.L(soft_f, go.inputs['Face Soft Out'])
     g.L(fmask, go.inputs['Face Region'])
-    return _finalize_sub(ng, frame_order=[fr_ang, fr_nose])
+    return _finalize_sub(ng, frame_order=[fr_ang, fr_nose, fr_3d])
 
 
 def _build_shade_palette(suffix, reuse_existing):
@@ -840,10 +870,11 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_entry.outputs['Is Eye'], n_body_lit.inputs['Is Eye'])
 
     n_face_sdf = grp('face_sdf', '06 · Face SDF Threshold', fr2)
-    wire_from_map(n_entry.outputs, n_face_sdf, ('Face Light Dir', 'Head Forward', 'Head Right', 'Is Face'))
-    wire_from_map(gi2.outputs, n_face_sdf, ('Face SDF', 'Face SDF Mirror', 'Face Edge', 'Face Edge Mirror',
+    wire_from_map(n_entry.outputs, n_face_sdf, ('Face Light Dir', 'Head Forward', 'Head Right', 'Safe Scale', 'Is Face'))
+    g.L(n_normal.outputs['Normal'], n_face_sdf.inputs['Normal'])
+    wire_from_map(gi2.outputs, n_face_sdf, ('Head Center', 'Face SDF', 'Face SDF Mirror', 'Face Edge', 'Face Edge Mirror',
                                              'Face Soft', 'Nose Shade', 'Face Bias', 'Face Shadow', 'Light Edge',
-                                             'Receive Shadow', 'Face Mask'))
+                                             'Receive Shadow', 'Face Mask', 'Face Normal Mix', 'Face Ellipsoid Blend'))
     g.L(n_contact.outputs['Contact Shadow'], n_face_sdf.inputs['Contact Shadow'])
 
     n_palette = grp('palette', '07 · Shade Tints Palette', fr2)

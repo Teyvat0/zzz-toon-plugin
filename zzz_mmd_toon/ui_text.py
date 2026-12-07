@@ -68,9 +68,25 @@ def is_transparent(mode, auto):
     return mode == 'ON' or (mode == 'AUTO' and bool(auto))
 
 
+ROLE_SHORT = {
+    'face': '脸', 'body': '身体', 'hair': '头发', 'wing': '翅膀',
+    'eye': '眼', 'eyebrow': '眉睫', 'face_decal': '贴花',
+    'eye_shadow': '眼影', 'eye_shadow_texture': '眼影',
+    'eye_highlight': '眼高光', 'mouth': '口腔',
+}
+PRESET_SHORT = {
+    'cloth': '布料', 'skin': '皮肤', 'leather': '皮革',
+    'metal': '金属', 'hair': '头发', 'emissive': '发光',
+}
+
+
 def short_stem(stem):
     """MAT_Yanagi_Body_2_UI -> Yanagi_Body_2 (list rows are narrow)."""
     text = str(stem or '')
     if text.startswith('MAT_'):
         text = text[4:]
     return text[:-3] if text.endswith('_UI') else text
+
+
+def pmx_row_label(role, preset):
+    return '%s · %s' % (ROLE_SHORT.get(role, role), PRESET_SHORT.get(preset, preset))

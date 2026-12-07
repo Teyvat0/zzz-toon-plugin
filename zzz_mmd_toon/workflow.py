@@ -5,10 +5,10 @@ import json
 import math
 from pathlib import Path
 import bpy
-from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit
+from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, pmx_classify, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit
 
-VERSION = '0.4.1'
-ROLE_SET = {'face','body','hair','wing','eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+VERSION = '0.5.0'
+ROLE_SET = {'face','body','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
 def _progress(context, percent, text):
@@ -46,16 +46,18 @@ def _resource_path(value):
         return path
 
 
-def scan(context, resource_dir=''):
+def scan(context, resource_dir='', *, mode='GAME_JSON'):
+    mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     _, _, root, arm, meshes = mmd_adapter.selected(context)
     source = mmd_adapter.original_materials(meshes)
-    plan = auto_mapping.plan(source, meshes, arm, _resource_path(resource_dir))
-    plan.update(root=root.name, arm=arm.name)
+    dir_arg = '' if mode == 'PMX_STYLIZED' else _resource_path(resource_dir)
+    plan = auto_mapping.plan(source, meshes, arm, dir_arg, mode=mode)
+    plan.update(root=root.name, arm=arm.name, mode=mode)
     plan.setdefault('warnings', [])
     plan.setdefault('errors', [])
     plan.setdefault('slot_errors', [])
     plan.setdefault('rows', [])
-    if plan['rows']:
+    if mode == 'GAME_JSON' and plan['rows']:
         user_mapping.apply_saved(plan)
     plan['warnings'].extend(normal_audit.audit(meshes, source, plan['rows']))
     if len(root.mmd_root.material_morphs):
@@ -66,32 +68,52 @@ def scan(context, resource_dir=''):
 def _mapping(plan, mapping):
     # Recompute and retain resolver evidence; UI controls cannot silently drop
     # inferred texture bindings, source-overlay preservation or dependency hashes.
+    mode = plan.get('mode', 'GAME_JSON')
     rows = copy.deepcopy(plan['rows'])
     if mapping is not None:
         if len(mapping) != len(rows) or {r['slot'] for r in mapping} != set(range(len(rows))):
             raise RuntimeError('原始材质槽发生变化，请重新扫描')
         for override in mapping:
             row = rows[int(override['slot'])]
-            # JSON identity/domain/alpha are automatic results tied to resolver
-            # evidence. Never accept edits while retaining stale texture bindings.
-            # A different JSON is accepted only as an explicit user choice from the
-            # slot's own offered choices; keep-original is an explicit decision too.
-            if override.get('keep_original') and not row.get('keep_original'):
-                user_mapping.keep(row)
-            elif 'stem' in override and override['stem'] != row.get('stem') and not override.get('keep_original'):
-                user_mapping.choose(row, override['stem'])
-                if 'role' in override and override['role'] in ROLE_SET: row['role'] = override['role']
-            elif not override.get('keep_original') and row.get('keep_original') and override.get('stem'):
-                user_mapping.choose(row, override['stem'])
-            for key in ('name','stem','state'):
-                if key in override and override[key] != row.get(key) and not (key == 'stem' and (override.get('keep_original') or not override[key])):
-                    raise RuntimeError('自动关联结果已被修改，请重新扫描；当前仅支持调整描边参数: '+str(key))
-            if 'role' in override and override['role'] != row.get('role') and not row.get('user_selected'):
-                raise RuntimeError('自动关联结果已被修改，请重新扫描；当前仅支持调整描边参数: role')
-            if 'alpha' in override and abs(float(override['alpha'])-float(row.get('alpha',1.))) > 1e-6:
-                raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
-            for key in ('outline','palette','cull','transparency'):
-                if key in override: row[key] = override[key]
+            if mode == 'PMX_STYLIZED':
+                if 'alpha' in override and abs(float(override['alpha']) - float(row.get('alpha', 1.))) > 1e-6:
+                    raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
+                if 'keep_original' in override:
+                    row['keep_original'] = bool(override['keep_original'])
+                if 'role' in override:
+                    if override['role'] not in ROLE_SET:
+                        raise RuntimeError('无效材质语义域: ' + str(override['role']))
+                    row['role'] = override['role']
+                if 'pmx_preset' in override:
+                    if override['pmx_preset'] not in pmx_classify.PMX_PRESETS:
+                        raise RuntimeError('无效材质质感预设: ' + str(override['pmx_preset']))
+                    row['pmx_preset'] = override['pmx_preset']
+                if 'face_shade_mode' in override:
+                    if override['face_shade_mode'] not in pmx_classify.FACE_SHADE_MODES:
+                        raise RuntimeError('无效脸部阴影模式: ' + str(override['face_shade_mode']))
+                    row['face_shade_mode'] = override['face_shade_mode']
+                if 'face_sdf_path' in override:
+                    row['face_sdf_path'] = str(override['face_sdf_path'] or '').strip()
+                for key in ('outline', 'palette', 'cull', 'transparency'):
+                    if key in override:
+                        row[key] = override[key]
+            else:
+                if override.get('keep_original') and not row.get('keep_original'):
+                    user_mapping.keep(row)
+                elif 'stem' in override and override['stem'] != row.get('stem') and not override.get('keep_original'):
+                    user_mapping.choose(row, override['stem'])
+                    if 'role' in override and override['role'] in ROLE_SET: row['role'] = override['role']
+                elif not override.get('keep_original') and row.get('keep_original') and override.get('stem'):
+                    user_mapping.choose(row, override['stem'])
+                for key in ('name','stem','state'):
+                    if key in override and override[key] != row.get(key) and not (key == 'stem' and (override.get('keep_original') or not override[key])):
+                        raise RuntimeError('自动关联结果已被修改，请重新扫描；当前仅支持调整描边参数: '+str(key))
+                if 'role' in override and override['role'] != row.get('role') and not row.get('user_selected'):
+                    raise RuntimeError('自动关联结果已被修改，请重新扫描；当前仅支持调整描边参数: role')
+                if 'alpha' in override and abs(float(override['alpha'])-float(row.get('alpha',1.))) > 1e-6:
+                    raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
+                for key in ('outline','palette','cull','transparency'):
+                    if key in override: row[key] = override[key]
     if len(rows) != len(plan['material_names']) or {r['slot'] for r in rows} != set(range(len(rows))):
         raise RuntimeError('原始材质槽发生变化，请重新扫描')
     for row in rows:
@@ -99,10 +121,23 @@ def _mapping(plan, mapping):
         if row['name'] != plan['material_names'][slot]:
             raise RuntimeError('原始材质顺序改变，请重新扫描')
         row['role'] = row.get('role') if row.get('role') in ROLE_SET else 'body'
-        row['backend'] = 'GAME_JSON'
-        if not row.get('stem'):
-            # Explicitly reported, never guessed: the native MMD material stays.
-            row.update(backend='MMD_ORIGINAL', keep_original=True, texture_overrides={}, preserve_source_texture=False)
+        if mode == 'PMX_STYLIZED':
+            preset = row.get('pmx_preset')
+            if preset not in pmx_classify.PMX_PRESETS:
+                preset = 'hair' if row['role'] == 'hair' else 'skin' if row['role'] == 'face' else 'cloth'
+            row['pmx_preset'] = preset
+            if row.get('face_shade_mode') not in pmx_classify.FACE_SHADE_MODES:
+                row['face_shade_mode'] = 'AUTO'
+            row['face_sdf_path'] = str(row.get('face_sdf_path') or '').strip()
+            if row.get('keep_original'):
+                row.update(backend='MMD_ORIGINAL', stem='', keep_original=True, preserve_source_texture=False)
+            else:
+                row.update(backend='PMX_STYLIZED', stem='PMX:' + preset, keep_original=False, preserve_source_texture=True)
+        else:
+            row['backend'] = 'GAME_JSON'
+            if not row.get('stem'):
+                # Explicitly reported, never guessed: the native MMD material stays.
+                row.update(backend='MMD_ORIGINAL', keep_original=True, texture_overrides={}, preserve_source_texture=False)
         # Only the evidence-based, recomputed MME policy may default a duplicate
         # effect OFF. UI mappings cannot disable arbitrary original surfaces.
         row['archive'] = row.get('effect_policy') == 'MME_DUPLICATE_OFF'
@@ -128,10 +163,18 @@ def _mapping(plan, mapping):
 
 def _mapping_digest(rows):
     # Evidence/diagnostics are not user controls. Float properties roundtrip as f32.
-    return validation.digest([{k: ([round(float(x),6) for x in r[k]] if k == 'palette' and r.get(k) else
-                                    round(float(r.get(k,1. if k == 'alpha' else 0.)),6) if k in {'alpha','outline'} else r.get(k))
-                               for k in ('slot','name','stem','role','backend','state','alpha','outline','palette','cull','transparency')}
-                              for r in sorted(rows,key=lambda x:x['slot'])])
+    def _row_dict(r):
+        d = {
+            k: ([round(float(x), 6) for x in r[k]] if k == 'palette' and r.get(k) else
+                round(float(r.get(k, 1. if k == 'alpha' else 0.)), 6) if k in {'alpha', 'outline'} else r.get(k))
+            for k in ('slot', 'name', 'stem', 'role', 'backend', 'state', 'alpha', 'outline', 'palette', 'cull', 'transparency')
+        }
+        if r.get('backend') == 'PMX_STYLIZED':
+            d['pmx_preset'] = r.get('pmx_preset')
+            d['face_shade_mode'] = r.get('face_shade_mode')
+            d['face_sdf_path'] = r.get('face_sdf_path') or ''
+        return d
+    return validation.digest([_row_dict(r) for r in sorted(rows, key=lambda x: x['slot'])])
 
 
 def _dependencies(data):
@@ -166,11 +209,14 @@ def _save_new(path):
     return validation.artifact(path)
 
 
-def _existing(context, root, resource_dir, outline_scale):
+def _existing(context, root, resource_dir, outline_scale, *, mode=None):
     data = json.loads(root['zzz_run'])
     if (data.get('version') != VERSION or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
             or data.get('render_policy') != game_bridge.RENDER_POLICY):
         raise RuntimeError('这是旧版配置或旧守卫格式；请在原文件回退点/原PMX上使用新版，不能转换或重设旧基线')
+    existing_mode = data.get('mode', 'GAME_JSON')
+    if mode is not None and mode != existing_mode:
+        raise RuntimeError('渲染模式已改变（免资源 vs 游戏资源），请文件回退后重新配置')
     if root.get('zzz_phase') not in {'configured_saved','render_failed','rendered'}:
         raise RuntimeError('此前配置未完成，请打开文件回退点')
     if root.get('zzz_physics_phase') in {'failed','building'}:
@@ -178,7 +224,7 @@ def _existing(context, root, resource_dir, outline_scale):
     scene = next((s for s in bpy.data.scenes if s.get('zzz_owner') == data['owner']), None) or bpy.data.scenes.get(data['scene'])
     if scene != context.scene:
         raise RuntimeError('请切换到已配置的通用渲染场景')
-    if _resource_path(resource_dir) != data['resource_dir']:
+    if existing_mode == 'GAME_JSON' and _resource_path(resource_dir) != data['resource_dir']:
         raise RuntimeError('资源目录已改变，请文件回退再配置')
     if abs(float(outline_scale)-data['outline_scale']) > 1e-6:
         raise RuntimeError('描边参数改变，请文件回退重新配置，不重复叠加')
@@ -231,9 +277,11 @@ def _preflight_meshes(context, root, arm, meshes):
             raise RuntimeError('材质与其它模型共用，请先单用户化: '+ob.name)
 
 
-def _apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root):
+def _apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
+           *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0):
     from .application import apply
-    return apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root)
+    return apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
+                 mode=mode, face_uv_anchor=face_uv_anchor, model_scale=model_scale)
 
 
 def _render(scene, output, samples, resolution):
@@ -258,22 +306,28 @@ def _render_checked(scene, root, output, samples, resolution):
         raise RuntimeError('配置已保存，渲染失败可再次点击: '+str(exc)) from exc
 
 
-def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution, eye_opacity=None, brow_opacity=None):
+def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution,
+                eye_opacity=None, brow_opacity=None, mode='GAME_JSON'):
     if not hasattr(scene,'zzz_toon'):return
     from . import ui
     settings=scene.zzz_toon
+    settings.no_resource_mode = (mode == 'PMX_STYLIZED')
     settings.resource_dir,settings.output_dir=directory,str(output)
     settings.outline_scale,settings.samples,settings.resolution=outline_scale,samples,resolution
     if eye_opacity is not None:
         settings.eye_opacity = float(eye_opacity)
     if brow_opacity is not None:
         settings.brow_opacity = float(brow_opacity)
-    ui.populate(settings,{'rows':rows,'resource_dir':directory,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
+    ui.populate(settings,{'rows':rows,'resource_dir':directory,'mode':mode,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
     settings.checkpoint_path=root.get('zzz_checkpoint','')
-    settings.status='通用配置完成：使用所选游戏JSON/贴图；原骨架、网格、材质ID与Morph入口保留。'
+    settings.status=('纯 PMX 免资源配置完成；原骨架、网格、材质ID与Morph入口保留。'
+                     if mode == 'PMX_STYLIZED'
+                     else '通用配置完成：使用所选游戏JSON/贴图；原骨架、网格、材质ID与Morph入口保留。')
 
 
-def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1., samples=32, resolution=960, eye_opacity=None, brow_opacity=None):
+def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1.,
+        samples=32, resolution=960, eye_opacity=None, brow_opacity=None, mode='GAME_JSON'):
+    mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     if not .05<=float(outline_scale)<=5 or not 1<=int(samples)<=1024 or not 128<=int(resolution)<=4096:
         raise RuntimeError('描边/采样/分辨率超出安全范围')
     for _val in (eye_opacity, brow_opacity):
@@ -285,7 +339,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
     transaction.material_save_state()
     _,rig,root,arm,meshes=mmd_adapter.selected(context)
     if 'zzz_run' in root:
-        data,parts,rig,arm=_existing(context,root,resource_dir,outline_scale)
+        data,parts,rig,arm=_existing(context,root,resource_dir,outline_scale,mode=mode)
         if mapping is not None and _mapping_digest(mapping)!=_mapping_digest(data['mapping']):
             raise RuntimeError('配置已改变，请文件回退后重新配置')
         if eye_opacity is not None or brow_opacity is not None:
@@ -301,7 +355,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         return {'status':'already_configured_noop','owner':data['owner'],'output':data['output'],'image':image,'checkpoint':{'path':root.get('zzz_checkpoint','')}}
     if root.get('zzz_phase'):raise RuntimeError('此前配置未完成，请使用完整文件回退点')
     _progress(context,3,'扫描材质与资源')
-    plan=scan(context,resource_dir)
+    plan=scan(context,resource_dir,mode=mode)
     # Only resource-level problems block. Slots without proof keep their native MMD
     # material (reported), they never stop the character from being configured.
     fatal=[e for e in plan.get('errors',[]) if e not in set(plan.get('slot_errors',[]))]
@@ -366,9 +420,12 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         if context.window:
             context.window.scene=scene;context.window.view_layer=scene.view_layers['ViewLayer']
         report['physics']=renderer.attach_model(context,scene,rig,parts,rows,cols,controls,owner,source_scene)
-        report['head']=renderer.head_frame(context,arm,keep,controls,owner)
+        row_by_slot={int(r['slot']):r for r in rows}
+        face_parts=[ob for ob in parts.values() if row_by_slot[int(ob['zzz_source_slot'])]['role']=='face']
+        report['head']=renderer.head_frame(context,arm,keep,controls,owner,face_parts=(face_parts if mode=='PMX_STYLIZED' else None))
+        model_scale=renderer.estimate_model_scale(parts) if mode=='PMX_STYLIZED' else 1.0
         _progress(context,60,'构建游戏材质与描边')
-        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root)
+        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=plan.get('face_uv_anchor'),model_scale=model_scale)
         if validation.skeleton(arm)!=prep['skeleton'] or validation.mesh_state(parts)!=prep['mesh']:
             raise RuntimeError('渲染挂接意外改变原骨架/网格/UV/权重/形态键，请文件回退')
         _progress(context,72,'自动取景')
@@ -381,14 +438,14 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
             raise RuntimeError('着色挂接意外改变原生材质Morph目标，请文件回退')
         _progress(context,80,'校验网格/材质/着色未被改动')
         report['gate']=validation.scene_gate(scene,parts,groups,keep,cols,root,arm)
-        data={'version':VERSION,'mesh_guard_schema':validation.MESH_GUARD_SCHEMA,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'scene':scene.name,'resource_dir':plan['resource_dir'],
+        data={'version':VERSION,'mode':mode,'mesh_guard_schema':validation.MESH_GUARD_SCHEMA,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'scene':scene.name,'resource_dir':plan['resource_dir'],
               'resource_hashes':used_hashes,'retained_images':report['retained_images'],'outline_scale':float(outline_scale),'mapping':rows,
               'skeleton':prep['skeleton'],'mesh':prep['mesh'],'shader':validation.shader_state(parts),
                'material_targets':material_targets,
               'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(scene.node_tree)),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity)
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode)
         scene.eevee.taa_render_samples=int(samples);scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
         _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)

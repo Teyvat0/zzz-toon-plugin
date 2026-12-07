@@ -21,9 +21,9 @@ try:
 except ImportError:
     np = None
 
-ROLES = {'body','face','hair','wing','eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
-NO_EDGE = {'eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
-FACE_ROLES = {'face','eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+ROLES = {'body','face','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+NO_EDGE = {'eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+FACE_ROLES = {'face','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
 def _text(value):
@@ -682,7 +682,10 @@ def _mme_sphere_image(material):
     return None
 
 
-def plan(materials, meshes, arm, resource_dir='') -> dict:
+def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
+    if mode == 'PMX_STYLIZED':
+        from . import pmx_classify
+        return pmx_classify.plan_pmx(materials, meshes, arm)
     mats=list(materials);warnings=[];errors=[];slot_errors=[]
     result={'profile':None,'rows':[],'errors':errors,'slot_errors':slot_errors,'warnings':warnings,'resource_dir':'',
             'material_names':[m.mmd_material.name_j or m.name for m in mats],

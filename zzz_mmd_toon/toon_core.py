@@ -71,6 +71,8 @@ INPUTS = [
     ('Face', 'Nose Front', F, 0.92, 0, 1),       # view must be this close to head-forward (looking level)
     ('Face', 'Nose Down', F, 0.62, 0, 1),        # same threshold when looking down on the face
     ('Face', 'Nose Color', C, (0.22, 0.08, 0.07, 1), 0, 1),
+    ('Face', 'Face Normal Mix', F, 0.0, 0, 1),   # 0: UV Face SDF texture, 1: 3D head-ellipsoid smooth normals
+    ('Face', 'Face Ellipsoid Blend', F, 0.88, 0, 1),
     ('MatCap', 'MatCap', C, (0, 0, 0, 1), 0, 1),
     ('MatCap', 'MatCap Alpha', F, 0.0, 0, 1),   # amount (alpha burst x mask)
     ('MatCap', 'MatCap Mode', F, 2.0, 0, 2),    # 0 lerp, 1 add, 2 overlay
@@ -114,6 +116,8 @@ DESCRIPTIONS = {
     'Face Spec Strength': '面部中心高光叠加强度',
     'Emission Color': '自发光通道颜色（来自 JSON _EmissionColor[1..5]）',
     'Emission Strength': '自发光强度（_Emission=1 时驱动，支持 HDR >1.0 配合 Bloom）',
+    'Face Normal Mix': '脸部阴影模式混合：0=UV Face SDF 贴图（默认），1=UV 无关 3D 头部椭球平滑法线',
+    'Face Ellipsoid Blend': '3D 脸部阴影模式下，理想头部椭球法线与模型原始网格法线的混合比例',
 }
 
 OUTPUTS = [('Shader', 'NodeSocketShader'), ('Color', C), ('Avatar', F), ('AOV Normal', C), ('AOV Rim', C), ('Hair Front', F)]

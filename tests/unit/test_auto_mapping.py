@@ -1426,6 +1426,22 @@ class MatCapPathIDFallbackTests(MappingTestCase):
         self.assertIsNotNone(defaults)
         self.assertEqual(defaults["SkinMatId"], 5)
 
+    def test_duplicate_donor_overlay_still_recovers_when_donor_gets_builtin_matcap(self):
+        donor = material("Body", rgb=(0.2, 0.4, 0.6))
+        overlay = material("肌", rgb=(0.95, 0.95, 0.95))
+        mesh = triangle_mesh([(donor, TRIANGLE), (overlay, TRIANGLE)])
+        data = dump("MAT_Char_Body_1", role="body", main="Body_D.png",
+                    textures={"_MatCapTex2": env("", path_id=-8079687462892883805)})
+        with virtual_resources({"MAT_Char_Body_1.json": data},
+                               pixels={"Body_D.png": (0.2, 0.4, 0.6)}) as v:
+            result = mapping.plan([donor, overlay], [mesh], armature(), v.root)
+        self.assert_mapped(result, ["MAT_Char_Body_1", "MAT_Char_Body_1"])
+        self.assertFalse(result["rows"][0]["preserve_source_texture"])
+        self.assertTrue(result["rows"][1]["preserve_source_texture"])
+        for row in result["rows"]:
+            self.assertEqual(Path(row["texture_overrides"]["_MatCapTex2"]).name, "Eff_MatCap_073.png")
+            self.assertNotIn("_MatCapTex2", row["unresolved"])
+
 
 if __name__ == "__main__":
     unittest.main()

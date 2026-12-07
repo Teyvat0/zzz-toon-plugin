@@ -940,7 +940,6 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 row['resolution']=getattr(md,'resolution',{})
                 row['unresolved']=dict(getattr(md,'unresolved',{}))
                 row['switches']=resources.summarize_switches(md)
-                _apply_matcap_fallbacks(row,md,index)
                 row['unresolved_states']=dict(Counter(item.get('state','missing') for item in row['unresolved'].values()))
                 if role=='eye_shadow':row['color_override']=[0.,0.,0.,1.]
             else:
@@ -996,7 +995,6 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                                preserve_source_texture=True, confidence=.90, role=role,
                                resolution=getattr(md, 'resolution', {}), unresolved=dict(getattr(md, 'unresolved', {})),
                                switches=resources.summarize_switches(md))
-                    _apply_matcap_fallbacks(row, md, index)
                     row['unresolved_states']=dict(Counter(item.get('state', 'missing') for item in row['unresolved'].values()))
                     diagnostic.update(triangles=sum(own['triangles'].values()), unmatched_triangles=0)
                     row['evidence'].append('100%精确同绕序源位置/全部UV三角多重集被全局唯一JSON/语义族覆盖；仅数据绑定，不证明动画重复')
@@ -1089,6 +1087,12 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                                     'material_morph_control':False}
             row['archive']=True
             row['warnings'].append('精确重复、全局唯一JSON族、无独立材质Morph的低Alpha加算源层：本渲染器默认关闭并归组保留。不是删除、原发色修正或原MME效果等效认证。')
+        entries_by_path = {str(Path(m.path).resolve()): m for m in entries}
+        for row in result['rows']:
+            md_resolved = entries_by_path.get(row.get('json_path') or '')
+            if md_resolved is not None:
+                _apply_matcap_fallbacks(row, md_resolved, index)
+                row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in row.get('unresolved', {}).values()))
         for row in result['rows']:row['choices']=_choices(row,entries,index)
         math_face_ptrs={mat.as_pointer() for row,mat in zip(result['rows'],mats) if row.get('math_face_sdf')}
         if math_face_ptrs and meshes:

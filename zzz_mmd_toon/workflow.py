@@ -11,28 +11,33 @@ VERSION = '0.6.0'
 ROLE_SET = {'face','body','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
+_PROGRESS_ACTIVE = [False]
+
+
 def _progress(context, percent, text):
     """Show stage progress in the status bar. Cosmetic only: never raises."""
     print('ZZZ_PROGRESS %d%% %s' % (percent, text), flush=True)
     try:
         wm = context.window_manager
-        wm.progress_begin(0, 100)
+        if not _PROGRESS_ACTIVE[0]:
+            wm.progress_begin(0, 100)
+            _PROGRESS_ACTIVE[0] = True
         wm.progress_update(int(percent))
         if context.workspace:
             context.workspace.status_text_set('仿ZZZ渲染 %d%%：%s' % (percent, text))
-        if context.window:
-            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
     except Exception:
         pass
 
 
 def _progress_end(context):
     try:
-        context.window_manager.progress_end()
+        if _PROGRESS_ACTIVE[0]:
+            context.window_manager.progress_end()
+            _PROGRESS_ACTIVE[0] = False
         if context.workspace:
             context.workspace.status_text_set(None)
     except Exception:
-        pass
+        _PROGRESS_ACTIVE[0] = False
 
 
 def _resource_path(value):

@@ -104,15 +104,47 @@ def _is_sun(self, ob):
 
 
 def _set_main_light(self, context):
-    gn = lighting.group_for(context.scene)
-    if gn is not None:
-        lighting.set_main_light(gn, self.main_light)
+    try:
+        gn = lighting.group_for(context.scene)
+        if gn is not None:
+            lighting.set_main_light(gn, self.main_light)
+    except Exception as exc:
+        self.status, self.status_kind = '切换主光失败：%s' % exc, 'warn'
 
 
 def _set_face_light(self, context):
-    gn = lighting.group_for(context.scene)
-    if gn is not None:
-        lighting.set_face_light(gn, self.face_light)
+    try:
+        gn = lighting.group_for(context.scene)
+        if gn is not None:
+            lighting.set_face_light(gn, self.face_light)
+    except Exception as exc:
+        self.status, self.status_kind = '切换面部主光失败：%s' % exc, 'warn'
+
+
+_DEFERRED_TASKS = {}
+_DEFERRED_SEQ = [0]
+
+
+def _defer(key, fn, delay=0.0):
+    """Run UI-heavy or datablock-mutating callbacks safely outside Blender's RNA draw/update stack."""
+    if getattr(bpy.app, 'background', False) or not hasattr(bpy.app, 'timers'):
+        fn()
+        return
+    _DEFERRED_SEQ[0] += 1
+    token = _DEFERRED_SEQ[0]
+    _DEFERRED_TASKS[key] = token
+
+    def _runner():
+        if _DEFERRED_TASKS.get(key) != token:
+            return None
+        _DEFERRED_TASKS.pop(key, None)
+        try:
+            fn()
+        except Exception:
+            pass
+        return None
+
+    bpy.app.timers.register(_runner, first_interval=max(0.0, float(delay)))
 
 
 def _owner_scene(settings):
@@ -144,32 +176,65 @@ def _outline_scale_sockets(scene):
 
 
 def _get_live_outline(self):
+    if 'live_outline' in _DEFERRED_TASKS and '_live_outline_scale' in self:
+        return float(self['_live_outline_scale'])
     items = _outline_scale_sockets(_owner_scene(self))
     if not items:
-        return 1.0
+        return float(self.get('_live_outline_scale', 1.0))
     ob, mod, ident = items[0]
     return float(mod[ident])
 
 
 def _set_live_outline(self, value):
     val = max(0.05, min(5.0, float(value)))
-    for ob, mod, ident in _outline_scale_sockets(_owner_scene(self)):
-        mod[ident] = val
-        ob.update_tag()
+    self['_live_outline_scale'] = val
+    scene = _owner_scene(self)
+    if scene is None:
+        return
+    scene_name = scene.name
+
+    def _apply():
+        sc = bpy.data.scenes.get(scene_name)
+        if sc is None:
+            return
+        for ob, mod, ident in _outline_scale_sockets(sc):
+            mod[ident] = val
+            ob.update_tag()
+        if hasattr(sc, 'zzz_toon') and '_live_outline_scale' in sc.zzz_toon:
+            del sc.zzz_toon['_live_outline_scale']
+
+    _defer('live_outline', _apply, delay=0.08)
 
 
 def _get_lut_mode(self):
     node = _comp_node(_owner_scene(self), 'ZZZ_ToneLUT')
     if node is None or 'Mode' not in node.inputs:
         return 1
-    return max(0, min(2, int(round(node.inputs['Mode'].default_value))))
+    mode_val = max(0, min(2, int(round(node.inputs['Mode'].default_value))))
+    if mode_val == 0 and self.get('_lut_want_external'):
+        ext_node = node.node_tree.nodes.get('ZZZ_ExternalLUT') if node.node_tree else None
+        if ext_node is None or ext_node.image is None:
+            return 2
+    return mode_val
 
 
 def _set_lut_mode(self, value):
     scene = _owner_scene(self)
     node = _comp_node(scene, 'ZZZ_ToneLUT')
     if node is not None and 'Mode' in node.inputs:
-        node.inputs['Mode'].default_value = float(value)
+        val = int(value)
+        if val == 2:
+            ext_node = node.node_tree.nodes.get('ZZZ_ExternalLUT') if node.node_tree else None
+            if ext_node is None or ext_node.image is None:
+                # 尚未加载外部 LUT 图片时实际保持 Mode=0（原色），避免采样空图像变黑
+                self['_lut_want_external'] = True
+                node.inputs['Mode'].default_value = 0.0
+            else:
+                self['_lut_want_external'] = False
+                node.inputs['Mode'].default_value = 2.0
+        else:
+            self['_lut_want_external'] = False
+            node.inputs['Mode'].default_value = float(val)
         if scene.node_tree:
             scene.node_tree.update_tag()
 
@@ -238,17 +303,26 @@ def _on_stage_preset_change(self, context):
     finally:
         _POPULATING[0] = False
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
-        try:
-            stage.apply_stage(
-                context, scene, self.stage_preset,
-                stage_color=self.stage_color,
-                accent_color=self.stage_accent_color,
-                shadow_strength=self.stage_shadow_strength,
-                floor_collider=self.floor_collider,
-            )
-        except Exception as exc:
-            self.status, self.status_kind = '切换舞台失败：%s' % exc, 'warn'
+    if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        scene_name = scene.name
+
+        def _apply():
+            sc = bpy.data.scenes.get(scene_name)
+            if sc is None or not hasattr(sc, 'zzz_toon'):
+                return
+            st = sc.zzz_toon
+            try:
+                stage.apply_stage(
+                    bpy.context, sc, st.stage_preset,
+                    stage_color=st.stage_color,
+                    accent_color=st.stage_accent_color,
+                    shadow_strength=st.stage_shadow_strength,
+                    floor_collider=st.floor_collider,
+                )
+            except Exception as exc:
+                st.status, st.status_kind = '切换舞台失败：%s' % exc, 'warn'
+
+        _defer('stage_preset', _apply, delay=0.0)
 
 
 def _on_stage_look_change(self, context):
@@ -268,27 +342,70 @@ def _on_floor_collider_change(self, context):
     if _POPULATING[0]:
         return
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
-        stage.sync_floor_collider(scene, scene.get('zzz_owner'), self.floor_collider)
+    if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        scene_name = scene.name
+
+        def _apply():
+            sc = bpy.data.scenes.get(scene_name)
+            if sc is None or not hasattr(sc, 'zzz_toon'):
+                return
+            st = sc.zzz_toon
+            try:
+                stage.sync_floor_collider(sc, sc.get('zzz_owner'), st.floor_collider)
+            except Exception as exc:
+                st.status, st.status_kind = '切换防穿透地板失败：%s' % exc, 'warn'
+
+        _defer('floor_collider', _apply, delay=0.0)
 
 
-def _on_camera_option_change(self, context):
+def _on_camera_framing_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        scene_name = scene.name
+
+        def _apply():
+            sc = bpy.data.scenes.get(scene_name)
+            if sc is None or not hasattr(sc, 'zzz_toon'):
+                return
+            st = sc.zzz_toon
+            try:
+                stage.apply_camera_framing(
+                    bpy.context, sc,
+                    framing=st.framing_preset,
+                    aspect_ratio=st.aspect_ratio,
+                    lens=st.camera_lens,
+                    dof_enabled=st.dof_enabled,
+                    dof_fstop=st.dof_fstop,
+                    vmd_camera_yield=st.vmd_camera_yield,
+                )
+            except Exception as exc:
+                st.status, st.status_kind = '切换构图失败：%s' % exc, 'warn'
+
+        _defer('camera_framing', _apply, delay=0.02)
+
+
+def _on_camera_lens_change(self, context):
     if _POPULATING[0]:
         return
     scene = _owner_scene(self)
     if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
         try:
-            stage.apply_camera_framing(
-                context, scene,
-                framing=self.framing_preset,
-                aspect_ratio=self.aspect_ratio,
-                lens=self.camera_lens,
-                dof_enabled=self.dof_enabled,
-                dof_fstop=self.dof_fstop,
-                vmd_camera_yield=self.vmd_camera_yield,
-            )
+            stage.apply_camera_lens(scene, self.camera_lens)
         except Exception as exc:
-            self.status, self.status_kind = '切换构图失败：%s' % exc, 'warn'
+            self.status, self.status_kind = '调节焦距失败：%s' % exc, 'warn'
+
+
+def _on_camera_dof_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        try:
+            stage.apply_camera_dof(scene, dof_enabled=self.dof_enabled, dof_fstop=self.dof_fstop)
+        except Exception as exc:
+            self.status, self.status_kind = '调节景深失败：%s' % exc, 'warn'
 
 
 def _on_light_preset_change(self, context):
@@ -353,6 +470,32 @@ def _on_render_preset_change(self, context):
         )
 
 
+_CHOICE_EMPTY = [('', '无', '')]  # Blender C++ 层会长期持有动态 Enum 字符串裸指针，必须持久化复用避免 UAF 崩溃
+_CHOICE_NONE = [('', '无可选JSON', '')]
+_CHOICE_CACHE = {}
+
+
+def _choice_items(self, context):
+    scene = getattr(context, 'scene', None) or getattr(self, 'id_data', None)
+    settings = getattr(scene, 'zzz_toon', None) if scene is not None else self
+    if settings is None or not 0 <= settings.row_index < len(settings.rows):
+        return _CHOICE_EMPTY
+    raw = settings.rows[settings.row_index].evidence_json or '{}'
+    cached = _CHOICE_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    choices = json.loads(raw).get('choices') or []
+    items = [(
+        c['stem'],
+        c['stem'] + ('（域不同）' if not c.get('same_role') else '（内置公共SDF）' if c.get('builtin_face_sdf') else '（缺SDF·数学兜底）' if c.get('math_face_sdf') else ''),
+        '',
+    ) for c in choices[:80]] or _CHOICE_NONE
+    if len(_CHOICE_CACHE) >= 256:
+        _CHOICE_CACHE.pop(next(iter(_CHOICE_CACHE)))
+    _CHOICE_CACHE[raw] = items
+    return items
+
+
 class ZZZ_Settings(bpy.types.PropertyGroup):
     main_light: PointerProperty(name='主光', type=bpy.types.Object, poll=_is_sun, update=_set_main_light,
                                 description='选一盏已有的日光灯作主光：方向、颜色、强度驱动着色；留空为内置 Sun')
@@ -385,7 +528,7 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     output_dir: StringProperty(name='输出文件夹', subtype='DIR_PATH')   # not shown: empty = next to the .blend (temp if unsaved)
     rows: CollectionProperty(type=ZZZ_MappingRow)
     row_index: IntProperty(default=0)
-    choice: EnumProperty(name='候选JSON', items=lambda self, context: _choice_items(self, context))
+    choice: EnumProperty(name='候选JSON', items=_choice_items)
     scan_directory: StringProperty()
     profile_label: StringProperty()
     status: StringProperty(default='先用 MMD Tools 自行导入 PMX，并选中 MMD 根节点。')
@@ -422,26 +565,26 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     )
     aspect_ratio: EnumProperty(
         name='画面比例', items=stage_presets.ASPECT_RATIO_ITEMS, default=stage_presets.DEFAULT_ASPECT_RATIO,
-        update=_on_camera_option_change,
+        update=_on_camera_framing_change,
         description='默认 16:9 横屏，可随时切换竖屏 9:16、4:3 或 1:1 方形',
     )
     framing_preset: EnumProperty(
         name='相机构图', items=stage_presets.FRAMING_PRESET_ITEMS, default=stage_presets.DEFAULT_FRAMING_PRESET,
-        update=_on_camera_option_change,
+        update=_on_camera_framing_change,
         description='自动居中并匹配角色高度，防止上下切边',
     )
     camera_lens: FloatProperty(
         name='焦距 (mm)', min=18.0, max=200.0, default=50.0,
-        update=_on_camera_option_change,
+        update=_on_camera_lens_change,
         description='相机镜头焦距：35mm 广角 / 50mm 标准 / 85mm 特写人像',
     )
     dof_enabled: BoolProperty(
-        name='头部自动景深 (DoF)', default=False, update=_on_camera_option_change,
+        name='头部自动景深 (DoF)', default=False, update=_on_camera_dof_change,
         description='启用相机景深并将对焦点绑定到角色 HeadCenter（特写模式强烈推荐）',
     )
     dof_fstop: FloatProperty(
         name='光圈 F-Stop', min=0.7, max=16.0, default=2.8,
-        update=_on_camera_option_change,
+        update=_on_camera_dof_change,
         description='景深虚化程度；数值越小背景越柔和',
     )
     vmd_camera_yield: BoolProperty(
@@ -540,25 +683,6 @@ def mapping(settings):
              'transparency': r.transparency, 'transparent_auto': r.transparent_auto,
              'palette': json.loads(r.palette_json), 'archive':False, **json.loads(r.evidence_json or '{}'),
              'stem': r.stem, 'keep_original': bool(r.keep_original), 'user_selected': bool(r.user_selected)} for r in settings.rows]
-
-
-_CHOICE_ITEMS = [('', '无', '')]  # Blender keeps raw pointers to dynamic enum strings: the list must outlive the callback.
-
-
-def _choice_items(self, context):
-    global _CHOICE_ITEMS
-    settings = context.scene.zzz_toon
-    if not 0 <= settings.row_index < len(settings.rows):
-        _CHOICE_ITEMS = [('', '无', '')]
-    else:
-        choices = json.loads(settings.rows[settings.row_index].evidence_json or '{}').get('choices') or []
-        _CHOICE_ITEMS = [(
-            c['stem'],
-            c['stem'] + ('（域不同）' if not c.get('same_role') else '（内置公共SDF）' if c.get('builtin_face_sdf') else '（缺SDF·数学兜底）' if c.get('math_face_sdf') else ''),
-            '',
-        ) for c in choices[:80]] \
-            or [('', '无可选JSON', '')]
-    return _CHOICE_ITEMS
 
 
 class ZZZ_OT_scan(bpy.types.Operator):
@@ -952,6 +1076,8 @@ class ZZZ_OT_load_lut(bpy.types.Operator):
             from . import compositor_post
             im = compositor_post.load_external_lut(self.filepath, scene.get('zzz_owner'))
             ext_node.image = im
+            if hasattr(scene, 'zzz_toon'):
+                scene.zzz_toon['_lut_want_external'] = False
             lut_node.inputs['Mode'].default_value = 2.0
             if scene.node_tree:
                 scene.node_tree.update_tag()

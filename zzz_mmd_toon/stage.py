@@ -361,17 +361,18 @@ def _build_shadow_sun(scene, col, owner, shadow_strength):
     return sun_ob
 
 
-def sync_shadow_sun_target(scene, main_sun):
+def sync_shadow_sun_target(scene, main_sun, *, create_constraint=True):
     """Keep stage shadow sun rotation synced when the main light changes."""
     if not scene or main_sun is None:
         return
     for ob in scene.objects:
         if ob.get('zzz_stage_role') == 'shadow_sun' and ob.type == 'LIGHT':
             con = ob.constraints.get('ZZZ_FollowMainSun')
-            if con is None:
+            if con is None and create_constraint:
                 con = ob.constraints.new('COPY_ROTATION')
                 con.name = 'ZZZ_FollowMainSun'
-            con.target = main_sun
+            if con is not None:
+                con.target = main_sun
             ob.rotation_euler = tuple(main_sun.rotation_euler)
 
 
@@ -422,12 +423,19 @@ def sync_floor_collider(scene, owner, enabled, *, ground_z=None, center_xy=None,
         col.objects.link(collider_ob)
     collider_ob.location = (center_xy[0], center_xy[1], float(ground_z) - 0.002)
 
+    vl = scene.view_layers[0] if getattr(scene, 'view_layers', None) else None
     if scene.rigidbody_world is None:
-        with bpy.context.temp_override(scene=scene):
+        ov = {'scene': scene}
+        if vl is not None:
+            ov['view_layer'] = vl
+        with bpy.context.temp_override(**ov):
             bpy.ops.rigidbody.world_add()
     rbw = scene.rigidbody_world
     if collider_ob.rigid_body is None:
-        with bpy.context.temp_override(scene=scene, active_object=collider_ob, selected_objects=[collider_ob], object=collider_ob):
+        ov = {'scene': scene, 'active_object': collider_ob, 'selected_objects': [collider_ob], 'object': collider_ob}
+        if vl is not None:
+            ov['view_layer'] = vl
+        with bpy.context.temp_override(**ov):
             bpy.ops.rigidbody.object_add(type='PASSIVE')
     if collider_ob.rigid_body is not None:
         collider_ob.rigid_body.type = 'PASSIVE'
@@ -575,7 +583,7 @@ def set_sun_angles(scene, azimuth_deg, elevation_deg):
         return None
     sun.rotation_euler = stage_presets.sun_euler_from_angles(azimuth_deg, elevation_deg)
     sun.update_tag()
-    sync_shadow_sun_target(scene, sun)
+    sync_shadow_sun_target(scene, sun, create_constraint=False)
     return sun
 
 
@@ -660,6 +668,34 @@ def apply_camera_framing(context, scene, *, framing=None, aspect_ratio=None, len
         if dof_fstop is not None:
             camera.data.dof.aperture_fstop = max(0.5, float(dof_fstop))
     return result
+
+
+def apply_camera_lens(scene, lens):
+    """Lightweight focal-length update without running 45-step fit_camera or to_mesh."""
+    if not scene or scene.camera is None or scene.camera.type != 'CAMERA':
+        return None
+    scene.camera.data.lens = max(18.0, min(200.0, float(lens)))
+    scene.camera.data.update_tag()
+    return scene.camera.data.lens
+
+
+def apply_camera_dof(scene, *, dof_enabled=None, dof_fstop=None):
+    """Lightweight DoF toggle / aperture update without refitting camera framing."""
+    if not scene or scene.camera is None or scene.camera.type != 'CAMERA':
+        return None
+    owner = scene.get('zzz_owner')
+    dof = scene.camera.data.dof
+    if dof_enabled is not None:
+        dof.use_dof = bool(dof_enabled)
+    if owner:
+        head_ob = next((o for o in scene.objects
+                        if o.get('zzz_owner') == owner and o.name.startswith('HeadCenter')), None)
+        if head_ob is not None:
+            dof.focus_object = head_ob
+    if dof_fstop is not None:
+        dof.aperture_fstop = max(0.5, min(16.0, float(dof_fstop)))
+    scene.camera.data.update_tag()
+    return dof.use_dof
 
 
 def apply_render_preset(scene, preset_key, *, aspect_ratio=None, video_format='MP4'):

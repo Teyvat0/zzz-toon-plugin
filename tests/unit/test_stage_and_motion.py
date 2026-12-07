@@ -188,5 +188,91 @@ class TestMotion60FpsMath(unittest.TestCase):
         self.assertEqual(r2['frame_end'], 200)
 
 
+class TestGuiCrashGuards(unittest.TestCase):
+    def test_workflow_no_redraw_timer_and_balanced_progress(self):
+        src = (ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8')
+        self.assertNotIn('redraw_timer', src)
+        self.assertIn('_PROGRESS_ACTIVE', src)
+
+    def test_lighting_current_handles_invalid_and_deleted_sun(self):
+        from zzz_mmd_toon import lighting
+
+        class DeadSun:
+            @property
+            def type(self):
+                raise ReferenceError('StructRNA of type Object has been removed')
+
+        fallback = types.SimpleNamespace(
+            name='Sun', type='LIGHT', data=types.SimpleNamespace(type='SUN')
+        )
+        deleted = types.SimpleNamespace(
+            name='DeletedSun', type='LIGHT', data=types.SimpleNamespace(type='SUN')
+        )
+        fake_data = types.SimpleNamespace(objects={'Sun': fallback})
+        orig_data = getattr(sys.modules['bpy'], 'data', None)
+        sys.modules['bpy'].data = fake_data
+        try:
+            self.assertIs(lighting.current({lighting.KEY: DeadSun()}, fallback), fallback)
+            self.assertIs(lighting.current({lighting.KEY: deleted}, fallback), fallback)
+            self.assertIs(lighting.current({lighting.KEY: fallback}, fallback), fallback)
+        finally:
+            if orig_data is None and hasattr(sys.modules['bpy'], 'data'):
+                delattr(sys.modules['bpy'], 'data')
+            elif orig_data is not None:
+                sys.modules['bpy'].data = orig_data
+
+    def test_choice_items_reuses_cached_list_without_uaf_churn(self):
+        import json as _json
+        stub_props = types.ModuleType('bpy.props')
+        for fn_name in ('StringProperty', 'BoolProperty', 'IntProperty', 'FloatProperty',
+                        'FloatVectorProperty', 'EnumProperty', 'CollectionProperty', 'PointerProperty'):
+            setattr(stub_props, fn_name, lambda *a, **k: None)
+        bpy_mod = sys.modules['bpy']
+        orig_props = getattr(bpy_mod, 'props', None)
+        orig_types = bpy_mod.types
+        bpy_mod.props = stub_props
+        bpy_mod.types = types.SimpleNamespace(
+            NodeSocket=getattr(orig_types, 'NodeSocket', object),
+            AddonPreferences=type('AddonPreferences', (), {}),
+            PropertyGroup=type('PropertyGroup', (), {}),
+            Operator=type('Operator', (), {}),
+            UIList=type('UIList', (), {}),
+            Panel=type('Panel', (), {}),
+            Scene=type('Scene', (), {}),
+        )
+        saved_modules = {k: sys.modules.get(k) for k in (
+            'bpy.props', 'mathutils', 'bmesh', 'bpy_extras', 'bpy_extras.object_utils',
+            'zzz_mmd_toon.ui', 'zzz_mmd_toon.workflow', 'zzz_mmd_toon.renderer', 'zzz_mmd_toon.stage',
+        )}
+        sys.modules['bpy.props'] = stub_props
+        sys.modules.setdefault('mathutils', types.SimpleNamespace(Matrix=object, Vector=object))
+        sys.modules.setdefault('bmesh', types.ModuleType('bmesh'))
+        obj_utils = types.SimpleNamespace(world_to_camera_view=lambda *a, **k: (0.5, 0.5, 1.0))
+        sys.modules.setdefault('bpy_extras', types.SimpleNamespace(object_utils=obj_utils))
+        sys.modules.setdefault('bpy_extras.object_utils', obj_utils)
+        try:
+            import importlib
+            sys.modules.pop('zzz_mmd_toon.ui', None)
+            ui_mod = importlib.import_module('zzz_mmd_toon.ui')
+            ev = _json.dumps({'choices': [{'stem': 'MAT_A_Body', 'same_role': True}]}, ensure_ascii=False)
+            settings = types.SimpleNamespace(row_index=0, rows=[types.SimpleNamespace(evidence_json=ev)])
+            ctx = types.SimpleNamespace(scene=types.SimpleNamespace(zzz_toon=settings))
+            first = ui_mod._choice_items(settings, ctx)
+            second = ui_mod._choice_items(settings, ctx)
+            self.assertIs(first, second)
+            self.assertEqual(first[0][0], 'MAT_A_Body')
+        finally:
+            bpy_mod.types = orig_types
+            if orig_props is None and hasattr(bpy_mod, 'props'):
+                delattr(bpy_mod, 'props')
+            elif orig_props is not None:
+                bpy_mod.props = orig_props
+            for k, v in saved_modules.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+
 if __name__ == '__main__':
     unittest.main()

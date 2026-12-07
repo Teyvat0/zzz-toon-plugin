@@ -32,12 +32,24 @@ def group_for(scene):
     return None
 
 
+def _valid_sun(ob):
+    if ob is None:
+        return None
+    try:
+        if ob.type == 'LIGHT' and getattr(ob, 'data', None) is not None and ob.data.type == 'SUN':
+            if not hasattr(bpy, 'data') or ob.name in bpy.data.objects:
+                return ob
+    except ReferenceError:
+        return None
+    return None
+
+
 def current(gn, fallback):
-    return gn.get(KEY) or fallback
+    return _valid_sun(gn.get(KEY)) or _valid_sun(fallback) or fallback
 
 
 def current_face(gn, fallback):
-    return gn.get(FACE_KEY) or current(gn, fallback)
+    return _valid_sun(gn.get(FACE_KEY)) or current(gn, fallback)
 
 
 def _objects(tree, seen=None):

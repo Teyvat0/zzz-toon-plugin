@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "zzz_mmd_toon"
-version = "0.4.0"
+version = "0.4.1"
 name = "仿ZZZ渲染 · MMD"
 tagline = "无角色白名单：PMX 加对应游戏 JSON/贴图一键生成仿绝区零风格渲染，保留原骨架与原生 Morph"
 maintainer = "Teyvat0"

@@ -12,7 +12,11 @@
 
 > 本项目是同人性质的非官方项目，与米哈游无关。仓库不含任何角色模型、游戏贴图或游戏数据。
 
-当前版本 0.4.0，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+当前版本 **0.4.1**（同步 `ZZZ_Toon v0.3.1` 模块化节点组：顶层整理为 4 大彩色阶段、13 个子节点组与零重叠无蜘蛛网布局，像素等价零改动），下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+
+## v0.4.1 更新说明
+
+- **着色器节点库全面整理（同步 ZZZ_Toon v0.3.1）**：将 `ZZZ_Toon_Core` 从 329 节点单图拆分为 4 大阶段彩色 Frame 与 13 个清晰子节点组，配合局部精简入口与拓扑无重叠排版（`ZZZ_Toon_Maps` / `ZZZ_Toon_Outline` 同步整理），提升节点可读性与维护性；渲染公式与输出结果 100% 保持不变。
 
 ## v0.4.0 更新亮点
 

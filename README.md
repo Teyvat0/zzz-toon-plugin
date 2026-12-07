@@ -12,13 +12,26 @@
 
 > 本项目是同人性质的非官方项目，与米哈游无关。仓库不含任何角色模型、游戏贴图或游戏数据。
 
-当前版本 0.3.1，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+当前版本 0.4.0，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
 
-## v0.3.1 更新亮点
+## v0.4.0 更新亮点
 
-- **融合 v0.3.0 与着色器 v0.2.0**：同步 [`zzz-toon-shader v0.2.0`](https://github.com/Teyvat0/zzz-toon-shader)（修复 `Head Sphere` / `Nose Down` / `rim` 边界与 `Model Scale` 缩放，清理冗余节点），完整保留透明材质（自动 / 透明 / 不透明）、新版侧栏与 MMD Tools 4.5.x 原生分离兼容预检。
-- **一键流程提速约 2.4 倍**：向量化网格等价核对与扫描缓存，热缓存下一键配置+出图耗时显著降低；默认预览采样调整为 `32`（加快出图反馈，渲染参数可在工程保存后按需调整）。
-- **稳定性修复**：修复 `zzz_mapping.json` 误冻结未映射槽、100+ 槽位错误清理、多场景切换查找以及独立包 `blender_manifest.toml` 支持。
+- **外观与眼透实时微调面板**：侧边栏默认展开「外观与眼透微调」，支持配置前后调节「眼睛透刘海 / 眉毛透刘海」（`ZZZ_EyeThrough` 眼/眉分离透出）、可选独立面部主光、实时描边倍率、屏幕边缘光强度、3D LUT 模式与多级 Bloom，均走守卫白名单热调，不破坏校验。
+- **内置纯数学 3D LUT 与 3 级金字塔 Bloom**：纯 NumPy 实时生成并打包 `1024×32` 浮点 EXR 3D LUT（8 角三线性插值），同时支持加载外部 `.dds` / `.exr` / `.png` 自定义 LUT；采用 Goo 原生 3 级金字塔 `ZZZ_MultiBloom`。
+- **游戏材质质感升级**：接入自发光（`_Emission` / `_EmissionColor[1..5]`）、材质平滑度与高光形状（`_AlbedoSmoothness` / `_Glossiness` / `_HighlightShape` / `_ShapeSoftness`）、非皮肤反照率提纯与金属漫反射压暗、面部柔和中心高光，并支持 `_EyeColorMap`（`Eye_E`）乘法染色。
+- **映射与诊断增强**：新增 Tier-0 SHA-256 精确图集匹配与零误差并列拦截、贴图三态诊断（`missing` / `ambiguous` / `outside`）、多外观前缀提示及通用词 `表情` 分类。
+
+## v0.3.1 vs v0.4.0 高清对比
+
+| 伊芙琳（特写：v0.3.1 vs v0.4.0） | 耀嘉音（特写：v0.3.1 vs v0.4.0） |
+|:---:|:---:|
+| ![伊芙琳 v0.3.1 vs v0.4.0 特写对比](docs/images/compare_evelyn_closeup.jpg) | ![耀嘉音 v0.3.1 vs v0.4.0 特写对比](docs/images/compare_astra_closeup.jpg) |
+
+| 伊芙琳（全身：v0.3.1 vs v0.4.0） | 耀嘉音（全身：v0.3.1 vs v0.4.0） |
+|:---:|:---:|
+| ![伊芙琳 v0.3.1 vs v0.4.0 全身对比](docs/images/compare_evelyn_full.jpg) | ![耀嘉音 v0.3.1 vs v0.4.0 全身对比](docs/images/compare_astra_full.jpg) |
+
+![克拉蕾 v0.4.0 46/46 全自动绑定实拍](docs/images/claret_v040_hd.jpg)
 
 ## 特性
 
@@ -73,7 +86,7 @@
 - 金属质感比游戏平。MatCap 是在光照之后叠加的，高光不如原作锐利。
 - 部分衣料的色调与游戏有差别，比如维琳娜的蓝色裙子偏亮。
 - 一次只处理一个角色，不支持同一场景里配置多个角色。
-- 不是逐像素复现。Eye_E、物理透射、变身和武器特效没有实现。
+- 不是逐像素复现。物理透射、变身与部分复杂武器/特效尚未实现。
 - 只用《绝区零》的角色验证过，其它游戏的模型不在支持范围内。
 ## 仓库结构
 

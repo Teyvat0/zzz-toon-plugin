@@ -432,6 +432,61 @@ def _fast_socket_key(socket, idxs):
     return res if res is not None else socket_key(socket)
 
 
+def editable_inputs_spec(tree):
+    """解析受控实时热调输入白名单声明；声明异常则阻断。"""
+    raw = tree.get('zzz_editable_inputs') if hasattr(tree, 'get') else None
+    if not raw:
+        return {}
+    if not isinstance(raw, str):
+        raise RuntimeError('白名单属性 zzz_editable_inputs 必须是 JSON 字符串')
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError('白名单属性 zzz_editable_inputs 解析失败') from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError('白名单属性 zzz_editable_inputs 必须是字典')
+    return parsed
+
+
+def editable_image_nodes_spec(tree):
+    """解析允许替换图像的可编辑图像节点白名单（如 ZZZ_ExternalLUT）。"""
+    raw = tree.get('zzz_editable_image_nodes') if hasattr(tree, 'get') else None
+    if not raw:
+        return set()
+    if not isinstance(raw, str):
+        raise RuntimeError('白名单属性 zzz_editable_image_nodes 必须是 JSON 字符串')
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError('白名单属性 zzz_editable_image_nodes 解析失败') from exc
+    if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+        raise RuntimeError('白名单属性 zzz_editable_image_nodes 必须是字符串列表')
+    return set(parsed)
+
+
+def _validate_editable_value(name, spec, value):
+    """校验实时热调参数类型、有限性与安全范围。"""
+    if not isinstance(spec, dict):
+        raise RuntimeError('非法白名单条目规格: ' + str(name))
+    kind = spec.get('type')
+    lo = float(spec.get('min', -math.inf))
+    hi = float(spec.get('max', math.inf))
+    if kind in ('FLOAT', 'INT'):
+        num = float(value)
+        if not math.isfinite(num) or not (lo <= num <= hi):
+            raise RuntimeError(f'白名单热调参数超出安全范围: {name}={value}')
+        return
+    if kind == 'RGBA':
+        try:
+            vals = [float(x) for x in value]
+        except TypeError as exc:
+            raise RuntimeError(f'白名单热调颜色无效: {name}') from exc
+        if len(vals) != 4 or not all(math.isfinite(x) and lo <= x <= hi for x in vals):
+            raise RuntimeError(f'白名单热调颜色超出安全范围: {name}={vals}')
+        return
+    raise RuntimeError(f'不支持的白名单热调参数类型: {name} ({kind})')
+
+
 def graph_state(tree, seen=None):
     seen = set() if seen is None else seen
     if tree.as_pointer() in seen:
@@ -462,12 +517,18 @@ def graph_state(tree, seen=None):
     if hasattr(tree, 'interface'):
         interface = [(s.identifier, s.name, s.in_out, s.socket_type)
                      for s in tree.interface.items_tree if s.item_type == 'SOCKET']
+    editable_img_nodes = editable_image_nodes_spec(tree)
     for node in sorted(tree.nodes, key=lambda n: n.name):
+        node_editable = editable_inputs_spec(node.node_tree) if (getattr(node, 'type', None) == 'GROUP' and getattr(node, 'node_tree', None) is not None) else {}
         defaults = []
         for socket in node.inputs:
             if hasattr(socket, 'default_value'):
                 if socket.path_from_id('default_value') in driven:
                     defaults.append((socket_key(socket), {'driven': True}))
+                    continue
+                if not getattr(socket, 'is_linked', False) and socket.name in node_editable:
+                    _validate_editable_value(socket.name, node_editable[socket.name], socket.default_value)
+                    defaults.append((_fast_socket_key(socket, sidxs), {'live_editable': socket.name}))
                     continue
                 v = socket.default_value
                 if isinstance(v, (str, bool, int, float)):
@@ -495,9 +556,16 @@ def graph_state(tree, seen=None):
                      'convert_from', 'convert_to', 'vector_type', 'clamp_type'):
             if hasattr(node, prop):
                 row[prop] = getattr(node, prop)
-        if getattr(node, 'image', None):
+        if node.name in editable_img_nodes:
+            im = getattr(node, 'image', None)
+            if im is not None:
+                if im.colorspace_settings.name != 'Non-Color' or tuple(im.size) != (1024, 32) or not (im.packed_file or im.source == 'GENERATED'):
+                    raise RuntimeError('白名单图像节点格式/色彩空间/打包校验失败: ' + node.name)
+            row['image'] = {'live_editable_image': node.name}
+        elif getattr(node, 'image', None):
             import bpy
-            image_path = str(Path(bpy.path.abspath(node.image.filepath, library=node.image.library)).resolve())
+            raw_fp = getattr(node.image, 'filepath', '') or ''
+            image_path = str(Path(bpy.path.abspath(raw_fp, library=node.image.library)).resolve()) if raw_fp else ('GENERATED:' + node.image.name)
             row['image'] = [image_path, node.image.colorspace_settings.name, node.image.alpha_mode]
         if getattr(node, 'node_tree', None):
             row['tree'] = graph_state(node.node_tree, seen)
@@ -513,7 +581,10 @@ def graph_state(tree, seen=None):
         if node.type=='VALTORGB':
             row['ramp']={'interpolation':node.color_ramp.interpolation,'elements':[(float(e.position),list(e.color)) for e in node.color_ramp.elements]}
         nodes.append(row)
-    return {'identity': tree.name, 'interface': interface, 'nodes': nodes,
+    return {'identity': tree.name, 'interface': interface,
+            'editable_inputs': tree.get('zzz_editable_inputs') if hasattr(tree, 'get') else None,
+            'editable_image_nodes': tree.get('zzz_editable_image_nodes') if hasattr(tree, 'get') else None,
+            'nodes': nodes,
             'drivers': sorted(driver_state, key=lambda item: (item[0], item[1])),
             'links': sorted((link.from_node.name, _fast_socket_key(link.from_socket, sidxs),
                              link.to_node.name, _fast_socket_key(link.to_socket, sidxs)) for link in tree.links)}
@@ -572,6 +643,7 @@ def shader_state_data(parts):
             mat_sidxs = _socket_index_map(mat.node_tree)
             authored = []
             for n in nodes:
+                node_editable = editable_inputs_spec(n.node_tree) if (getattr(n, 'type', None) == 'GROUP' and getattr(n, 'node_tree', None) is not None) else {}
                 defaults = []
                 for socket in n.inputs:
                     if hasattr(socket, 'default_value') and not socket.is_linked:
@@ -579,6 +651,10 @@ def shader_state_data(parts):
                             # One explicit user-facing transmittance control. Its
                             # socket identity and every link/node remain protected.
                             defaults.append((_fast_socket_key(socket, mat_sidxs), {'live_eye_shadow_transmittance': True}))
+                            continue
+                        if socket.name in node_editable:
+                            _validate_editable_value(socket.name, node_editable[socket.name], socket.default_value)
+                            defaults.append((_fast_socket_key(socket, mat_sidxs), {'live_editable': socket.name}))
                             continue
                         value = socket.default_value
                         if not isinstance(value, (str, bool, int, float)):
@@ -594,6 +670,11 @@ def shader_state_data(parts):
                                           for l in mat.node_tree.links if l.from_node in nodes or l.to_node in nodes)))
         for mod in ob.modifiers:
             if mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner'):
+                mod_editable = editable_inputs_spec(mod.node_group)
+                if mod_editable and hasattr(mod.node_group, 'interface'):
+                    for item in mod.node_group.interface.items_tree:
+                        if getattr(item, 'in_out', '') == 'INPUT' and item.name in mod_editable and item.identifier in mod:
+                            _validate_editable_value(item.name, mod_editable[item.name], mod[item.identifier])
                 rows.append((slot, 'GN', graph_state(mod.node_group), mod.show_viewport, mod.show_render))
     return rows
 
@@ -626,6 +707,10 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
         raise RuntimeError('合成器引用了其它场景或缺少眼层')
     if not any(n.type == 'COMPOSITE' and n.inputs[0].is_linked for n in scene.node_tree.nodes):
         raise RuntimeError('合成器输出已断开')
+    from .dependencies import compositor_images
+    for cim in compositor_images(scene):
+        if not (cim.packed_file or cim.source == 'GENERATED') or min(cim.size) <= 0:
+            raise RuntimeError('合成器后期 LUT 贴图未打包或已损坏: ' + cim.name)
     def find(layer, collection):
         if layer.collection == collection:
             return layer
@@ -650,6 +735,9 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
     sun = lighting.current(gn, keep['Sun'])   # the user may have picked another sun as main light
     if sun.type != 'LIGHT' or sun.data.type != 'SUN' or sun.hide_render or sun.hide_viewport:
         raise RuntimeError('必需 Sun 灯光被删除/关闭')
+    face_sun = lighting.current_face(gn, sun)
+    if face_sun.type != 'LIGHT' or face_sun.data.type != 'SUN' or face_sun.hide_render or face_sun.hide_viewport:
+        raise RuntimeError('必需面部 Sun 灯光被删除/关闭')
     drivers = list(gn.animation_data.drivers) if gn.animation_data else []
     targets = [t for f in drivers for v in f.driver.variables for t in v.targets]
     if len(drivers) != 4 or len(targets) != 4 or any(t.id != sun.data for t in targets):
@@ -681,7 +769,7 @@ def shader_gate(scene, parts, groups, root, arm):
     expected = {('Normal', 'COLOR'), ('Rim', 'COLOR'), ('Hair', 'VALUE'), ('Avatar', 'VALUE')}
     if not expected.issubset({(a.name, a.type) for a in scene.view_layers['ViewLayer'].aovs}):
         raise RuntimeError('主渲染层 AOV 不完整')
-    if ('Eye', 'VALUE') not in {(a.name, a.type) for a in scene.view_layers['Eye'].aovs}:
+    if not {('Eye', 'VALUE'), ('Eyebrow', 'VALUE')}.issubset({(a.name, a.type) for a in scene.view_layers['Eye'].aovs}):
         raise RuntimeError('眼层 AOV 不完整')
     images = active_images(parts)
     if not all((im.packed_file or im.source == 'GENERATED') and im.size[0] > 0 for im in images):
@@ -695,7 +783,7 @@ def shader_gate(scene, parts, groups, root, arm):
         ev = ob.evaluated_get(__import__('bpy').context.evaluated_depsgraph_get())
         me = ev.to_mesh()
         try:
-            for name in ('LightDirectionWS', 'LightColor', 'HeadCenter', 'HeadForward', 'HeadRight'):
+            for name in ('LightDirectionWS', 'FaceLightDirectionWS', 'LightColor', 'HeadCenter', 'HeadForward', 'HeadRight'):
                 if name not in me.attributes:
                     raise RuntimeError(ob.name + ' 缺失属性 ' + name)
         finally:

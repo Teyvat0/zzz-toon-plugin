@@ -41,7 +41,7 @@ def classify_name(name):
     if word(('口','舌','齿','齒','歯','牙','mouth','tongue','tooth','teeth')):return 'mouth'
     if word(('髪','髮','头发','頭髮','头髮','前发','侧发','后发','发','hair','bangs','fringe')):return 'hair'
     if word(('翅','翼','wing','feather')):return 'wing'
-    if word(('颜','顔','脸','臉','face')):return 'face'
+    if word(('颜','顔','脸','臉','face','表情')):return 'face'
     return 'body'
 
 
@@ -73,6 +73,91 @@ def _image_path(im):
     raw = im.filepath
     bpy = sys.modules.get('bpy')
     return str(Path(bpy.path.abspath(raw,library=im.library) if bpy else raw).resolve()) if raw else ''
+
+
+def _file_size(path):
+    """快速获取文件字节大小，兼容真实磁盘与测试虚拟文件系统。"""
+    try:
+        if os.path.isfile(path):
+            return os.path.getsize(path)
+        if Path(path).is_file():
+            with open(path, 'rb') as stream:
+                stream.seek(0, os.SEEK_END)
+                return stream.tell()
+    except OSError:
+        return None
+    return None
+
+
+def _file_sha256(path, cache):
+    """懒加载并缓存文件 SHA-256，用于 Tier-0 精确图集字节匹配。"""
+    key = str(Path(path).resolve())
+    if key in cache:
+        return cache[key]
+    h = hashlib.sha256()
+    with open(key, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1048576), b''):
+            h.update(chunk)
+    digest = h.hexdigest()
+    cache[key] = digest
+    return digest
+
+
+def _build_size_hash_index(paths):
+    """按文件字节大小分桶索引候选图集，仅在命中同大小桶时再算 SHA-256。"""
+    buckets = {}
+    for p in sorted(paths):
+        sz = _file_size(p)
+        if sz is not None and sz > 0:
+            buckets.setdefault(sz, []).append(p)
+    return buckets
+
+
+def _exact_sha256_matches(source_path, size_buckets, hash_cache):
+    """在同字节大小桶内做 Tier-0 精确 SHA-256 比对。"""
+    if not source_path:
+        return []
+    src_size = _file_size(source_path)
+    if src_size is None:
+        return []
+    candidates = size_buckets.get(src_size)
+    if not candidates:
+        return []
+    try:
+        src_digest = _file_sha256(source_path, hash_cache)
+    except OSError:
+        return []
+    matches = []
+    for cand in candidates:
+        try:
+            if _file_sha256(cand, hash_cache) == src_digest:
+                matches.append(cand)
+        except OSError:
+            continue
+    return matches
+
+
+def _appearance_prefix_warnings(entries):
+    """检测同目录下多套主要外观前缀并给出温和诊断提示（绝不作准入或筛选）。"""
+    prefixes = {}
+    for md in entries:
+        stem = re.sub(r'^mat_', '', md.stem, flags=re.I)
+        core_tokens = []
+        for tok in re.split(r'[_\s]+', stem):
+            low = tok.casefold()
+            if (low in {'body', 'face', 'hair', 'wing', 'eye', 'eyes', 'eyebrow', 'eyebrows',
+                        'mouth', 'ui', 't', 'hairshadow', 'shadow', 'weapon', 'fx', 'halo', 'back', 'part', 'item'}
+                    or re.fullmatch(r'(body|face|hair|wing|eye|eyebrow)\d*', low)):
+                break
+            core_tokens.append(tok)
+        prefix = '_'.join(core_tokens).strip('_')
+        role = _json_role(md)
+        if prefix and role in {'body', 'face', 'hair'}:
+            prefixes.setdefault(prefix.casefold(), set()).add(role)
+    major = sorted(p for p, roles in prefixes.items() if len(roles) >= 2)
+    if len(major) >= 2:
+        return ['目录包含多套主要外观/角色前缀 (%s)，请核对映射行与候选JSON。' % ', '.join(major[:5])]
+    return []
 
 
 def _thumbnail(im, cache):
@@ -628,11 +713,19 @@ def plan(materials, meshes, arm, resource_dir='') -> dict:
             if p:paths.add(str(Path(p).resolve()))
     for p in Path(root).rglob('*'):
         if p.is_file() and p.suffix.lower() in {'.png','.tga','.dds','.bmp','.jpg','.jpeg'} and re.search(r'_d$',p.stem,re.I):paths.add(str(p.resolve()))
-    try:
+    warnings.extend(_appearance_prefix_warnings(entries))
+    size_buckets = _build_size_hash_index(paths)
+    hash_cache = {}
+    thumbs_ready = [False]
+    def _ensure_thumbs():
+        if thumbs_ready[0]:
+            return
+        thumbs_ready[0] = True
         for path in sorted(paths):
             try:
                 im=bpy.data.images.load(path,check_existing=False);loaded.append(im);thumbs[path]=_thumbnail(im,cache)
             except (RuntimeError,OSError):warnings.append('无法解码候选贴图: '+path)
+    try:
         for slot,mat in enumerate(mats):
             name=result['material_names'][slot];role=classify_name(name);mmd=mat.mmd_material
             row={'slot':slot,'name':name,'stem':'','role':role,'role_evidence':'name-token' if _role_is_explicit(name,role) else 'default-unconstrained',
@@ -640,19 +733,34 @@ def plan(materials, meshes, arm, resource_dir='') -> dict:
                  'transparency':'AUTO','transparent_auto':looks_transparent(name,role,mmd.alpha),
                  'sourceAlpha':float(mmd.alpha),'outline':0. if role in NO_EDGE else .30 if role=='face' else .34 if role=='hair' else .38,
                  'palette':None,'archive':False,'backend':'GAME_JSON','confidence':0.,'evidence':[],'warnings':[],
-                 'texture_overrides':{},'preserve_source_texture':False,'keep_original':False,'choices':[]}
+                 'texture_overrides':{},'preserve_source_texture':False,'keep_original':False,'choices':[],
+                 'switches':{},'unresolved_states':{}}
             result['rows'].append(row)
-            source=_thumbnail(_base_image(mat),cache)
-            candidates=sorted(((_distance(source,t),p) for p,t in thumbs.items()),key=lambda x:(x[0],x[1]))
-            row['atlas_candidates']=[{'distance':d,'path':p} for d,p in candidates[:4] if math.isfinite(d)]
+            base_img = _base_image(mat)
+            source_path = _image_path(base_img)
+            sha_matches = _exact_sha256_matches(source_path, size_buckets, hash_cache)
             atlas=''
-            if candidates and candidates[0][0]<=.06 and (len(candidates)==1 or candidates[1][0]-candidates[0][0]>.012):
-                atlas=candidates[0][1];row['evidence'].append('32px线性RGB图像关联 MAE=%.7f'%candidates[0][0])
-            elif candidates and candidates[0][0]<=.25 and (len(candidates)==1 or (candidates[1][0]>candidates[0][0]+1e-6 and candidates[1][0]>=candidates[0][0]*1.4)) and source and source[0]==thumbs[candidates[0][1]][0]:
-                atlas=candidates[0][1];row['warnings'].append('图像关联为较低置信度，已记录');row['evidence'].append('loose-MAE=%.7f'%candidates[0][0])
+            source = None
+            if len(sha_matches) == 1:
+                atlas = sha_matches[0]
+                row['atlas_candidates'] = [{'distance': 0.0, 'path': atlas}]
+                row['evidence'].append('exact-sha256-atlas')
+            else:
+                if len(sha_matches) > 1:
+                    row['warnings'].append('Tier-0 SHA256 命中多个字节相同贴图，严格不按文件名排序选择')
+                _ensure_thumbs()
+                source=_thumbnail(base_img,cache)
+                candidates=sorted(((_distance(source,t),p) for p,t in thumbs.items()),key=lambda x:(x[0],x[1]))
+                row['atlas_candidates']=[{'distance':d,'path':p} for d,p in candidates[:4] if math.isfinite(d)]
+                if candidates and candidates[0][0]<=.06 and (len(candidates)==1 or candidates[1][0]-candidates[0][0]>.012):
+                    atlas=candidates[0][1];row['evidence'].append('32px线性RGB图像关联 MAE=%.7f'%candidates[0][0])
+                elif candidates and candidates[0][0]<=.25 and (len(candidates)==1 or (candidates[1][0]>candidates[0][0]+1e-6 and candidates[1][0]>=candidates[0][0]*1.4)) and source and source[0]==thumbs[candidates[0][1]][0]:
+                    atlas=candidates[0][1];row['warnings'].append('图像关联为较低置信度，已记录');row['evidence'].append('loose-MAE=%.7f'%candidates[0][0])
             if role=='eye_shadow':
                 # A solid black PMX overlay must not be replaced by a face-atlas
                 # sample. Still use the selected game's Eye JSON parameters.
+                if source is None:
+                    source = _thumbnail(base_img, cache)
                 if source is None or max(source[1])-min(source[1])<.015:
                     row['role']='eye_shadow';atlas=''
                 else:row['role']=role='eye_shadow_texture'
@@ -727,7 +835,7 @@ def plan(materials, meshes, arm, resource_dir='') -> dict:
             # even when a PMX author repainted the wing atlas. Never use the
             # nearest unrelated body/weapon atlas; preserve that source colour.
             # Multiple complete wing JSONs remain unresolved, irrespective of score.
-            if not compatible and role=='wing' and source is not None:
+            if not compatible and role=='wing' and (atlas or _thumbnail(base_img, cache) is not None):
                 specialized=[md for md in entries if _json_role(md)=='wing'
                              and all(md.textures.get(prop) for prop in _required(role))]
                 if len(specialized)==1:
@@ -743,6 +851,8 @@ def plan(materials, meshes, arm, resource_dir='') -> dict:
                 if overrides:row['warnings'].append('无Name引用以源atlas证据推断同族DNMA；不是PathID原样还原')
                 row['resolution']=getattr(md,'resolution',{})
                 row['unresolved']=getattr(md,'unresolved',{})
+                row['switches']=resources.summarize_switches(md)
+                row['unresolved_states']=dict(Counter(item.get('state','missing') for item in row['unresolved'].values()))
                 if role=='eye_shadow':row['color_override']=[0.,0.,0.,1.]
             else:
                 row['unresolved_reason']='无法唯一关联材质JSON/atlas/state'
@@ -795,7 +905,9 @@ def plan(materials, meshes, arm, resource_dir='') -> dict:
                     role = identity[2]
                     row.update(stem=md.stem, json_path=str(md.path), texture_overrides=dict(entry['overrides']),
                                preserve_source_texture=True, confidence=.90, role=role,
-                               resolution=getattr(md, 'resolution', {}), unresolved=getattr(md, 'unresolved', {}))
+                               resolution=getattr(md, 'resolution', {}), unresolved=getattr(md, 'unresolved', {}),
+                               switches=resources.summarize_switches(md),
+                               unresolved_states=dict(Counter(item.get('state', 'missing') for item in getattr(md, 'unresolved', {}).values())))
                     diagnostic.update(triangles=sum(own['triangles'].values()), unmatched_triangles=0)
                     row['evidence'].append('100%精确同绕序源位置/全部UV三角多重集被全局唯一JSON/语义族覆盖；仅数据绑定，不证明动画重复')
                     row['warnings'].append('借用底层JSON数据参数；保留源D/Alpha及可见性，不证明权重/动画重复或原MME效果等价')

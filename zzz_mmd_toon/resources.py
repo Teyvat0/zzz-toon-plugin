@@ -212,6 +212,7 @@ class MaterialData:
                 else:
                     self.unresolved[key] = {
                         "raw": dict(texture), "candidates": [], "optional": True,
+                        "state": "missing",
                         "reason": "non-null texture reference has no Name",
                     }
 
@@ -447,6 +448,33 @@ def _is_face_lightmap(path):
     return bool(tokens and tokens[-1] == "lightmap" and "face" in tokens[:-1])
 
 
+def _unresolved_state(name, candidates, reason):
+    """Classify an unresolved texture reference into missing / ambiguous / outside."""
+    if candidates and ("ambiguous" in reason or len(candidates) > 1):
+        return "ambiguous"
+    if isinstance(name, str) and name:
+        normalized = name.replace("\\", "/")
+        parts = Path(normalized).parts
+        if ":" in name or os.path.isabs(name) or ".." in parts:
+            return "outside"
+    return "missing"
+
+
+def summarize_switches(md) -> dict:
+    """Summarize key Unity material switches for diagnostics and sidebar display."""
+    if md is None:
+        return {}
+    return {
+        "emission": float(md.get("_Emission", 0.0) or 0.0) > 0.5,
+        "use_matcap_mask": float(md.get("_UseMatCapMask", 0.0) or 0.0) > 0.5,
+        "matcap": float(md.get("_MatCap", 0.0) or 0.0) > 0.5,
+        "overlay": float(md.get("_UseOverlayTex", 0.0) or 0.0) > 0.5,
+        "alpha_clip": float(md.get("_AlphaClip", 0.0) or 0.0) > 0.5,
+        "double_sided": float(md.get("_DoubleSided", 0.0) or 0.0) > 0.5,
+        "cull": md.get("_Cull"),
+    }
+
+
 def _inference_candidates(prop, role, number, images, atlas):
     if role in _ATLAS_ROLES and prop in _CHANNELS:
         channels, unique_family = atlas
@@ -553,7 +581,9 @@ def resolve_catalog(root) -> dict:
                     reason = f"no candidate for {family}"
             material.unresolved[prop] = {
                 "raw": dict(raw) if isinstance(raw, Mapping) else raw,
-                "candidates": candidates, "optional": optional, "reason": reason,
+                "candidates": candidates, "optional": optional,
+                "state": _unresolved_state(name, candidates, reason),
+                "reason": reason,
             }
             severity = "warnings" if optional else "errors"
             detail = f"; candidates: {'; '.join(candidates)}" if candidates else ""

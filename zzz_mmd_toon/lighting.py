@@ -8,7 +8,7 @@ import json
 import re
 import bpy
 
-KEY, DEFAULT_KEY = 'zzz_main_light', 'zzz_default_light'
+KEY, DEFAULT_KEY, FACE_KEY = 'zzz_main_light', 'zzz_default_light', 'zzz_face_light'
 CHANNELS = {'color.r', 'color.g', 'color.b', 'energy'}
 
 
@@ -36,6 +36,10 @@ def current(gn, fallback):
     return gn.get(KEY) or fallback
 
 
+def current_face(gn, fallback):
+    return gn.get(FACE_KEY) or current(gn, fallback)
+
+
 def _objects(tree, seen=None):
     seen = set() if seen is None else seen
     if tree.as_pointer() in seen:
@@ -58,9 +62,14 @@ def set_main_light(gn, light):
     if light is None or light.type != 'LIGHT' or light.data.type != 'SUN':
         raise ValueError('主光必须是日光 (SUN) 灯')
     previous = gn.get(KEY) or gn.get(DEFAULT_KEY)
+    face_node = gn.nodes.get('FaceSunObj') if hasattr(gn, 'nodes') else None
     for sock in _objects(gn):
+        if face_node is not None and sock.node == face_node and gn.get(FACE_KEY) is not None:
+            continue
         if sock.default_value == previous:
             sock.default_value = light
+    if face_node is not None and gn.get(FACE_KEY) is None:
+        face_node.inputs['Object'].default_value = light
     drivers = list(gn.animation_data.drivers) if gn.animation_data else []
     for fcurve in drivers:
         for var in fcurve.driver.variables:
@@ -70,3 +79,21 @@ def set_main_light(gn, light):
     gn[KEY] = light
     gn.update_tag()
     return light
+
+
+def set_face_light(gn, light):
+    """独立面部主光（SUN 灯），传入 None 则回到当前主光。"""
+    if light is None:
+        if FACE_KEY in gn:
+            del gn[FACE_KEY]
+        target = current(gn, gn.get(DEFAULT_KEY))
+    else:
+        if light.type != 'LIGHT' or light.data.type != 'SUN':
+            raise ValueError('面部主光必须是日光 (SUN) 灯')
+        gn[FACE_KEY] = light
+        target = light
+    face_node = gn.nodes.get('FaceSunObj') if hasattr(gn, 'nodes') else None
+    if face_node is not None and target is not None:
+        face_node.inputs['Object'].default_value = target
+    gn.update_tag()
+    return target

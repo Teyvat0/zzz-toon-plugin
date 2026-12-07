@@ -11,7 +11,8 @@ C, F, V = 'NodeSocketColor', 'NodeSocketFloat', 'NodeSocketVector'
 INS = [('Light Tex', C, (0.5, 0.5, 0.5, 1)), ('Other Data', C, (0, 0, 0, 1)),
        ('Other Data 2', C, (1, 1, 1, 1)), ('Bump Scale', F, 1.0)]
 OUTS = [('Normal', V), ('Shade Bias', F), ('AO', F), ('Metal', F),
-        ('Spec Mask', F), ('Smooth', F), ('ID', F), ('MatCap Mask', F), ('MatCap UV', V)]
+        ('Spec Mask', F), ('Smooth', F), ('ID', F), ('MatCap Mask', F), ('MatCap UV', V),
+        ('Emission Mask', F)]
 
 
 def build(name=NAME, reuse_existing=True):
@@ -57,6 +58,7 @@ def build(name=NAME, reuse_existing=True):
     uv = g.vmath('MULTIPLY_ADD', vn.outputs[0], (0.46, 0.46, 0.0), (0.5, 0.5, 0.0), x=600, y=400)
     g.L(uv.outputs[0], o['MatCap UV'])
     g.L(A[2], o['MatCap Mask'])
+    g.L(A[2], o['Emission Mask'])
     g.L(g.math('MULTIPLY', g.math('SUBTRACT', L[2], 0.5, x=300, y=150), 4.0, x=450, y=150), o['Shade Bias'])   # (2B-1)*2: painted shade strength
     for name_out, src in (('AO', A[0]), ('Smooth', A[1]), ('ID', M[0]),
                           ('Metal', M[1]), ('Spec Mask', M[2])):

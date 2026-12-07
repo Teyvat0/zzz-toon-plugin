@@ -191,14 +191,16 @@ def specular(g, i, nrm, base, mask_off, light_dir, safe_scale):
         ns = g.vmath('NORMALIZE', g.mix(sphere_fac, nrm, dhn, kind='VECTOR', x=520, y=-520), x=600, y=-520).outputs[0]
         # glossy lobe (body / metal)
         gl = g.n('ShaderNodeBsdfGlossy', 100, -300, label='Gloss lobe')
-        gl.inputs['Roughness'].default_value = 0.3
+        rough_raw = g.math('MULTIPLY_ADD', i['Glossiness'], -0.85, 1.0, x=0, y=-360)
+        rough = g.math('MAXIMUM', g.math('MINIMUM', rough_raw, 0.95, x=45, y=-360), 0.08, x=80, y=-360)
+        g.L(rough, gl.inputs['Roughness'])
         g.L(ns, gl.inputs['Normal'])
         rgb = g.n('ShaderNodeShaderToRGB', 250, -300)
         g.L(gl.outputs[0], rgb.inputs[0])
         v = g.n('ShaderNodeRGBToBW', 400, -300)
         g.L(rgb.outputs[0], v.inputs[0])
         thr = g.math('SUBTRACT', 1.2, g.math('MULTIPLY', i['Spec Size'], 1.1, x=250, y=-420), x=400, y=-420)
-        sp = g.smooth(v.outputs[0], thr, g.math('ADD', thr, 0.1, x=500, y=-420), x=600, y=-320)
+        sp = g.smooth(v.outputs[0], thr, g.math('ADD', thr, i['Spec Soft'], x=500, y=-420), x=600, y=-320)
         sp = g.math('MULTIPLY', sp, i['Spec Mask'], x=700, y=-320)
         # hair strands
         inc = g.n('ShaderNodeNewGeometry', 300, -820)
@@ -309,6 +311,9 @@ def build(name=NAME, reuse_existing=True):
     g.parent_frame = in_fr
     safe_scale = g.math('MAXIMUM', i['Model Scale'], 1e-4, x=-1620, y=40, label='safe scale')
     light_dir = g.vmath('NORMALIZE', i['Light Dir'], x=-1620, y=140, label='unit light').outputs[0]
+    has_face_light = g.math('GREATER_THAN', g.vmath('LENGTH', i['Face Light Dir'], x=-1620, y=195).outputs['Value'], 0.5, x=-1540, y=195)
+    face_light_unit = g.vmath('NORMALIZE', i['Face Light Dir'], x=-1500, y=195).outputs[0]
+    face_light_dir = g.vmath('NORMALIZE', g.mix(has_face_light, light_dir, face_light_unit, kind='VECTOR', x=-1430, y=195), x=-1360, y=195).outputs[0]
     head_fwd = g.vmath('NORMALIZE', i['Head Forward'], x=-1620, y=240, label='unit head fwd').outputs[0]
     head_right = g.vmath('NORMALIZE', i['Head Right'], x=-1620, y=340, label='unit head right').outputs[0]
     face = g.math('COMPARE', i['Domain'], 1.0, 0.1, x=-1500, y=200)
@@ -332,6 +337,14 @@ def build(name=NAME, reuse_existing=True):
     nose = g.math('MULTIPLY', g.math('SUBTRACT', seen, i['Nose Alpha'], x=-680, y=-950, clamp=True),
                   g.math('MULTIPLY', i['Nose Line'], face, x=-680, y=-1010), x=-580, y=-950, label='nose line')
     base = g.mix(nose, base, i['Nose Color'], x=-480, y=-950)
+    # 非皮肤反照率色彩提纯曲线：power = 1.4375 + lum * 0.2875
+    base_lum = g.vmath('DOT_PRODUCT', base, (0.2126, 0.7152, 0.0722), x=-420, y=-820).outputs['Value']
+    purify_pow = g.math('MULTIPLY_ADD', base_lum, 0.2875, 1.4375, x=-340, y=-820)
+    purify_gm = g.n('ShaderNodeGamma', -260, -820, label='albedo purify')
+    g.L(base, purify_gm.inputs['Color'])
+    g.L(purify_pow, purify_gm.inputs['Gamma'])
+    purify_fac = g.math('MULTIPLY', g.math('MULTIPLY', i['Albedo Purify'], g.math('SUBTRACT', 1.0, i['Skin Mask'], x=-340, y=-760, clamp=True), x=-260, y=-760), noteye, x=-180, y=-760)
+    base = g.mix(purify_fac, base, purify_gm.outputs[0], x=-100, y=-820)
     g.parent_frame = None
 
     # Normal preparation + painted shade detail
@@ -357,7 +370,7 @@ def build(name=NAME, reuse_existing=True):
     base = gm.outputs[0]
     g.parent_frame = None
 
-    tface, gsel = face_term(g, i, light_dir, head_fwd, head_right)
+    tface, gsel = face_term(g, i, face_light_dir, head_fwd, head_right)
     tf = g.math('SUBTRACT', tface, g.math(
         'MULTIPLY', occ, g.math('MULTIPLY', i['Receive Shadow'], 0.5, x=-560, y=-120),
         x=-460, y=-120), x=-420, y=-250, label='t face - screen shadow')
@@ -376,10 +389,17 @@ def build(name=NAME, reuse_existing=True):
     sc, sp = specular(g, i, nrm, base, noteye, light_dir, safe_scale)
     spec = g.vmath('SCALE', g.vmath('MULTIPLY', sc, sp, x=1000, y=-300).outputs[0],
                    g.math('MULTIPLY_ADD', i['Metal'], 4.0, 1.0, x=1050, y=-380), x=1100, y=-300).outputs[0]   # metal: highlights run far above 1
+    # 面部中心柔和双线/鼻颊高光（face_high）：基于面部主光半角向量 (N·H)^10
+    h_face = g.vmath('NORMALIZE', g.vmath('ADD', face_light_dir, geo.outputs['Incoming'], x=860, y=-480).outputs[0], x=940, y=-480).outputs[0]
+    nh_face = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', nrm, h_face, x=1000, y=-480).outputs['Value'], 0.0, x=1060, y=-480)
+    face_hi = g.math('POWER', nh_face, 10.0, x=1120, y=-480)
+    face_hi_w = g.math('MULTIPLY', g.math('MULTIPLY', face_hi, i['Face Spec Mask'], x=1180, y=-480),
+                       g.math('MULTIPLY', i['Face Spec Strength'], fmask, x=1180, y=-540), x=1240, y=-480)
+    spec = g.vmath('ADD', spec, g.vmath('SCALE', i['Spec Color'], face_hi_w, x=1260, y=-420).outputs[0], x=1280, y=-340).outputs[0]
     r = rim(g, i, nrm, g.math('MULTIPLY', s2, noteye, x=1300, y=-600), safe_scale)
     rimt = g.vmath('MULTIPLY', i['Rim Color'], base, x=1400, y=-780).outputs[0]   # tinted by albedo
     rimc = g.vmath('MULTIPLY', rimt, g.math('MULTIPLY', r, i['Rim Strength'], x=1400, y=-700), x=1500, y=-700).outputs[0]
-    diff = g.vmath('SCALE', lit, g.math('SUBTRACT', 1.0, g.math('MULTIPLY', i['Metal'], 0.8, x=1000, y=-100), x=1100, y=-100), x=1200, y=0)
+    diff = g.vmath('SCALE', lit, g.math('SUBTRACT', 1.0, g.math('MULTIPLY', i['Metal'], i['Metal Diffuse Darken'], x=1000, y=-100), x=1100, y=-100), x=1200, y=0)
     pre = g.vmath('ADD', diff.outputs[0], spec, x=1300, y=0).outputs[0]
     # Safe clamped screen blend: pre + clamp(rimc, 0, 1) * max(1 - pre, 0) (never darkens HDR metal > 1)
     rimc_clamped = g.vmath('MINIMUM', g.vmath('MAXIMUM', rimc, (0.0, 0.0, 0.0), x=1330, y=-100).outputs[0], (1.0, 1.0, 1.0), x=1380, y=-100).outputs[0]
@@ -422,6 +442,8 @@ def build(name=NAME, reuse_existing=True):
     g.L(g.math('ADD', g.math('MULTIPLY', i['Skin Mask'], 0.09, x=1950, y=300), 1.0, x=2000, y=300), skh.inputs['Saturation'])
     g.L(grade(g, i, tot), skh.inputs['Color'])
     out = g.mix(eye, skh.outputs[0], eyec.outputs[0], x=2100, y=0)   # eyes keep their painted colours
+    em_add = g.vmath('SCALE', i['Emission Color'], i['Emission Strength'], x=2120, y=130).outputs[0]
+    out = g.vmath('ADD', out, em_add, x=2150, y=60).outputs[0]
 
     out_fr = g.frame('Output & AOV', 2180, 480)
     g.parent_frame = out_fr
@@ -452,6 +474,11 @@ def build(name=NAME, reuse_existing=True):
     toward = g.math('POWER', toward, 2.0, x=2200, y=-900)   # the rim only appears where the surface faces the light
     gate_l = g.math('MULTIPLY', g.math('MULTIPLY', g.math('MULTIPLY', s2, noteye, x=2300, y=-850), toward, x=2300, y=-900), i['Rim AOV Strength'], x=2350, y=-850)   # lit side only
     g.L(g.vmath('SCALE', rimt, gate_l, x=2400, y=-800).outputs[0], go.inputs['AOV Rim'])
+    # 前刘海定向眼透遮罩：位于头部中心前方为 1，后脑勺/马尾自动归 0
+    rel_hf = g.vmath('SUBTRACT', geo.outputs['Position'], i['Head Center'], x=2240, y=-560).outputs[0]
+    proj_hf = g.math('DIVIDE', g.vmath('DOT_PRODUCT', rel_hf, head_fwd, x=2320, y=-560).outputs['Value'], safe_scale, x=2400, y=-560)
+    hair_front = g.smooth(proj_hf, -0.02, 0.06, x=2480, y=-560, label='hair front mask')
+    g.L(hair_front, go.inputs['Hair Front'])
     g.parent_frame = None
     return ng
 

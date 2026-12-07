@@ -7,7 +7,7 @@ from pathlib import Path
 import bpy
 from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit
 
-VERSION = '0.3.1'
+VERSION = '0.4.0'
 ROLE_SET = {'face','body','hair','wing','eye','eyebrow','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -258,20 +258,27 @@ def _render_checked(scene, root, output, samples, resolution):
         raise RuntimeError('配置已保存，渲染失败可再次点击: '+str(exc)) from exc
 
 
-def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution):
+def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution, eye_opacity=None, brow_opacity=None):
     if not hasattr(scene,'zzz_toon'):return
     from . import ui
     settings=scene.zzz_toon
     settings.resource_dir,settings.output_dir=directory,str(output)
     settings.outline_scale,settings.samples,settings.resolution=outline_scale,samples,resolution
+    if eye_opacity is not None:
+        settings.eye_opacity = float(eye_opacity)
+    if brow_opacity is not None:
+        settings.brow_opacity = float(brow_opacity)
     ui.populate(settings,{'rows':rows,'resource_dir':directory,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
     settings.checkpoint_path=root.get('zzz_checkpoint','')
     settings.status='通用配置完成：使用所选游戏JSON/贴图；原骨架、网格、材质ID与Morph入口保留。'
 
 
-def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1., samples=32, resolution=960):
+def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1., samples=32, resolution=960, eye_opacity=None, brow_opacity=None):
     if not .05<=float(outline_scale)<=5 or not 1<=int(samples)<=1024 or not 128<=int(resolution)<=4096:
         raise RuntimeError('描边/采样/分辨率超出安全范围')
+    for _val in (eye_opacity, brow_opacity):
+        if _val is not None and not (math.isfinite(float(_val)) and 0. <= float(_val) <= 1.):
+            raise RuntimeError('眼透/眉透参数超出安全范围')
     renderer.preflight()
     # Native save_pre compatibility handlers can change IDs even for copy=True.
     # Reject their ambiguous/legacy inputs before creating any rollback file.
@@ -281,6 +288,15 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         data,parts,rig,arm=_existing(context,root,resource_dir,outline_scale)
         if mapping is not None and _mapping_digest(mapping)!=_mapping_digest(data['mapping']):
             raise RuntimeError('配置已改变，请文件回退后重新配置')
+        if eye_opacity is not None or brow_opacity is not None:
+            comp_tree = context.scene.node_tree if (context.scene.use_nodes and context.scene.node_tree) else None
+            et_node = comp_tree.nodes.get('ZZZ_EyeThrough') if comp_tree else None
+            if et_node is not None:
+                if eye_opacity is not None and 'EyeOpacity' in et_node.inputs:
+                    et_node.inputs['EyeOpacity'].default_value = float(eye_opacity)
+                if brow_opacity is not None and 'BrowOpacity' in et_node.inputs:
+                    et_node.inputs['BrowOpacity'].default_value = float(brow_opacity)
+                comp_tree.update_tag()
         image=_render_checked(context.scene,root,data['output'],samples,resolution) if render else None
         return {'status':'already_configured_noop','owner':data['owner'],'output':data['output'],'image':image,'checkpoint':{'path':root.get('zzz_checkpoint','')}}
     if root.get('zzz_phase'):raise RuntimeError('此前配置未完成，请使用完整文件回退点')
@@ -345,7 +361,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         report['separated_checkpoint']=transaction.checkpoint(output/'01_原生分材质_着色前回退.blend')
         print('ZZZ_STAGE native_separation_verified_checkpoint_saved', flush=True)
         _progress(context,50,'创建渲染场景')
-        scene,groups,keep,cols,controls=renderer.build(context,owner)
+        scene,groups,keep,cols,controls=renderer.build(context,owner,eye_opacity=eye_opacity,brow_opacity=brow_opacity)
         print('ZZZ_STAGE renderer_appended_after_native_cleanup', flush=True)
         if context.window:
             context.window.scene=scene;context.window.view_layer=scene.view_layers['ViewLayer']
@@ -372,7 +388,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
               'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(scene.node_tree)),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution)
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity)
         scene.eevee.taa_render_samples=int(samples);scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
         _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)

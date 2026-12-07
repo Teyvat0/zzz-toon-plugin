@@ -36,8 +36,9 @@ ROLE_DOMAIN = {
 }
 _BODY_ROLES = frozenset(("body", "hair", "wing"))
 _EYE_AOV_ROLES = frozenset((
-    "eye", "eye_shadow", "eye_shadow_texture", "eye_highlight",
+    "eye", "eye_highlight",
 ))
+_BROW_AOV_ROLES = frozenset(("eyebrow",))
 _OPAQUE_DOUBLE_ROLES = frozenset(("eye", "mouth"))
 _BLEND_DOUBLE_ROLES = frozenset((
     "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight",
@@ -222,6 +223,8 @@ def _preflight_paths(md, role):
     used = set(required)
     if role in _BODY_ROLES:
         used.update("_MatCapTex" + _suffix(i) for i in range(1, 6))
+    elif role in {"eye", "eye_highlight"}:
+        used.add("_EyeColorMap")
     paths = {key: _resolve_texture(md, key, required=key in required) for key in sorted(used)}
     # Record all remaining exact references without loading unused textures.
     # Missing/ambiguous referenced assets fail before new datablocks are made.
@@ -508,6 +511,9 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                 "Face uses the JSON-referenced lightmap at UVMap and (1-u,v); "
                 "matching face UV and HeadCenter/HeadForward/HeadRight are workflow dependencies."
             )
+        elif role in {"eye", "eye_highlight"}:
+            tex["eye_color"] = _texture(tree, md, "_EyeColorMap", "sRGB", uv, diagnostics,
+                                        paths, new_images, (-1100, -250))
         transparent = bool(transparent) and role in _BODY_ROLES and role != "hair"
         toon_surface.wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=transparent)
         diagnostics["transparent"] = transparent
@@ -523,15 +529,25 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             inv.inputs[0].default_value = 1.0
             inv.location = (-700, 650)
             tree.links.new(main.outputs["Alpha"], inv.inputs[1])
-            _aov(tree, "Hair", source=inv.outputs[0], location=(-400, 700))
+            front_gate = tree.nodes.new("ShaderNodeMath")
+            front_gate.name = "Hair Front * (1 - D.alpha)"
+            front_gate.operation = "MULTIPLY"
+            front_gate.use_clamp = True
+            front_gate.location = (-550, 680)
+            tree.links.new(inv.outputs[0], front_gate.inputs[0])
+            tree.links.new(core.outputs["Hair Front"], front_gate.inputs[1])
+            _aov(tree, "Hair", source=front_gate.outputs[0], location=(-360, 700))
         if role in _EYE_AOV_ROLES:
             _aov(tree, "Eye", value=1.0, location=(500, -300))
+        if role in _BROW_AOV_ROLES:
+            _aov(tree, "Eyebrow", value=1.0, location=(500, -450))
         diagnostics["aov"] = {
-            "Hair": "1-D.alpha" if role == "hair" else None,
+            "Hair": "(1-D.alpha)*HairFront" if role == "hair" else None,
             "Eye": 1.0 if role in _EYE_AOV_ROLES else None,
+            "Eyebrow": 1.0 if role in _BROW_AOV_ROLES else None,
             "written_by_wrapper": ["Normal", "Rim", "Avatar"],
         }
-        if "_EyeColorMap" in md.textures:
+        if "_EyeColorMap" in md.textures and not tex.get("eye_color"):
             diagnostics["limits"].append(
                 "Eye_E / _EyeColorMap is recorded, not implemented by the ZZZ_Toon core; "
                 "the preview uses the exact Face D."

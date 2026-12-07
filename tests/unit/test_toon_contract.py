@@ -19,7 +19,7 @@ if 'bpy' not in sys.modules:
     bpy_stub.types = types.SimpleNamespace(NodeSocket=type('NodeSocket', (), {}))
     sys.modules['bpy'] = bpy_stub
 
-from zzz_mmd_toon import toon_core, toon_outline, toon_surface  # noqa: E402
+from zzz_mmd_toon import toon_core, toon_maps, toon_outline, toon_surface  # noqa: E402
 
 
 class ToonContractTests(unittest.TestCase):
@@ -27,13 +27,16 @@ class ToonContractTests(unittest.TestCase):
         inputs_by_name = {name: (panel, st, dv, lo, hi) for panel, name, st, dv, lo, hi in toon_core.INPUTS}
         required_inputs = (
             'Base Color', 'Alpha', 'Domain', 'Model Scale', 'Multiply Mode',
-            'Normal', 'Normal Blend', 'Light Dir', 'Shade Bias', 'AO',
+            'Normal', 'Normal Blend', 'Light Dir', 'Albedo Purify', 'Shade Bias', 'AO',
             'Receive Shadow', 'Light Edge', 'Softness', 'Shadow Depth',
+            'Spec Size', 'Spec Soft', 'Glossiness', 'Metal Diffuse Darken',
             'Hair Spec', 'Hair Soft', 'Head Center', 'Head Sphere',
             'Rim Strength', 'Rim Width', 'Rim Color', 'Rim AOV Strength',
-            'Face SDF', 'Face SDF Mirror', 'Nose Shade', 'Nose Line',
+            'Face SDF', 'Face SDF Mirror', 'Nose Shade', 'Face Light Dir',
+            'Face Spec Mask', 'Face Spec Strength', 'Nose Line',
             'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color',
             'MatCap', 'MatCap Alpha', 'MatCap Mode',
+            'Emission Color', 'Emission Strength',
         )
         for name in required_inputs:
             self.assertIn(name, inputs_by_name)
@@ -44,11 +47,13 @@ class ToonContractTests(unittest.TestCase):
         self.assertEqual(inputs_by_name['Nose Shade'][3:], (0, 1))
         self.assertEqual(inputs_by_name['Head Center'][0], 'Specular')
         self.assertEqual(inputs_by_name['Light Dir'][0], 'Surface')
+        self.assertEqual(inputs_by_name['Emission Color'][0], 'Emission')
 
         outputs = dict(toon_core.OUTPUTS)
         self.assertEqual(outputs.get('Shader'), 'NodeSocketShader')
         self.assertEqual(outputs.get('AOV Normal'), 'NodeSocketColor')
         self.assertEqual(outputs.get('AOV Rim'), 'NodeSocketColor')
+        self.assertEqual(outputs.get('Hair Front'), 'NodeSocketFloat')
 
     def test_surface_and_outline_contracts(self):
         self.assertEqual(toon_surface.CORE_NODE, 'ZZZ_Toon')
@@ -57,20 +62,18 @@ class ToonContractTests(unittest.TestCase):
         self.assertEqual(toon_surface.ALPHA_MUL, 'ZZZ_AlphaMul')
         self.assertEqual(toon_surface.STOPS, (0.0, 0.2, 0.4, 0.6, 0.8))
         self.assertIn('transparent', inspect.signature(toon_surface.wire).parameters)
+        self.assertIn('Emission', toon_surface.DEFAULTS)
+        self.assertIn('EmissionColor', toon_surface.COLORS)
+        self.assertIn('Emission Mask', dict(toon_maps.OUTS))
         self.assertEqual(toon_outline.SHADER, 'ZZZ_Toon_Outline')
 
-    def test_upstream_shader_mirror_exact_sync(self):
-        upstream = ROOT.parents[1] / '8_新着色器' / 'ZZZ_Toon' / 'zzz_toon'
-        if not upstream.is_dir():
-            self.skipTest('Upstream zzz-toon-shader checkout not present next to plugin repo')
-        local = ROOT / 'zzz_mmd_toon'
-        # toon_lib/core/build/maps/outline match upstream byte-for-byte; toon_surface.py extends wire() with transparent=False.
-        for name in ('toon_lib.py', 'toon_core.py', 'toon_build.py', 'toon_maps.py', 'toon_outline.py'):
-            self.assertEqual(
-                (local / name).read_bytes(),
-                (upstream / name).read_bytes(),
-                f'{name} is out of sync with upstream zzz-toon-shader',
-            )
+    def test_toon_runtime_modules_independent_self_check(self):
+        # v0.4.0 起着色节点完全在插件内部独立演进，校验必需模块契约符号与版本号有效。
+        self.assertTrue(int(toon_surface.VERSION) >= 6)
+        self.assertTrue(int(toon_outline.VERSION) >= 5)
+        for mod_name in ('toon_lib.py', 'toon_core.py', 'toon_build.py', 'toon_maps.py', 'toon_outline.py', 'toon_surface.py'):
+            src = (ROOT / 'zzz_mmd_toon' / mod_name).read_text(encoding='utf-8')
+            compile(src, mod_name, 'exec')
 
 
 if __name__ == '__main__':

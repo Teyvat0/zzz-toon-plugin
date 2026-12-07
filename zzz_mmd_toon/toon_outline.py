@@ -13,7 +13,7 @@ WIDTH_K = 0.0007    # frame fraction per addon width unit: 0.34 -> 0.0015 of the
 WELD = 1e-5          # hull vertices closer than this are welded so the hull does not tear at split normals
 SMALL_ISLAND = 0.0055 # connected pieces smaller than (this x frame size)^2 get no hull (stitches, tiny buttons)
 DARK_K = 0.35        # the line is never brighter than DARK_K x the surface brightness (dark cloth keeps a darker line)
-VERSION = '4'
+VERSION = '5'
 C, I = 'NodeSocketColor', 'NodeSocketInt'
 INS = [('Domain', I, 3), ('OtherDataTex', C, (1, 0, 0, 1))] + [
     ('OutlineColor' + (str(k) if k > 1 else ''), C, (0.05, 0.05, 0.05, 1)) for k in range(1, 6)]
@@ -65,7 +65,15 @@ def shader_group(owner, name=SHADER):
     base_l = g.math('MULTIPLY', g.vmath('DOT_PRODUCT', i['Base Color'], luma, x=250, y=-150).outputs['Value'], DARK_K, x=400, y=-150)
     pal_l = g.math('ADD', g.vmath('DOT_PRODUCT', picked, luma, x=250, y=-300).outputs['Value'], 1e-4, x=400, y=-300)
     ratio = g.math('MINIMUM', g.math('DIVIDE', base_l, pal_l, x=550, y=-200), 1.0, x=700, y=-200, clamp=True)
-    g.L(g.vmath('SCALE', picked, ratio, x=850, y=0).outputs[0], em.inputs['Color'])
+    # 受光动态描边因子：迎光略亮、背光保留暗部收敛（若无 LightDirectionWS 属性则退化为 1.0）
+    l_attr = g.n('ShaderNodeAttribute', 400, -450, attribute_type='GEOMETRY', attribute_name='LightDirectionWS')
+    o_geo = g.n('ShaderNodeNewGeometry', 400, -560)
+    has_l = g.math('GREATER_THAN', g.vmath('LENGTH', l_attr.outputs['Vector'], x=520, y=-450).outputs['Value'], 0.5, x=600, y=-450)
+    l_unit = g.vmath('NORMALIZE', l_attr.outputs['Vector'], x=520, y=-520).outputs[0]
+    ndotl = g.vmath('DOT_PRODUCT', o_geo.outputs['Normal'], l_unit, x=620, y=-540).outputs['Value']
+    hl = g.math('MULTIPLY_ADD', ndotl, 0.5, 0.5, x=700, y=-540, clamp=True)
+    lit_k = g.mix(has_l, 1.0, g.math('MULTIPLY_ADD', hl, 0.22, 0.78, x=760, y=-540), kind='FLOAT', x=820, y=-480)
+    g.L(g.vmath('SCALE', picked, g.math('MULTIPLY', ratio, lit_k, x=850, y=-200), x=920, y=0).outputs[0], em.inputs['Color'])
     g.L(em.outputs[0], go.inputs['Shader'])
     ng['zzz_toon_role'] = SHADER
     ng['zzz_toon_version'], ng['zzz_owner'] = VERSION, owner

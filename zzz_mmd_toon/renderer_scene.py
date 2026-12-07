@@ -24,9 +24,10 @@ def _settings(scene):
     r.use_sequencer, r.use_compositing, r.film_transparent = False, True, False
     r.image_settings.file_format, r.image_settings.color_mode = 'PNG', 'RGBA'
     scene.view_settings.view_transform = 'Standard'
-    for name in ('use_ssr', 'use_gtao', 'use_fast_gi', 'use_bloom', 'use_shadows', 'use_raytracing',
+    for name in ('use_ssr', 'use_gtao', 'use_fast_gi', 'use_shadows', 'use_raytracing',
                  'use_volume_custom_range'):
         setattr(e, name, True)
+    e.use_bloom = False
     e.fast_gi_quality = 0.
     world = bpy.data.worlds.new('World'); world.use_nodes = True
     bg = next(n for n in world.node_tree.nodes if n.bl_idname == 'ShaderNodeBackground')
@@ -52,12 +53,12 @@ def _objects(scene, controls):
     return keep
 
 
-def build(context, owner):
+def build(context, owner, eye_opacity=None, brow_opacity=None):
     """Create the whole renderer scene. On failure only IDs created here are removed."""
     before = {key: set(getattr(bpy.data, key)) for key in _IDS}
     old_scene = context.scene
     try:
-        return _build(context, owner)
+        return _build(context, owner, eye_opacity=eye_opacity, brow_opacity=brow_opacity)
     except Exception:
         if context.window:
             context.window.scene = old_scene
@@ -67,7 +68,7 @@ def build(context, owner):
         raise
 
 
-def _build(context, owner):
+def _build(context, owner, eye_opacity=None, brow_opacity=None):
     scene = bpy.data.scenes.new('仿ZZZ渲染_' + owner[:8])
     scene['zzz_owner'], scene['zzz_renderer'] = owner, '仿ZZZ渲染'
     if context.window:
@@ -76,7 +77,7 @@ def _build(context, owner):
     main = scene.view_layers[0]; main.name = 'ViewLayer'
     eye = scene.view_layers.new('Eye')
     for layer, aovs in ((main, (('Normal', 'COLOR'), ('Rim', 'COLOR'), ('Hair', 'VALUE'), ('Avatar', 'VALUE'))),
-                        (eye, (('Eye', 'VALUE'),))):
+                        (eye, (('Eye', 'VALUE'), ('Eyebrow', 'VALUE')))):
         layer.use_pass_z = True
         for name, kind in aovs:
             aov = layer.aovs.add(); aov.name, aov.type = name, kind
@@ -93,5 +94,5 @@ def _build(context, owner):
     for ob in keep.values():
         ob['zzz_owner'] = owner
     tree = light_head.build(owner, keep['Sun'], keep['HeadCenter'], keep['HeadForward'], keep['HeadRight'])
-    renderer_rim.chain(scene)
+    renderer_rim.chain(scene, eye_opacity=eye_opacity, brow_opacity=brow_opacity)
     return scene, {'LightHead': tree}, keep, cols, controls

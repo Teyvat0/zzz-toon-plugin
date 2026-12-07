@@ -161,3 +161,24 @@ def active_images(parts):
                 walk_input(tree,node.inputs['Displacement'],[])
         enter_aovs(tree,[])
     return list(images.values())
+
+
+def compositor_images(scene):
+    """返回合成器中当前引用的所有图像数据块（含内置/外部 3D LUT）。"""
+    tree = getattr(scene, 'node_tree', None) if getattr(scene, 'use_nodes', False) else None
+    if tree is None:
+        return []
+    images, seen = {}, set()
+    def visit(ng):
+        if ng is None or ng.as_pointer() in seen:
+            return
+        seen.add(ng.as_pointer())
+        for node in ng.nodes:
+            im = getattr(node, 'image', None)
+            if im is not None:
+                images[im.as_pointer()] = im
+            child = getattr(node, 'node_tree', None)
+            if child is not None:
+                visit(child)
+    visit(tree)
+    return list(images.values())

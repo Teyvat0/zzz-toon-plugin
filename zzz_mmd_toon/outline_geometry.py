@@ -3,10 +3,12 @@
 No separation, source mesh attribute edits, material-slot insertion or rebind.
 The evaluated FACE attribute distinguishes original and generated shell branches.
 """
+import json
 import bpy
 from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND
 
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'
+GLOBAL_SCALE_SOCKET = 'Global Scale'
 
 
 def _drive(ob, mod, tree, camera):
@@ -14,6 +16,10 @@ def _drive(ob, mod, tree, camera):
     ident = next(s.identifier for s in tree.interface.items_tree
                  if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Frame Scale')
     mod[ident] = 0.72
+    scale_ident = next((s.identifier for s in tree.interface.items_tree
+                        if getattr(s, 'in_out', '') == 'INPUT' and s.name == GLOBAL_SCALE_SOCKET), None)
+    if scale_ident is not None:
+        mod[scale_ident] = 1.0
     driver = ob.driver_add('modifiers["%s"]["%s"]' % (mod.name, ident)).driver
     driver.type, driver.expression = 'SCRIPTED', 's / l'
     for name, path in (('s', 'sensor_width'), ('l', 'lens')):
@@ -45,6 +51,9 @@ def attach(ob, slot_specs, light_group, owner):
     tree.interface.new_socket(name='Geometry', in_out='INPUT', socket_type='NodeSocketGeometry')
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     tree.interface.new_socket(name='Frame Scale', in_out='INPUT', socket_type='NodeSocketFloat').default_value = .72
+    gs = tree.interface.new_socket(name=GLOBAL_SCALE_SOCKET, in_out='INPUT', socket_type='NodeSocketFloat')
+    gs.default_value, gs.min_value, gs.max_value = 1.0, 0.05, 5.0
+    tree['zzz_editable_inputs'] = json.dumps({GLOBAL_SCALE_SOCKET: {'type': 'FLOAT', 'min': 0.05, 'max': 5.0}}, sort_keys=True)
     nodes, links = tree.nodes, tree.links
     src = nodes.new('NodeGroupInput'); out = nodes.new('NodeGroupOutput')
     base = nodes.new('GeometryNodeGroup'); base.node_tree = light_group   # writes light / head attributes
@@ -68,6 +77,8 @@ def attach(ob, slot_specs, light_group, owner):
     links.new(pos.outputs['Position'], distance.inputs[0]); links.new(camera.outputs['Location'], distance.inputs[1])
     frame = nodes.new('ShaderNodeMath'); frame.operation = 'MULTIPLY'   # world size of the whole frame at this vertex
     links.new(distance.outputs['Value'], frame.inputs[0]); links.new(src.outputs['Frame Scale'], frame.inputs[1])
+    scaled_frame = nodes.new('ShaderNodeMath'); scaled_frame.operation = 'MULTIPLY'
+    links.new(frame.outputs[0], scaled_frame.inputs[0]); links.new(src.outputs[GLOBAL_SCALE_SOCKET], scaled_frame.inputs[1])
     emitted = []
     for slot, spec in sorted(slot_specs.items()):
         # Generate shells even when initial native alpha is zero: a later native
@@ -80,13 +91,16 @@ def attach(ob, slot_specs, light_group, owner):
         links.new(original, separate.inputs['Geometry']); links.new(choose.outputs['Result'], separate.inputs['Selection'])
         weld = nodes.new('GeometryNodeMergeByDistance'); weld.inputs['Distance'].default_value = WELD
         links.new(separate.outputs['Selection'], weld.inputs['Geometry'])
+        smooth_shell = nodes.new('GeometryNodeSetShadeSmooth')
+        smooth_shell.inputs['Shade Smooth'].default_value = True
+        links.new(weld.outputs['Geometry'], smooth_shell.inputs['Geometry'])
         drop = nodes.new('GeometryNodeDeleteGeometry'); drop.domain = 'FACE'; drop.mode = 'ALL'
-        links.new(weld.outputs['Geometry'], drop.inputs['Geometry'])
+        links.new(smooth_shell.outputs['Geometry'], drop.inputs['Geometry'])
         links.new(_small_islands(nodes, links, frame.outputs[0]), drop.inputs['Selection'])
         flip = nodes.new('GeometryNodeFlipFaces'); links.new(drop.outputs['Geometry'], flip.inputs['Mesh'])
         normal = nodes.new('GeometryNodeInputNormal')
         width = nodes.new('ShaderNodeMath'); width.operation = 'MULTIPLY'
-        links.new(frame.outputs[0], width.inputs[0]); width.inputs[1].default_value = -float(spec['width']) * WIDTH_K
+        links.new(scaled_frame.outputs[0], width.inputs[0]); width.inputs[1].default_value = -float(spec['width']) * WIDTH_K
         offset = nodes.new('ShaderNodeVectorMath'); offset.operation = 'SCALE'
         links.new(normal.outputs['Normal'], offset.inputs[0]); links.new(width.outputs[0], offset.inputs['Scale'])
         setpos = nodes.new('GeometryNodeSetPosition')

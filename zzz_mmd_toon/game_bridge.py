@@ -1,11 +1,12 @@
 """Game JSON shader on the SAME original Material; native Morph inputs stay live."""
+import json
 import bpy
 from .outline_geometry import SHELL_ATTRIBUTE
 from . import resources, toon_surface
 
 # Incompatible authored shader policy: old saved configurations must be rebuilt
 # from trusted PMX / a pre-shading checkpoint, never silently re-baselined.
-RENDER_POLICY = 'mmd-game.v2-native-cull-transparent-eye-shadow'
+RENDER_POLICY = 'mmd-game.v3-emission-lut-editable'
 EYE_SHADOW_ROLES = frozenset({'eye_shadow', 'eye_shadow_texture'})
 EYE_SHADOW_TINT_SOCKET = 'EyeShadowTint'
 # Linear transmittance, not display-sRGB pigment or opacity. Alpha is not used.
@@ -172,6 +173,9 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             tint_socket = group.interface.new_socket(name=EYE_SHADOW_TINT_SOCKET, in_out='INPUT', socket_type='NodeSocketColor')
             tint_socket.default_value = EYE_SHADOW_TINT
             group['zzz_eye_shadow_tint_control'] = EYE_SHADOW_TINT_SOCKET
+            group['zzz_editable_inputs'] = json.dumps({
+                EYE_SHADOW_TINT_SOCKET: {'type': 'RGBA', 'min': 0.0, 'max': 1.0}
+            }, sort_keys=True)
             # Transparent overlays must not execute Forward's black lighting or
             # Normal/Rim/Eye AOVs. Retain only the independently resolved atlas/UV.
             for node in list(group.nodes):

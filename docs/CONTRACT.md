@@ -1,8 +1,8 @@
-# v0.3.1 通用绝区零资源渲染合同（原生分材质）
+# v0.4.0 通用绝区零资源渲染合同（原生分材质）
 
 ## 用户要求与范围
 - 用户自行用 MMD Tools 导入 PMX，必须选择对应角色的游戏 JSON / 贴图目录，再一键配置与渲染。
-- 同一资源扫描、JSON 解析、像素 atlas 关联、材质语义与状态判断、节点构建流程用于不同绝区零角色。运行时代码不得使用角色名、专用 profile、模型路径、骨数作为准入条件或分支。
+- 同一资源扫描、JSON 解析、Tier-0 字节哈希与像素 atlas 关联、材质语义与状态判断、节点构建流程用于不同绝区零角色。运行时代码不得使用角色名、专用 profile、模型路径、骨数作为准入条件或分支；多外观前缀检测仅发诊断警告，不作筛选或排序依据。
 - 不开发无游戏资源从头生成 Toon 的路线。资源目录缺失/无效仍整体阻断。**（放宽，0.2.1 后期）** 单个材质槽证据不足或候选不唯一时，该槽标为“未映射”并默认保留 MMD 原材质（`keep_original`，不挂游戏材质、不生成描边），整体不再阻断；用户可在面板里从该槽自己的候选 JSON 中改选，选择写入资源目录 `zzz_mapping.json` 并标记 `user_selected`。UI 的一键渲染在仍有未映射槽时，第一次点击只提示，第二次忽略它们继续。结构推断、可选未解析项分别列出，不能伪称精确 PathID 解码或游戏原样复现。基础 JSON 与其 `_T`/`_T_UI` 变体共用同一贴图族时按基础 JSON 处理。
 - 共用 atlas 不等于同一材质：Face / Eye / Brow 和透明变体保持逐原材质身份。
 
@@ -18,19 +18,19 @@
 - 唯一输出目录、禁止覆盖输入 / 既有工程 / 回退点。重复配置严格验证后才 no-op，不叠加节点 / 修改器 / 物理，不重算基线掩盖改动；旧版本必须从原工程或 `00` 开始。源 / 渲染场景共享分部模型数据，切场景不撤销分离或桥接；打开完整文件回退会放弃未保存状态。
 
 ## 可验证的 Goo 视觉策略
-- 新 `render_policy = mmd-game.v2-native-cull-transparent-eye-shadow` 与 mesh schema 分开验证；旧 0.2.1 配置不得自动重采样 shader 基线。必须从原 PMX / `00` 重新配置。
+- 新 `render_policy = mmd-game.v3-emission-lut-editable` 与 mesh schema 分开验证；旧 0.2.1 / 0.3.1 配置不得自动重采样 shader 基线。必须从原 PMX / `00` 重新配置。
 - 背面剔除保留原材质已开启值与 PMX 单面要求；直接 JSON 表面的明确 `_Cull=2` 不被 `_DoubleSided=1` 取消，眼 / 口 / 贴花域仍用其双面预览策略；借参数的独立叠层保留自己的原生剔除。不是角色 / 槽位特例，也不声称原游戏或所有 Unity pass 剔除等效。
-- `eye_shadow` / `eye_shadow_texture` 改为有色 Transparent BSDF，分别保留常量覆盖 / 独立解析 atlas Alpha，再乘原生实例 Alpha；不执行黑色 Forward、描边或 AOV。原 Diffuse Morph 继续以比值驱动透射色；Alpha=0 白色透射。唯一可调 `EyeShadowTint` RGB(A) 是受限0..1有限值用户控件（A不作不透明度），其它链接 / 节点 / raster 状态仍严格守卫；默认线性透射(.713,.687,.687)是预览选择，不是游戏参数等效证明。
+- `eye_shadow` / `eye_shadow_texture` 改为有色 Transparent BSDF，分别保留常量覆盖 / 独立解析 atlas Alpha，再乘原生实例 Alpha；不执行黑色 Forward、描边或 AOV。原 Diffuse Morph 继续以比值驱动透射色；Alpha=0 白色透射。
+- **声明式受控热调白名单（`zzz_editable_inputs` / `zzz_editable_image_nodes`）**：仅放行白名单中**未连接且有有限安全上下界**的控件数值调节——覆盖 `EyeShadowTint`（RGBA 0..1）、几何描边 `Global Scale`（0.05..5.0）、合成器 `EyeOpacity`/`BrowOpacity`（0..1）、`Brightness`（边缘光 0..10）、3D LUT `Strength`/`Exposure`/`Mode`（及打包验证过的 `ZZZ_ExternalLUT` 1024×32 Non-Color 槽）、多级 Bloom `Enabled`/`Threshold`/`Intensity`；白名单元数据本身与所有节点/连线/非白名单输入仍由 `validation` 严格哈希锁死。
 
-## 自带 Toon 着色器、描边与主光
-- 渲染不再依赖模板内的 ForwardShader / DecodeLightTex / DecodeMatCap / OutlineShader。运行时由 `toon_surface` 为每个材质建表面：节点 `ZZZ_Toon`（共享节点组 `ZZZ_Toon_Core`）、`ZZZ_Toon_Maps`、`ZZZ_BaseTint`（颜色乘法）与 `ZZZ_AlphaMul`（Alpha 乘法）。节点组由 `toon_build` / `toon_maps` / `toon_core` / `toon_lib` 在运行时生成并带 `zzz_owner` 标记，不再从 blend 资产读取。
-- `ZZZ_Toon_Core` 输出 Shader、Avatar、AOV Normal、AOV Rim。`game_bridge` 在包装组里写 Avatar / Normal / Rim AOV（shell 不写）。`Rim AOV Strength` 默认 0.18，且只在受光一侧（N·L 的平方）写入；`renderer_rim.py` 自建的合成器节点组 `ZZZ_ScreenSpaceRim` 的 Width / Fadeout 设为 6.0 / 1.5，得到约 3 像素的柔和内侧光边（与原版峰值 +7..13 亮度级同量级）。核心内置边缘光仍生效。
-- 描边：`toon_outline.ZZZ_Toon_Outline` 着色器，颜色为最终线性值（`application._palette` 不再除以 0.2）；`outline_geometry` 的 shell 宽度为 距离 × Frame Scale × 宽度 × `WIDTH_K`（0.0007），Frame Scale 由场景相机 sensor/lens 驱动。面积小于画面 0.55%（`SMALL_ISLAND`）的零碎网格岛不生成 shell（耳饰、纽扣）；深色布料上线色按布料亮度压暗（`DARK_K` 0.35，`ZZZ_BaseTint` 接入描边着色器的 Base Color）。shell 在自建 `ZZZ_LightHead` 组（`light_head.py`）之后运行，保留 LightDirectionWS / LightColor / HeadCenter / HeadForward / HeadRight 属性。
-- 主光：着色器实时读取`ZZZ_LightHead` 写入的点属性（光向、头部中心 / 朝向 / 右向），无写死常量。`lighting.set_main_light` 把 GN 的物体输入与 4 个驱动（颜色 r/g/b、强度）改指向用户选择的日光灯，侧栏“主光（日光灯）”在首次配置后出现；清空则回到场景自带的 Sun。`validation` 按当前主光校验驱动。
-- 逐槽背面剔除覆盖：映射行的 `cull`（AUTO/ON/OFF，默认 AUTO=按游戏 `_Cull/_DoubleSided`）。ON/OFF 只改最终材质的 `use_backface_culling`（`game_bridge.culling_policy(override=)`），随 `zzz_mapping.json` 记住；保留原材质的槽位不受影响。全局强制开启会让头发、披风、裙摆等双面薄片缺失，因此不提供全局开关。
-- 保留原材质的法线审计：`normal_audit.audit` 在扫描阶段检查未映射、保留 MMD 原材质的槽位；自定义法线与面法线相反的角点比例大于 50%（且至少 30 个角点）时，原生 mmd_shader 会渲染成纯黑，插件在计划警告与列表行中提示该槽位，应用时只在该材质自己的 mmd_shader 组内给 Diffuse/Glossy 节点接入几何法线（节点 `ZZZ_TrueNormal`，`normal_audit.repair`），不改写网格法线，也不动其他节点；仍建议为它选择 ZZZ JSON。选择 JSON 后走 ZZZ 着色路径，不受反向法线影响。绝区零角色目前仅星见雅的“衣内”触发。
-- 金属高光为已知差异：核心的 MatCap 在光照之后叠加，原版在光照之前乘入反照率，金属件（如克拉蕾腰饰、诺姆护手）高光偏平；全局调参会让其它角色偏离，未做改动。
-- 渲染场景完全由代码生成：`renderer_scene.py`（场景、相机、Sun、头部空物体、World、ViewLayer / Eye 双层与 AOV、集合）、`renderer_rim.py`（合成器与 `ZZZ_ScreenSpaceRim` 节点组）、`light_head.py`（`ZZZ_LightHead` 几何节点与 4 个灯光驱动）、`renderer.py`（挂接模型、头部坐标、相机取景）。不内嵌 .blend 资产，无哈希合同。
+## 自带 Toon 着色器、后期链、描边与主光
+- 渲染不内嵌模板 `.blend`。运行时由 `toon_surface`（v6）与 `toon_outline`（v5）构建：`ZZZ_Toon_Core`、`ZZZ_Toon_Maps`、`ZZZ_BaseTint`、`ZZZ_AlphaMul`、`ZZZ_Toon_Outline`，全部带 `zzz_owner` 多角色隔离。
+- 新增仿游戏着色通道：`Albedo Purify` 非皮肤反照率色彩提纯、JSON `_AlbedoSmoothness` / `_Glossiness` / `_HighlightShape[1..5]` / `_ShapeSoftness[1..5]`、金属漫反射能量压暗（默认 `0.96`）、`_Emission` 与 `_EmissionColor[1..5]`（配合 `_UseMatCapMask` 复用 `_OtherDataTex2.b` 分段映射）、面部中心高光 `Face Spec`、可选 `Eye_E` / `_EyeColorMap` 叠加与受光动态描边因子。
+- **前刘海定向眼透与眼/眉分离**：`ZZZ_Toon_Core` 计算 `Hair Front` 遮罩（前刘海前方为 1、后脑勺/马尾归 0，零代理网格实时跟随头部骨）；`renderer.attach_model` 按语义域将眼/眉分部入 `Eye` 集合、头发入 `Hair` 集合（`Eye` ViewLayer 排除头发与描边壳遮挡，并输出 `Eye` 与 `Eyebrow` 双 VALUE AOV）；`renderer_rim.ZZZ_EyeThrough` 分别控制 `EyeOpacity` 与 `BrowOpacity`。
+- **Goo 4.4 原生后期链（`compositor_post.py`）**：链路顺序为 `眼/眉透 → 角色 3D LUT → 屏幕 Rim → 多级 Bloom → Avatar 合成`（仅对角色 Avatar 掩码区域生效）。3D LUT 支持关闭、纯 NumPy 实时生成的 `1024×32` 浮点 EXR 内置 LUT（零游戏版权文件）、以及外部 `1024×32` `.dds` (RGBA16F/32F/8) / `.exr` / `.png`；采样采用 8 角 `CompositorNodeMapUV(NEAREST)` 精确三线性插值避免边界导数串色。停用 EEVEE 单层 Bloom，改用 `ZZZ_MultiBloom` 软膝 3 级金字塔。
+- 描边：`toon_outline.ZZZ_Toon_Outline` 结合受光半兰伯特与 `DARK_K` (0.35)；`outline_geometry` 保留 `WIDTH_K` / `SMALL_ISLAND` / `WELD` 及焊后壳体平滑法线（不修改源网格自定义法线），并暴露 `Global Scale`。
+- 主光与独立面部主光：`ZZZ_LightHead` 实时输出 `LightDirectionWS` 与 `FaceLightDirectionWS`（默认跟随主光，可在侧栏或「实时外观微调」单独指定面部 `Sun`）。
+- 逐槽背面剔除覆盖与 `normal_audit` 保留原材质法线审计保持不变。
 
 ## 证据式 MME 重复效果层边界
 - **参数关联不等于安全隐藏。** 同源叠层在 100% exact 有向位置 + 全部 UV + 三角 multiplicity 覆盖、独立语义约束及所有排名前兼容 JSON 完整路径 / 数据族唯一时才借参数，保留源色、Alpha 与可见性，不声称动画重复。`MME_DUPLICATE_OFF` 另须完整 weights / 全部 ShapeKey / 作者法线空间等精确证明、无独有三角、无相关 Morph / 动画风险、供体 / 效果层双面一致、可解码 sphere **ADD（`sphere_texture_type == '2'`）** 和源主图全部像素 **Alpha max `<= 0.35`**；主图 / sphere 必须是无 Image 动画的静态 `FILE` / `GENERATED`，序列 / 影片当前帧不能证明时间范围。独立 smooth fan 不能证明、权重不同或任何隐藏证据不足则保留；关联不唯一则阻断。禁用旧 `> 0.995` / round-6 无向位置集合判据，名字、发色与固定角色不能替代证明。
@@ -38,8 +38,8 @@
 - 需要未挂接游戏着色的原生材质状态，应打开 `00`（原布局）或 `01`（已分离、未着色）完整文件；不是取消隐藏或切回旧 Scene。源数据保留不等于所有 MME、加算 / 混合状态已等效实现；工程携带贴图也不允许删除资源目录，重复运行仍校验原资源哈希。
 
 ## 模块、许可与验证
-- `resources.resolve_catalog`：显式引用优先；保留原始 Name / FileID / PathID。仅唯一结构关系或独立 PMX 图像证据可标记 `inferred`；这不是 PathID 解码或游戏原绑定确证，多候选 MatCap 不猜。
-- `auto_mapping.plan`：必需资源目录、每材质独立语义 / 状态，图像相似度仅关联 atlas，零误差并列不能按文件排序选择；记录重复效果层的几何 / 源 Alpha / sphere 判据。
+- `resources.resolve_catalog`：显式引用优先；保留原始 Name / FileID / PathID；输出 `missing / ambiguous / outside` 三态未解析诊断与 `summarize_switches` 开关摘要。仅唯一结构关系或独立 PMX 图像证据可标记 `inferred`；这不是 PathID 解码或游戏原绑定确证，多候选 MatCap 不猜。
+- `auto_mapping.plan`：必需资源目录、每材质独立语义 / 状态；优先按大小分桶+懒加载 SHA256 做 Tier-0 精确图集匹配，再退回 32px 线性 RGB 图像关联；零误差并列严格不按文件排序选择；记录重复效果层的几何 / 源 Alpha / sphere 判据与多外观前缀冲突提示。
 - `native_split.separate`：实际原生分离、exact provenance、Morph 引用迁移、临时标记 / SDEF 缓存清理和分离后基线；`workflow.run` 按 `00` → 分离 → `01` → 渲染场景 / 着色执行，不能以旧的无分离入口替代。
 - `application.apply`：全部选中 JSON / 图像解码与文件哈希先于任何原材质提交。`game_bridge.attach` / `outline_geometry.attach` 保留原 Material 身份，在已分离分部挂桥 / GN，独立描边色 / 宽度、动态原生 Alpha、shell AOV 屏蔽；不再承诺原 Object / Mesh ID 或原槽布局不变。
 - `validation`：v3 `authored-mesh.v3-shape-attribute-uv-structure` 守护稳定 typed attrs（含 crease / 自定义名 / UV pin）、全组及权重、UV 结构、ShapeKey 相对关系 / 分组 / use_relative / reference / frame / interpolation / lock_shape / 坐标，以及原骨、Material / Morph 目标、桥、游戏节点与 GN；正常 value / eval_time、原生 slider / mute、实例 Diffuse / Alpha 与动作不冻结。未知类型阻断，旧基线不重采样，不把局部 gate 当碰撞 / 全动画认证。

@@ -30,7 +30,15 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     for ob in parts.values():
         row=row_by_slot[int(ob['zzz_source_slot'])]
         effect=row.get('effect_policy')=='MME_DUPLICATE_OFF'
-        target = archive if effect else cols['Collection']
+        role = row.get('role')
+        if effect:
+            target = archive
+        elif role in {'eye', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
+            target = cols['Eye']
+        elif role == 'hair':
+            target = cols['Hair']
+        else:
+            target = cols['Collection']
         if ob.name not in target.objects:
             target.objects.link(ob)
         if effect:

@@ -20,6 +20,7 @@ INPUTS = [
     ('Surface', 'Normal', V, (0, 0, 0), -1, 1),
     ('Surface', 'Normal Blend', F, 1.0, 0, 1),  # lightmap normal vs geometry normal
     ('Surface', 'Light Dir', V, (0.3, -0.6, 0.7), -1, 1),
+    ('Surface', 'Albedo Purify', F, 0.0, 0, 1),
     ('Shade', 'Shade Bias', F, 0.0, -2, 2),
     ('Shade', 'AO', F, 1.0, 0, 1),
     ('Shade', 'Receive Shadow', F, 1.0, 0, 1),
@@ -36,10 +37,13 @@ INPUTS = [
     ('Shade', 'Skin Mask', F, 0.0, 0, 1),        # 1 on skin (face / material id 0): shade colours get a little more saturation
     ('Specular', 'Spec Mask', F, 0.0, 0, 1),
     ('Specular', 'Spec Size', F, 0.6, 0, 1),
+    ('Specular', 'Spec Soft', F, 0.1, 0.01, 1.0),
+    ('Specular', 'Glossiness', F, 0.5, 0, 1),
     ('Specular', 'Spec Color', C, (1, 1, 1, 1), 0, 1),
     ('Specular', 'Chrome', F, 1.0, 0, 2),        # metal looks like its matcap (studio reflection) instead of grey diffuse
     ('Specular', 'Chrome Tint', F, 1.0, 0, 1),   # 1: reflection takes the albedo hue at full brightness (gold stays gold)
     ('Specular', 'Metal', F, 0.0, 0, 1),
+    ('Specular', 'Metal Diffuse Darken', F, 0.96, 0, 1),
     ('Specular', 'Hair Spec', F, 0.0, 0, 1),    # >0 switches to the hair highlight model; value = strength
     ('Specular', 'Hair Soft', F, 0.5, 0.01, 1.0),
     ('Specular', 'Head Center', V, (0, 0, 1.4), -100, 100),
@@ -59,6 +63,9 @@ INPUTS = [
     ('Face', 'Face Shadow', F, 1.0, 0, 1),      # scales the game's face threshold 1-|light angle|
     ('Face', 'Head Forward', V, (0, -1, 0), -1, 1),
     ('Face', 'Head Right', V, (-1, 0, 0), -1, 1),
+    ('Face', 'Face Light Dir', V, (0, 0, 0), -1, 1),
+    ('Face', 'Face Spec Mask', F, 0.0, 0, 1),
+    ('Face', 'Face Spec Strength', F, 0.06, 0, 2),
     ('Face', 'Nose Line', F, 1.0, 0, 1),         # strength of the nose-tip line (0 = off)
     ('Face', 'Nose Alpha', F, 1.0, 0, 1),        # face texture alpha: <1 marks the painted nose-tip texels
     ('Face', 'Nose Front', F, 0.92, 0, 1),       # view must be this close to head-forward (looking level)
@@ -71,6 +78,8 @@ INPUTS = [
     ('Grade', 'Tone Curve', F, 0.15, 0, 1),
     ('Grade', 'Saturation', F, 1.0, 0, 2),
     ('Grade', 'Exposure', F, 0.93, 0, 4),
+    ('Emission', 'Emission Color', C, (0, 0, 0, 1), 0, 1),
+    ('Emission', 'Emission Strength', F, 0.0, 0, 20),
 ]
 
 DESCRIPTIONS = {
@@ -96,9 +105,18 @@ DESCRIPTIONS = {
     'Rim Strength': '材质内屏幕空间边缘光强度',
     'Rim AOV Strength': '输出到合成器 AOV Rim 的强度（0 关闭）',
     'Nose Shade': '侧面光照时鼻侧投影（FaceMap.G）的锐化强度（0~1）',
+    'Albedo Purify': '非皮肤反照率色彩提纯曲线强度（0=关闭，1=按亮度增强色彩纯度）',
+    'Glossiness': '高光光滑度（乘以 Smooth 通道后动态控 Glossy Roughness）',
+    'Spec Soft': '身体/金属高光阈值过渡柔化宽度（由 JSON _ShapeSoftness 驱动）',
+    'Metal Diffuse Darken': '金属漫反射压暗系数（1 - k * Metal，默认 0.96 保留金属反光对比）',
+    'Face Light Dir': '可选独立面部主光方向（未连接或零向量时自动回退至 Light Dir）',
+    'Face Spec Mask': '面部中心高光遮罩（来自 Face Lightmap 绿通道）',
+    'Face Spec Strength': '面部中心高光叠加强度',
+    'Emission Color': '自发光通道颜色（来自 JSON _EmissionColor[1..5]）',
+    'Emission Strength': '自发光强度（_Emission=1 时驱动，支持 HDR >1.0 配合 Bloom）',
 }
 
-OUTPUTS = [('Shader', 'NodeSocketShader'), ('Color', C), ('Avatar', F), ('AOV Normal', C), ('AOV Rim', C)]
+OUTPUTS = [('Shader', 'NodeSocketShader'), ('Color', C), ('Avatar', F), ('AOV Normal', C), ('AOV Rim', C), ('Hair Front', F)]
 
 
 def make_interface(ng):

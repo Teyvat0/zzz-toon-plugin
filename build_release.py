@@ -28,7 +28,7 @@ def _source_version():
 
 
 VERSION = _source_version()
-MODULES = ('__init__', 'application', 'auto_mapping', 'compat', 'dependencies', 'game_bridge', 'light_head', 'lighting',
+MODULES = ('__init__', 'application', 'auto_mapping', 'compat', 'compositor_post', 'dependencies', 'game_bridge', 'light_head', 'lighting',
            'materials', 'mmd_adapter', 'normal_audit', 'native_split', 'outline_geometry', 'renderer',
            'renderer_rim', 'renderer_scene', 'resources', 'toon_build', 'toon_core', 'toon_lib', 'toon_maps', 'toon_outline',
            'toon_surface', 'transaction', 'ui', 'ui_text', 'user_mapping', 'validation', 'workflow')
@@ -79,7 +79,7 @@ def checked_sources():
     if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != '.'.join(map(str, VERSION)):
         raise RuntimeError('Release version disagrees with runtime')
     policy = assignment(trees['game_bridge'], 'RENDER_POLICY')
-    if policy != 'mmd-game.v2-native-cull-transparent-eye-shadow':
+    if policy != 'mmd-game.v3-emission-lut-editable':
         raise RuntimeError('Unexpected renderer policy: ' + str(policy))
     return paths, assignment(trees['validation'], 'MESH_GUARD_SCHEMA'), policy
 

@@ -8,7 +8,7 @@ import bpy
 from .toon_lib import G
 from . import toon_build, toon_maps
 
-VERSION = '5'
+VERSION = '6'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
@@ -16,7 +16,17 @@ FACE_GLOW, FACE_TERMINATOR = 0.3, (1.0, 0.78, 0.70, 1.0)
 STOPS = (0.0, 0.2, 0.4, 0.6, 0.8)   # floor(clamp(R*5, 0, 4)) = 0..4 -> id = 4 - f
 
 # JSON-driven parameters (name = JSON key without the leading underscore) and their defaults
-DEFAULTS = {'Color': (1.0, 1.0, 1.0, 1.0), 'NoseLineHoriDisp': 0.92, 'NoseLineLkDnDisp': 0.62}
+DEFAULTS = {
+    'Color': (1.0, 1.0, 1.0, 1.0),
+    'NoseLineHoriDisp': 0.92,
+    'NoseLineLkDnDisp': 0.62,
+    'AlbedoSmoothness': 0.03,
+    'Glossiness': 0.5,
+    'Emission': 0.0,
+    'UseMatCapMask': 0.0,
+    'EmissionIntensity': 1.0,
+    'EyeColorIntensity': 1.0,
+}
 COLORS = {'Color'}
 for _k in range(1, 6):
     _s = '' if _k == 1 else str(_k)
@@ -24,10 +34,13 @@ for _k in range(1, 6):
         'ShallowColor' + _s: (0.610494, 0.610494, 0.610494, 1.0),
         'ShadowColor' + _s: (0.323142, 0.323142, 0.323142, 1.0),
         'OutlineColor' + _s: (1.0, 1.0, 1.0, 1.0),
+        'EmissionColor' + _s: (0.0, 0.0, 0.0, 1.0),
         'MatCapColorTint' + _s: (1.0, 1.0, 1.0, 1.0),
         'MatCapColorBurst' + _s: 1.0, 'MatCapAlphaBurst' + _s: 1.0, 'MatCapBlendMode' + _s: 0,
+        'HighlightShape' + _s: 0.6,
+        'ShapeSoftness' + _s: 0.1,
     })
-    COLORS.update(('ShallowColor' + _s, 'ShadowColor' + _s, 'OutlineColor' + _s, 'MatCapColorTint' + _s))
+    COLORS.update(('ShallowColor' + _s, 'ShadowColor' + _s, 'OutlineColor' + _s, 'EmissionColor' + _s, 'MatCapColorTint' + _s))
 
 
 def suffix(index):
@@ -87,6 +100,23 @@ def ramp(g, fac, p, base, x, y):
     return r.outputs[0]
 
 
+def _scalar_ramp(g, fac, p, base, x, y, *, lo=0.0, hi=10.0):
+    """Per-material-id scalar via constant ColorRamp + Red channel extract."""
+    r = g.n('ShaderNodeValToRGB', x, y)
+    r.color_ramp.interpolation = 'CONSTANT'
+    el = r.color_ramp.elements
+    while len(el) < 5:
+        el.new(0.5)
+    for f, e in enumerate(el):
+        e.position = STOPS[f]
+        val = max(lo, min(hi, float(p[base + suffix(4 - f + 1)])))
+        e.color = (val, val, val, 1.0)
+    g.set(r.inputs[0], fac)
+    sp = g.n('ShaderNodeSeparateColor', x + 180, y)
+    g.L(r.outputs[0], sp.inputs[0])
+    return sp.outputs[0]
+
+
 def live_vectors(tree, core):
     """Light and head frame come from the ZZZ_LightHead geometry attributes, so a moved Sun
     or an animated head bone reaches the shader every frame (no baked constants)."""
@@ -100,7 +130,8 @@ def live_vectors(tree, core):
     unit = lambda v, dy: g.vmath('NORMALIZE', v, x=x + 250, y=y + dy).outputs['Vector']
     g.L(center, core.inputs['Head Center'])
     g.L(unit(attr('LightDirectionWS', -200), -200), core.inputs['Light Dir'])
-    for name, socket, dy in (('HeadForward', 'Head Forward', -400), ('HeadRight', 'Head Right', -600)):
+    g.L(unit(attr('FaceLightDirectionWS', -300), -300), core.inputs['Face Light Dir'])
+    for name, socket, dy in (('HeadForward', 'Head Forward', -450), ('HeadRight', 'Head Right', -650)):
         delta = g.vmath('SUBTRACT', attr(name, dy), center, x=x + 100, y=y + dy)
         g.L(unit(delta.outputs['Vector'], dy), core.inputs[socket])
 
@@ -165,6 +196,8 @@ def _face(g, core, p, tex, x, y):
         g.L(node.outputs['Color'], sp.inputs[0])
         g.L(sp.outputs[0], core.inputs[sdf_name])
         g.L(sp.outputs[1], core.inputs[edge_name])
+        if key == 'light':
+            g.L(sp.outputs[1], core.inputs['Face Spec Mask'])
     core.inputs['Glow Amount'].default_value = FACE_GLOW   # warmer terminator: cheeks/jaw fade pink, not grey-beige
     core.inputs['Terminator Glow'].default_value = FACE_TERMINATOR
 
@@ -181,7 +214,13 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False):
     tint.inputs[0].default_value = 1.0
     tint.inputs[1].default_value = (1.0, 1.0, 1.0, 1.0)
     tint.inputs[2].default_value = color
-    if tex.get('main'):
+    if tex.get('main') and tex.get('eye_color'):
+        eye_mix = g.n('ShaderNodeMixRGB', x - 620, y - 200, blend_type='MULTIPLY', name='ZZZ_EyeColorMul', label='EyeColor Multiply')
+        eye_mix.inputs[0].default_value = max(0.0, min(1.0, float(p.get('EyeColorIntensity', 1.0))))
+        g.L(tex['main'].outputs['Color'], eye_mix.inputs[1])
+        g.L(tex['eye_color'].outputs['Color'], eye_mix.inputs[2])
+        g.L(eye_mix.outputs[0], tint.inputs[1])
+    elif tex.get('main'):
         g.L(tex['main'].outputs['Color'], tint.inputs[1])
     g.L(tint.outputs[0], core.inputs['Base Color'])
     am = g.n('ShaderNodeMath', x - 300, y - 700, operation='MULTIPLY', name=ALPHA_MUL, label=ALPHA_MUL)
@@ -199,10 +238,43 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False):
                 g.L(tex[key].outputs['Color'], maps.inputs[dst])
         for name in ('Normal', 'Shade Bias', 'AO', 'Metal', 'Spec Mask'):
             g.L(maps.outputs[name], core.inputs[name])
+        # AlbedoSmoothness / Glossiness / HighlightShape / ShapeSoftness / Albedo Purify
+        core.inputs['Albedo Purify'].default_value = 0.35
+        core.inputs['Softness'].default_value = max(0.005, min(0.35, float(p.get('AlbedoSmoothness', 0.03))))
+        gloss = max(0.0, min(1.0, float(p.get('Glossiness', 0.5))))
+        if tex.get('data2'):
+            g.L(g.math('MULTIPLY', maps.outputs['Smooth'], gloss, x=x - 150, y=y - 250, clamp=True), core.inputs['Glossiness'])
+        else:
+            core.inputs['Glossiness'].default_value = gloss
+        has_id = bool(tex.get('data'))
+        if has_id and any(abs(float(p['HighlightShape' + suffix(k)]) - 0.6) > 1e-6 for k in range(1, 6)):
+            g.L(_scalar_ramp(g, maps.outputs['ID'], p, 'HighlightShape', x - 180, y + 50, lo=0.0, hi=1.0), core.inputs['Spec Size'])
+        else:
+            core.inputs['Spec Size'].default_value = max(0.0, min(1.0, float(p.get('HighlightShape', 0.6))))
+        if has_id and any(abs(float(p['ShapeSoftness' + suffix(k)]) - 0.1) > 1e-6 for k in range(1, 6)):
+            g.L(_scalar_ramp(g, maps.outputs['ID'], p, 'ShapeSoftness', x - 180, y - 90, lo=0.01, hi=1.0), core.inputs['Spec Soft'])
+        else:
+            core.inputs['Spec Soft'].default_value = max(0.01, min(1.0, float(p.get('ShapeSoftness', 0.1))))
     else:
         if tex.get('data2'):
             g.L(tex['data2'].outputs['Color'], maps.inputs['Other Data 2'])
         g.L(maps.outputs['AO'], core.inputs['AO'])
+    # 自发光通道（_Emission = 1 时生效；_UseMatCapMask = 1 时复用 OtherDataTex2.b 分段区域）
+    if float(p.get('Emission', 0.0)) > 0.5:
+        if dom == 3 and tex.get('data'):
+            g.L(ramp(g, maps.outputs['ID'], p, 'EmissionColor', x - 150, y + 660), core.inputs['Emission Color'])
+        else:
+            core.inputs['Emission Color'].default_value = p['EmissionColor']
+        em_int = max(0.0, min(20.0, float(p.get('EmissionIntensity', 1.0))))
+        if dom == 3 and tex.get('data2'):
+            if float(p.get('UseMatCapMask', 0.0)) > 0.5:
+                sub = g.math('SUBTRACT', maps.outputs['Emission Mask'], 0.2, x=x - 220, y=y - 450)
+                mask_val = g.math('MULTIPLY', sub, 1.25, x=x - 140, y=y - 450, clamp=True)
+            else:
+                mask_val = maps.outputs['Emission Mask']
+            g.L(g.math('MULTIPLY', mask_val, em_int, x=x - 70, y=y - 450), core.inputs['Emission Strength'])
+        else:
+            core.inputs['Emission Strength'].default_value = em_int
     _tints(g, core, maps, p, tex, dom, x, y)
     if dom == 1:
         _face(g, core, p, tex, x, y)

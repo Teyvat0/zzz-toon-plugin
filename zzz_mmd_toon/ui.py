@@ -80,9 +80,144 @@ def _set_main_light(self, context):
         lighting.set_main_light(gn, self.main_light)
 
 
+def _set_face_light(self, context):
+    gn = lighting.group_for(context.scene)
+    if gn is not None:
+        lighting.set_face_light(gn, self.face_light)
+
+
+def _owner_scene(settings):
+    scene = getattr(settings, 'id_data', None)
+    return scene if isinstance(scene, bpy.types.Scene) else bpy.context.scene
+
+
+def _comp_node(scene, name):
+    tree = scene.node_tree if (scene and scene.use_nodes and scene.node_tree) else None
+    return tree.nodes.get(name) if tree else None
+
+
+def _outline_scale_sockets(scene):
+    owner = scene.get('zzz_owner') if scene else None
+    result = []
+    if not scene:
+        return result
+    for ob in scene.objects:
+        if ob.type != 'MESH' or (owner and ob.get('zzz_owner') != owner):
+            continue
+        for mod in ob.modifiers:
+            if mod.type == 'NODES' and mod.node_group and (not owner or mod.node_group.get('zzz_owner') == owner):
+                if hasattr(mod.node_group, 'interface'):
+                    ident = next((s.identifier for s in mod.node_group.interface.items_tree
+                                  if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Global Scale'), None)
+                    if ident is not None and ident in mod:
+                        result.append((ob, mod, ident))
+    return result
+
+
+def _get_live_outline(self):
+    items = _outline_scale_sockets(_owner_scene(self))
+    if not items:
+        return 1.0
+    ob, mod, ident = items[0]
+    return float(mod[ident])
+
+
+def _set_live_outline(self, value):
+    val = max(0.05, min(5.0, float(value)))
+    for ob, mod, ident in _outline_scale_sockets(_owner_scene(self)):
+        mod[ident] = val
+        ob.update_tag()
+
+
+def _get_lut_mode(self):
+    node = _comp_node(_owner_scene(self), 'ZZZ_ToneLUT')
+    if node is None or 'Mode' not in node.inputs:
+        return 1
+    return max(0, min(2, int(round(node.inputs['Mode'].default_value))))
+
+
+def _set_lut_mode(self, value):
+    scene = _owner_scene(self)
+    node = _comp_node(scene, 'ZZZ_ToneLUT')
+    if node is not None and 'Mode' in node.inputs:
+        node.inputs['Mode'].default_value = float(value)
+        if scene.node_tree:
+            scene.node_tree.update_tag()
+
+
+def _get_bloom_enabled(self):
+    node = _comp_node(_owner_scene(self), 'ZZZ_MultiBloom')
+    if node is None or 'Enabled' not in node.inputs:
+        return True
+    return float(node.inputs['Enabled'].default_value) > 0.5
+
+
+def _set_bloom_enabled(self, value):
+    scene = _owner_scene(self)
+    node = _comp_node(scene, 'ZZZ_MultiBloom')
+    if node is not None and 'Enabled' in node.inputs:
+        node.inputs['Enabled'].default_value = 1.0 if value else 0.0
+        if scene.node_tree:
+            scene.node_tree.update_tag()
+
+
+def _get_eye_opacity(self):
+    node = _comp_node(_owner_scene(self), 'ZZZ_EyeThrough')
+    if node is not None and 'EyeOpacity' in node.inputs:
+        return float(node.inputs['EyeOpacity'].default_value)
+    return float(self.get('_eye_opacity', 0.35))
+
+
+def _set_eye_opacity(self, value):
+    val = max(0.0, min(1.0, float(value)))
+    self['_eye_opacity'] = val
+    scene = _owner_scene(self)
+    node = _comp_node(scene, 'ZZZ_EyeThrough')
+    if node is not None and 'EyeOpacity' in node.inputs:
+        node.inputs['EyeOpacity'].default_value = val
+        if scene.node_tree:
+            scene.node_tree.update_tag()
+
+
+def _get_brow_opacity(self):
+    node = _comp_node(_owner_scene(self), 'ZZZ_EyeThrough')
+    if node is not None and 'BrowOpacity' in node.inputs:
+        return float(node.inputs['BrowOpacity'].default_value)
+    return float(self.get('_brow_opacity', 0.55))
+
+
+def _set_brow_opacity(self, value):
+    val = max(0.0, min(1.0, float(value)))
+    self['_brow_opacity'] = val
+    scene = _owner_scene(self)
+    node = _comp_node(scene, 'ZZZ_EyeThrough')
+    if node is not None and 'BrowOpacity' in node.inputs:
+        node.inputs['BrowOpacity'].default_value = val
+        if scene.node_tree:
+            scene.node_tree.update_tag()
+
+
 class ZZZ_Settings(bpy.types.PropertyGroup):
     main_light: PointerProperty(name='主光', type=bpy.types.Object, poll=_is_sun, update=_set_main_light,
                                 description='选一盏已有的日光灯作主光：方向、颜色、强度驱动着色；留空为内置 Sun')
+    face_light: PointerProperty(name='面部主光', type=bpy.types.Object, poll=_is_sun, update=_set_face_light,
+                                description='可选独立面部日光灯（仅驱动脸部阴影/高光方向；留空则跟随主光）')
+    live_outline_scale: FloatProperty(name='实时描边倍率', min=.05, max=5., default=1.,
+                                      get=_get_live_outline, set=_set_live_outline,
+                                      description='配置后实时调整所有分部描边几何节点 Global Scale（无需重新配置）')
+    lut_mode: EnumProperty(name='3D LUT 模式',
+                           items=[('0', '关闭', '禁用角色 3D LUT 调色'),
+                                  ('1', '内置仿游戏 LUT', '使用纯数学实时生成的 1024×32 浮点 EXR 调色表'),
+                                  ('2', '外部自定义 LUT', '使用手动加载的 1024×32 (.dds / .exr / .png) 调色表')],
+                           get=_get_lut_mode, set=_set_lut_mode)
+    bloom_enabled: BoolProperty(name='启用多级 Bloom', get=_get_bloom_enabled, set=_set_bloom_enabled,
+                                description='启用 Goo 4.4 原生 3 级多尺度金字塔 Bloom（作用于自发光与高光）')
+    eye_opacity: FloatProperty(name='眼睛透刘海', min=0.0, max=1.0, default=0.35, subtype='FACTOR',
+                               get=_get_eye_opacity, set=_set_eye_opacity,
+                               description='前刘海区域眼睛（虹膜/高光）的透出程度；0=不透，1=全透；配置前后均可调节')
+    brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.55, subtype='FACTOR',
+                                get=_get_brow_opacity, set=_set_brow_opacity,
+                                description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；配置前后均可调节')
     resource_dir: StringProperty(name='必需：对应角色JSON与贴图目录', subtype='DIR_PATH', update=clear_scan,
         description='选择对应角色含Materials/Textures的资源目录；同一算法跨角色关联，不使用角色白名单；未解析项明确报告')
     output_dir: StringProperty(name='输出文件夹', subtype='DIR_PATH')   # not shown: empty = next to the .blend (temp if unsaved)
@@ -126,7 +261,7 @@ def _populate_rows(settings, plan):
         row.backend = 'MMD_ORIGINAL' if row.keep_original else 'GAME_JSON'
         row.reversed_normals = bool(data.get('reversed_normals'))
         row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
-        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals')},ensure_ascii=False)
+        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals')},ensure_ascii=False)
     settings.scan_directory = plan.get('resource_dir','')
     kept = sum(bool(r.get('keep_original')) for r in plan['rows'])
     settings.profile_label = '通用关联 · 无角色白名单 · %d / %d 个材质槽已关联，%d 个保留MMD原材质' % (sum(bool(r.get('stem')) for r in plan['rows']),len(plan['rows']),kept)
@@ -194,7 +329,7 @@ class ZZZ_OT_run(bpy.types.Operator):
         settings = context.scene.zzz_toon
         try:
             _, _, root, _, _ = mmd_adapter.selected(context)
-            options = {k: getattr(settings, k) for k in ('resource_dir', 'output_dir', 'outline_scale', 'samples', 'resolution')}
+            options = {k: getattr(settings, k) for k in ('resource_dir', 'output_dir', 'outline_scale', 'samples', 'resolution', 'eye_opacity', 'brow_opacity')}
             if not settings.rows and 'zzz_run' not in root:
                 populate(settings, workflow.scan(context, settings.resource_dir))
             todo = [r for r in settings.rows if pending(r)] if 'zzz_run' not in root else []
@@ -435,8 +570,26 @@ class ZZZ_PT_mapping(bpy.types.Panel):
                 col.row(align=True).prop(row, 'transparency', expand=True)
         for message in (row.warning_text.splitlines() if row.warning_text else ())[:2]:
             _wrapped(box, context, str(message), 'INFO', limit=4)
+        _draw_row_diagnostics(box, context, row)
         if row.role in game_bridge.EYE_SHADOW_ROLES:
             _draw_eye_shadow_tint(box, context, row)
+
+
+def _draw_row_diagnostics(box, context, row):
+    info = json.loads(row.evidence_json or '{}')
+    ev = info.get('evidence') or []
+    src_tag = next((e for e in ev if 'sha256' in e or 'MAE' in e), '')
+    if src_tag:
+        _wrapped(box, context, '图集证据: ' + src_tag, 'CHECKMARK', limit=2)
+    states = info.get('unresolved_states') or {}
+    if states:
+        parts = [f'{k}={states[k]}' for k in ('missing', 'ambiguous', 'outside') if states.get(k)]
+        if parts:
+            _wrapped(box, context, '贴图三态诊断: ' + ', '.join(parts), 'INFO', limit=2)
+    sw = info.get('switches') or {}
+    flags = [lbl for key, lbl in (('emission', '自发光'), ('matcap', 'MatCap'), ('overlay', '叠层')) if sw.get(key)]
+    if flags:
+        _wrapped(box, context, 'JSON特性: ' + ' / '.join(flags), 'SHADERFX', limit=2)
 
 
 def _draw_eye_shadow_tint(box, context, row):
@@ -449,6 +602,103 @@ def _draw_eye_shadow_tint(box, context, row):
             box.prop(socket, 'default_value', text='目影透射颜色')
     except (RuntimeError, ReferenceError, ValueError):
         pass
+
+
+class ZZZ_OT_load_lut(bpy.types.Operator):
+    bl_idname = 'zzz_toon.load_lut'
+    bl_label = '加载外部 3D LUT'
+    bl_description = '安全加载并打包 1024×32 (.dds / .exr / .png) 外部 3D LUT 到合成器白名单槽位'
+
+    filepath: StringProperty(subtype='FILE_PATH')
+    filter_glob: StringProperty(default='*.dds;*.exr;*.png;*.tga;*.hdr', options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        scene = context.scene
+        lut_node = _comp_node(scene, 'ZZZ_ToneLUT')
+        if lut_node is None or lut_node.node_tree is None:
+            self.report({'ERROR'}, '当前场景未配置 ZZZ_ToneLUT 节点')
+            return {'CANCELLED'}
+        ext_node = lut_node.node_tree.nodes.get('ZZZ_ExternalLUT')
+        if ext_node is None:
+            self.report({'ERROR'}, '合成器缺少 ZZZ_ExternalLUT 白名单节点')
+            return {'CANCELLED'}
+        try:
+            from . import compositor_post
+            im = compositor_post.load_external_lut(self.filepath, scene.get('zzz_owner'))
+            ext_node.image = im
+            lut_node.inputs['Mode'].default_value = 2.0
+            if scene.node_tree:
+                scene.node_tree.update_tag()
+            self.report({'INFO'}, '已加载并打包外部 LUT: ' + im.name)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_PT_live_tune(bpy.types.Panel):
+    bl_label = '外观与眼透微调'
+    bl_idname = 'ZZZ_PT_live_tune'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = '仿ZZZ渲染'
+    bl_parent_id = 'ZZZ_PT_render'
+
+    def draw(self, context):
+        layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        configured = lighting.group_for(scene) is not None
+
+        et = _comp_node(scene, 'ZZZ_EyeThrough')
+        rim = _comp_node(scene, 'Group')
+        box = layout.box()
+        box.label(text='前刘海眼透与边缘光', icon='HIDE_OFF')
+        box.prop(settings, 'eye_opacity', text='眼睛透刘海', slider=True)
+        box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
+        if configured and rim is not None and 'Brightness' in rim.inputs:
+            box.prop(rim.inputs['Brightness'], 'default_value', text='屏幕边缘光强度', slider=True)
+        if not configured:
+            _wrapped(box, context, '配置前可预设眼透；完成配置后此处将实时解锁灯光、描边、3D LUT 与 Bloom。', 'INFO', limit=3)
+
+        if not configured:
+            return
+
+        box = layout.box()
+        box.label(text='灯光与描边', icon='LIGHT_SUN')
+        box.prop(settings, 'face_light', text='面部主光')
+        if _outline_scale_sockets(scene):
+            box.prop(settings, 'live_outline_scale', text='实时描边倍率', slider=True)
+
+        lut = _comp_node(scene, 'ZZZ_ToneLUT')
+        if lut is not None:
+            box = layout.box()
+            box.label(text='角色 3D LUT 调色', icon='COLOR')
+            box.prop(settings, 'lut_mode', text='模式')
+            if 'Strength' in lut.inputs:
+                box.prop(lut.inputs['Strength'], 'default_value', text='LUT 强度', slider=True)
+            if 'Exposure' in lut.inputs:
+                box.prop(lut.inputs['Exposure'], 'default_value', text='曝光', slider=True)
+            if settings.lut_mode == '2':
+                row = box.row()
+                row.operator('zzz_toon.load_lut', text='选择外部 LUT (1024×32)', icon='FILE_IMAGE')
+                ext_node = lut.node_tree.nodes.get('ZZZ_ExternalLUT') if lut.node_tree else None
+                if ext_node is None or ext_node.image is None:
+                    _wrapped(box, context, '尚未加载外部 LUT，当前暂时保持原色或请加载 .dds/.exr/.png。', 'INFO', limit=3)
+
+        bloom = _comp_node(scene, 'ZZZ_MultiBloom')
+        if bloom is not None:
+            box = layout.box()
+            box.label(text='多级金字塔 Bloom', icon='LIGHT_POINT')
+            box.prop(settings, 'bloom_enabled', text='启用 Bloom')
+            if 'Threshold' in bloom.inputs:
+                box.prop(bloom.inputs['Threshold'], 'default_value', text='阈值', slider=True)
+            if 'Intensity' in bloom.inputs:
+                box.prop(bloom.inputs['Intensity'], 'default_value', text='强度', slider=True)
 
 
 class ZZZ_PT_advanced(bpy.types.Panel):
@@ -475,7 +725,7 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         _wrapped(layout, context, 'Goo 4.4 预览：背面剔除按 PMX/JSON 推断，异常请自行检查。不含角色模型、贴图或游戏 JSON。', 'INFO', limit=6)
 
 
-CLASSES = (ZZZ_Preferences, ZZZ_MappingRow, ZZZ_Settings, ZZZ_OT_scan, ZZZ_OT_run, ZZZ_OT_choice, ZZZ_OT_restore, ZZZ_UL_mapping, ZZZ_PT_panel, ZZZ_PT_mapping, ZZZ_PT_advanced)
+CLASSES = (ZZZ_Preferences, ZZZ_MappingRow, ZZZ_Settings, ZZZ_OT_scan, ZZZ_OT_run, ZZZ_OT_choice, ZZZ_OT_restore, ZZZ_OT_load_lut, ZZZ_UL_mapping, ZZZ_PT_panel, ZZZ_PT_mapping, ZZZ_PT_live_tune, ZZZ_PT_advanced)
 
 
 def register():

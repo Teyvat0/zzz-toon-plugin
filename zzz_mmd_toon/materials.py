@@ -376,7 +376,7 @@ def _states(surface, md, role, alpha, diagnostics):
     if role in _BODY_ROLES:
         diagnostics["limits"].append(
             "Domain 3 opacity is Alpha only: D.alpha is NOT body/wing/hair opacity. "
-            "Hair D.alpha is used by Hair AOV; JSON blend flags do not rewire alpha."
+            "JSON blend flags do not rewire alpha."
         )
     if any(key in md.floats for key in ("_SrcBlend", "_DstBlend", "_ZWrite", "_StencilComp")):
         diagnostics["limits"].append(
@@ -584,26 +584,13 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                 "(Mix of Transparent BSDF and the toon surface, HASHED); no refraction."
             )
         if role == "hair":
-            inv = tree.nodes.new("ShaderNodeMath")
-            inv.name = "Hair visibility = 1 - D.alpha"
-            inv.operation = "SUBTRACT"
-            inv.inputs[0].default_value = 1.0
-            inv.location = (-700, 650)
-            tree.links.new(main.outputs["Alpha"], inv.inputs[1])
-            front_gate = tree.nodes.new("ShaderNodeMath")
-            front_gate.name = "Hair Front * (1 - D.alpha)"
-            front_gate.operation = "MULTIPLY"
-            front_gate.use_clamp = True
-            front_gate.location = (-550, 680)
-            tree.links.new(inv.outputs[0], front_gate.inputs[0])
-            tree.links.new(core.outputs["Hair Front"], front_gate.inputs[1])
-            _aov(tree, "Hair", source=front_gate.outputs[0], location=(-360, 700))
+            _aov(tree, "Hair", source=core.outputs["Hair Front"], location=(-360, 700))
         if role in _EYE_AOV_ROLES:
             _aov(tree, "Eye", value=1.0, location=(500, -300))
         if role in _BROW_AOV_ROLES:
             _aov(tree, "Eyebrow", value=1.0, location=(500, -450))
         diagnostics["aov"] = {
-            "Hair": "(1-D.alpha)*HairFront" if role == "hair" else None,
+            "Hair": "HairFront" if role == "hair" else None,
             "Eye": 1.0 if role in _EYE_AOV_ROLES else None,
             "Eyebrow": 1.0 if role in _BROW_AOV_ROLES else None,
             "written_by_wrapper": ["Normal", "Rim", "Avatar"],

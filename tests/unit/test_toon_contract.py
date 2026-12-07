@@ -75,6 +75,12 @@ class ToonContractTests(unittest.TestCase):
             src = (ROOT / 'zzz_mmd_toon' / mod_name).read_text(encoding='utf-8')
             compile(src, mod_name, 'exec')
 
+    def test_materials_hair_aov_connects_hair_front_without_alpha_inversion(self):
+        src = (ROOT / 'zzz_mmd_toon' / 'materials.py').read_text(encoding='utf-8')
+        self.assertNotIn('Hair visibility = 1 - D.alpha', src)
+        self.assertNotIn('Hair Front * (1 - D.alpha)', src)
+        self.assertIn('_aov(tree, "Hair", source=core.outputs["Hair Front"]', src)
+
 
 if __name__ == '__main__':
     unittest.main()

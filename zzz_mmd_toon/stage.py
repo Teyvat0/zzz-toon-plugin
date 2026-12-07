@@ -434,6 +434,9 @@ def sync_floor_collider(scene, owner, enabled, *, ground_z=None, center_xy=None,
         collider_ob.rigid_body.collision_shape = 'BOX'
         collider_ob.rigid_body.friction = 0.5
         collider_ob.rigid_body.restitution = 0.0
+        # 勾选全部碰撞层，确保任意 PMX 碰撞组下的裙摆/长发刚体均可与防穿透地板碰撞
+        if hasattr(collider_ob.rigid_body, 'collision_collections'):
+            collider_ob.rigid_body.collision_collections = [True] * len(collider_ob.rigid_body.collision_collections)
     rb_col = rbw.collection if rbw else None
     if rb_col is not None and collider_ob.name not in rb_col.objects:
         rb_col.objects.link(collider_ob)
@@ -530,7 +533,7 @@ def update_stage_look(scene, *, stage_color=None, accent_color=None, shadow_stre
                 bsdf.inputs['Base Color'].default_value = val
             diff = mat.node_tree.nodes.get('ZZZ_StageDiffuse')
             if diff is not None:
-                is_floor = 'PedestalFloor' in mat.name
+                is_floor = 'PedestalDisc' in mat.name
                 val = (rgba[0] * 0.45, rgba[1] * 0.45, rgba[2] * 0.45, 1.0) if is_floor else rgba
                 diff.inputs['Color'].default_value = val
         elif kind == 'accent' and accent_color is not None:
@@ -666,7 +669,11 @@ def apply_render_preset(scene, preset_key, *, aspect_ratio=None, video_format='M
     r, e = scene.render, scene.eevee
     r.resolution_x, r.resolution_y, r.resolution_percentage = w, h, 100
     e.taa_render_samples = int(preset['samples'])
-    r.fps = int(preset['fps'])
+    # 若已使用 60fps 倍帧工具缩放关键帧与帧范围，切回静帧/预览预设时不把帧率降回 30（防止动作变成半速）
+    if scene.get('zzz_range_scaled') and int(preset['fps']) < 60:
+        r.fps = 60
+    else:
+        r.fps = int(preset['fps'])
     r.fps_base = 1.0
 
     # Toon shader outputs pure Emission, so heavy SSR/GI/Raytracing can be disabled in fast presets.

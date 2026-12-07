@@ -534,7 +534,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
             'preserve_source_texture': True,
             'keep_original': False,
             'choices': [],
-            'switches': {'emissive': preset == 'emissive', 'matcap': preset in {'metal', 'leather'}},
+            'switches': {'emission': preset == 'emissive', 'emissive': preset == 'emissive', 'matcap': preset in {'metal', 'leather'}},
             'unresolved_states': {},
             'alpha_range': ar,
         }

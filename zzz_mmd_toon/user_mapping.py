@@ -45,6 +45,8 @@ def path_for(directory):
 
 
 def save(directory, rows, material_names):
+    if not str(directory or '').strip():
+        return ''
     slots = []
     for r in rows:
         sdf_src = r.get('face_sdf_source') or 'AUTO'

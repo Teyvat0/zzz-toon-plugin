@@ -515,6 +515,9 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
 
         face_mode_used = 'NONE'
         custom_sdf_path = str(row.get('face_sdf_path') or '').strip()
+        if custom_sdf_path and bpy is not None:
+            # //相对路径 → 绝对路径（否则 Windows 下被当作网络共享路径而判定文件不存在）
+            custom_sdf_path = bpy.path.abspath(custom_sdf_path)
 
         if domain == 1:
             core.inputs['Skin Mask'].default_value = 1.0

@@ -154,7 +154,10 @@ def builtin_lut_image(owner, size=LUT_SIZE):
 
 def load_external_lut(filepath, owner):
     """安全加载并打包外部 1024×32 LUT（支持 .dds RGBA16F/32F/8、.exr、.png）。"""
-    path = Path(filepath).expanduser().resolve()
+    raw_path = str(filepath or '').strip()
+    if raw_path and bpy is not None and hasattr(bpy, 'path'):
+        raw_path = bpy.path.abspath(raw_path)
+    path = Path(raw_path).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError('找不到自定义 LUT 文件: ' + str(path))
     ext = path.suffix.casefold()

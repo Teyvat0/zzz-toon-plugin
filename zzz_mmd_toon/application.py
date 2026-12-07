@@ -90,6 +90,9 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                         face_sdf_override, use_math_sdf = builtin_path, False
                     elif sdf_src == 'CUSTOM_SDF':
                         custom_path = str(row.get('face_sdf_path') or '').strip()
+                        # 文件选择器保存工程后默认给 //相对路径，必须先按 .blend 位置转绝对路径再判断。
+                        if custom_path:
+                            custom_path = bpy.path.abspath(custom_path)
                         if not custom_path or not Path(custom_path).is_file():
                             raise RuntimeError('自定义脸部 SDF 贴图不存在: ' + custom_path)
                         face_sdf_override, use_math_sdf = str(Path(custom_path).resolve()), False

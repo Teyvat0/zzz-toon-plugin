@@ -128,6 +128,8 @@ def collect_mmd_actions(scene, root=None, *, include_camera=False):
         for cam in cams:
             cur = cam
             while cur is not None:
+                if getattr(cur, 'mmd_type', None) == 'ROOT' or cur.type == 'ARMATURE':
+                    break
                 for act in _iter_ad_actions(getattr(cur, 'animation_data', None)):
                     add(act, 'camera', is_camera=True)
                 cur = cur.parent
@@ -204,10 +206,17 @@ def _scale_blender_action(act, factor, *, pivot=1.0, is_camera=False):
     return len(fcurves), sum(len(v) for v in new_backups.values())
 
 
-def scale_scene_to_60fps(context, *, include_camera=True, pivot=1.0):
-    """Safely double all unscaled MMD actions (30->60fps) and set scene/physics range to 60fps."""
+RANGE_FLAG = 'zzz_range_scaled'   # 场景帧范围已由本工具倍帧的标记（帧率由渲染预设改为 60 时不会误判）
+
+
+def scale_scene_to_60fps(context, *, include_camera=True, pivot=None):
+    """Safely double all unscaled MMD actions (30->60fps) and set scene/physics range to 60fps.
+
+    pivot=None 时以场景 frame_start 为不动点，关键帧与帧范围保持同一中心（起始帧不是 1 也不会错位）。
+    """
     scene = context.scene
     root = _selected_root(context)
+    pivot = float(scene.frame_start) if pivot is None else float(pivot)
     items = collect_mmd_actions(scene, root, include_camera=include_camera)
     to_scale = [item for item in items if not item['action'].get(SCALED_FLAG)]
     already_scaled = len(items) - len(to_scale)
@@ -221,12 +230,19 @@ def scale_scene_to_60fps(context, *, include_camera=True, pivot=1.0):
 
     prev_fps = int(scene.render.fps)
     fps_changed = False
-    if prev_fps != 60:
+    range_pending = not scene.get(RANGE_FLAG)
+    if range_pending and (to_scale or prev_fps != 60):
+        # 帧范围只随“首次倍帧”乘 2，与当前帧率是否已被渲染预设改成 60 无关。
         scene['zzz_prev_fps'] = prev_fps
         scene['zzz_prev_frame_end'] = int(scene.frame_end)
+        scene[RANGE_FLAG] = True
         scene.render.fps = 60
         scene.render.fps_base = 1.0
         scene.frame_end = estimate_scaled_frame_end(scene.frame_start, scene.frame_end, 2.0)
+        fps_changed = True
+    elif prev_fps != 60:
+        scene.render.fps = 60
+        scene.render.fps_base = 1.0
         fps_changed = True
 
     rbw = getattr(scene, 'rigidbody_world', None)
@@ -265,10 +281,12 @@ def restore_scene_to_30fps(context, *, include_camera=True):
     if 'zzz_prev_frame_end' in scene:
         scene.frame_end = int(scene['zzz_prev_frame_end'])
         del scene['zzz_prev_frame_end']
-    elif restored_count > 0 or int(scene.render.fps) != 60:
+    elif restored_count > 0 and scene.get(RANGE_FLAG):
         scene.frame_end = estimate_scaled_frame_end(scene.frame_start, scene.frame_end, 0.5)
-    if 'zzz_prev_fps' in scene:
-        del scene['zzz_prev_fps']
+    # 当前场景从未由本工具倍帧过范围（例如只点过 60fps 预设）时，绝不凭空把结束帧砍半。
+    for key in ('zzz_prev_fps', RANGE_FLAG):
+        if key in scene:
+            del scene[key]
 
     rbw = getattr(scene, 'rigidbody_world', None)
     if rbw is not None and getattr(rbw, 'point_cache', None) is not None:

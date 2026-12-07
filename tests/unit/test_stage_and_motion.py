@@ -105,6 +105,88 @@ class TestMotion60FpsMath(unittest.TestCase):
         self.assertEqual(motion_60fps.estimate_scaled_frame_end(1, 301, 2.0), 601)
         self.assertEqual(motion_60fps.estimate_scaled_frame_end(1, 601, 0.5), 301)
 
+    def test_light_presets_bloom_calibrated_for_linear_hdr(self):
+        self.assertAlmostEqual(stage_presets.LIGHT_PRESETS['STUDIO_SOFT']['bloom_intensity'], 0.28, places=6)
+        for key, preset in stage_presets.LIGHT_PRESETS.items():
+            self.assertGreaterEqual(preset['bloom_intensity'], 0.20, msg=key)
+
+    def test_scale_and_restore_nonzero_frame_start_and_preset_60fps(self):
+        class PropDict(dict):
+            pass
+
+        class FakeKP:
+            def __init__(self, x, y):
+                self.co = [float(x), float(y)]
+                self.handle_left = [float(x) - 1.0, float(y)]
+                self.handle_right = [float(x) + 1.0, float(y)]
+                self.handle_left_type = 'FREE'
+                self.handle_right_type = 'FREE'
+                self.interpolation = 'BEZIER'
+
+        class FakeFCurve:
+            def __init__(self, pts):
+                self.keyframe_points = [FakeKP(x, y) for x, y in pts]
+
+            def update(self):
+                pass
+
+        class FakeAction(PropDict):
+            def __init__(self, pts):
+                super().__init__()
+                self.fcurves = [FakeFCurve(pts)]
+
+            def as_pointer(self):
+                return id(self)
+
+        class FakeObj(PropDict):
+            def __init__(self, otype, action=None, mmd_type=None):
+                super().__init__()
+                self.type = otype
+                self.mmd_type = mmd_type
+                self.parent = None
+                self.children = []
+                self.mmd_root = types.SimpleNamespace(is_built=False)
+                self.animation_data = types.SimpleNamespace(action=action, nla_tracks=[])
+
+        class FakeScene(PropDict):
+            def __init__(self, objs, frame_start=100, frame_end=200, fps=60):
+                super().__init__()
+                self.objects = objs
+                self.camera = None
+                self.frame_start = frame_start
+                self.frame_end = frame_end
+                self.render = types.SimpleNamespace(fps=fps, fps_base=1.0)
+                self.rigidbody_world = None
+
+        act = FakeAction([(100.0, 0.0), (150.0, 1.0)])
+        arm = FakeObj('ARMATURE', action=act)
+        root = FakeObj('EMPTY', mmd_type='ROOT')
+        arm.parent = root
+        root.children.append(arm)
+        scene = FakeScene([root, arm], frame_start=100, frame_end=200, fps=60)
+        ctx = types.SimpleNamespace(scene=scene, active_object=root)
+
+        # 预设已把 fps 设为 60 时，首次倍帧仍必须以 frame_start=100 为中心放大 frame_end 与关键帧
+        res = motion_60fps.scale_scene_to_60fps(ctx, include_camera=False)
+        self.assertEqual(res['status'], 'scaled_to_60fps')
+        self.assertEqual(res['scaled_actions'], 1)
+        self.assertEqual(res['frame_end'], 300)
+        self.assertTrue(scene.get(motion_60fps.RANGE_FLAG))
+        kps = act.fcurves[0].keyframe_points
+        self.assertAlmostEqual(kps[0].co[0], 100.0, places=6)
+        self.assertAlmostEqual(kps[1].co[0], 200.0, places=6)
+
+        # 第一次还原恢复 100..200 与 fps=30，第二次再点还原不得把 frame_end 砍半
+        r1 = motion_60fps.restore_scene_to_30fps(ctx, include_camera=False)
+        self.assertEqual(r1['restored_actions'], 1)
+        self.assertEqual(r1['frame_end'], 200)
+        self.assertEqual(r1['fps'], 30)
+        self.assertAlmostEqual(kps[1].co[0], 150.0, places=6)
+
+        r2 = motion_60fps.restore_scene_to_30fps(ctx, include_camera=False)
+        self.assertEqual(r2['restored_actions'], 0)
+        self.assertEqual(r2['frame_end'], 200)
+
 
 if __name__ == '__main__':
     unittest.main()

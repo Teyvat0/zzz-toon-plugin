@@ -324,6 +324,13 @@ def _choices(row, entries, index):
                 continue
         elif any(not merged.get(prop) for prop in _required(role)):
             continue
+        if role in {'body','hair','wing'}:
+            # 手动选 JSON 会整体替换贴图覆写：这里同样补上 PathID→本地/内置 MatCap 兜底，避免金属/丝袜槽丢失 MatCap。
+            for prop in _MATCAP_PROPS:
+                if merged.get(prop):continue
+                matched=resources.match_builtin_matcap(md,prop,index)
+                if matched is not None:
+                    overrides[prop]=matched[1];merged[prop]=matched[1]
         item={'stem':md.stem,'texture_overrides':overrides,'same_role':jr==target}
         if builtin_face_sdf:
             item['builtin_face_sdf']=builtin_face_sdf

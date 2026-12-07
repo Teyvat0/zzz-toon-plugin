@@ -45,10 +45,14 @@ def _save_cull(self, context):
     if _POPULATING[0]:
         return
     settings = context.scene.zzz_toon
+    raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
+    if settings.no_resource_mode or not raw_dir:
+        return
     try:
         from . import user_mapping
         names = {r.slot: r.source_name for r in settings.rows}
-        user_mapping.save(settings.scan_directory or settings.resource_dir, mapping(settings), names)
+        target_dir = bpy.path.abspath(raw_dir)
+        user_mapping.save(target_dir, mapping(settings), names)
     except Exception as exc:
         settings.status, settings.status_kind = '背面剔除/透明材质已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
 
@@ -243,8 +247,8 @@ def _on_stage_preset_change(self, context):
                 shadow_strength=self.stage_shadow_strength,
                 floor_collider=self.floor_collider,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            self.status, self.status_kind = '切换舞台失败：%s' % exc, 'warn'
 
 
 def _on_stage_look_change(self, context):
@@ -283,8 +287,8 @@ def _on_camera_option_change(self, context):
                 dof_fstop=self.dof_fstop,
                 vmd_camera_yield=self.vmd_camera_yield,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            self.status, self.status_kind = '切换构图失败：%s' % exc, 'warn'
 
 
 def _on_light_preset_change(self, context):
@@ -294,8 +298,8 @@ def _on_light_preset_change(self, context):
     if lighting.group_for(scene) is not None:
         try:
             stage.apply_light_preset(scene, self.light_preset)
-        except Exception:
-            pass
+        except Exception as exc:
+            self.status, self.status_kind = '切换灯光氛围失败：%s' % exc, 'warn'
 
 
 def _get_sun_azimuth(self):
@@ -605,6 +609,19 @@ class ZZZ_OT_run(bpy.types.Operator):
                 'aspect_ratio': settings.aspect_ratio,
                 'light_preset': settings.light_preset,
                 'floor_collider': settings.floor_collider,
+                'stage_options': {
+                    'stage_color': tuple(settings.stage_color),
+                    'stage_accent_color': tuple(settings.stage_accent_color),
+                    'stage_shadow_strength': float(settings.stage_shadow_strength),
+                    'framing_preset': settings.framing_preset,
+                    'camera_lens': float(settings.camera_lens),
+                    'dof_enabled': bool(settings.dof_enabled),
+                    'dof_fstop': float(settings.dof_fstop),
+                    'vmd_camera_yield': bool(settings.vmd_camera_yield),
+                    'render_preset': settings.render_preset,
+                    'video_format': settings.video_format,
+                    'motion_include_camera': bool(settings.motion_include_camera),
+                },
             })
             result = workflow.run(context, mapping=rows, render=self.render, mode=mode, **options)
             new = context.scene.zzz_toon
@@ -653,13 +670,17 @@ class ZZZ_OT_choice(bpy.types.Operator):
             return {'CANCELLED'}
         row.user_selected = True
         settings.unmapped_ack = False
-        try:
-            from . import user_mapping
-            names = {r.slot: r.source_name for r in settings.rows}
-            path = user_mapping.save(settings.scan_directory or settings.resource_dir, mapping(settings), names)
-            settings.status, settings.status_kind = '已选择并记住（下次扫描自动沿用）：' + path, 'info'
-        except Exception as exc:
-            settings.status, settings.status_kind = '已选择，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
+        raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
+        if raw_dir:
+            try:
+                from . import user_mapping
+                names = {r.slot: r.source_name for r in settings.rows}
+                path = user_mapping.save(bpy.path.abspath(raw_dir), mapping(settings), names)
+                settings.status, settings.status_kind = '已选择并记住（下次扫描自动沿用）：' + path, 'info'
+            except Exception as exc:
+                settings.status, settings.status_kind = '已选择，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
+        else:
+            settings.status, settings.status_kind = '已选择（未指定资源目录，未写入映射文件）', 'info'
         return {'FINISHED'}
 
 
@@ -1244,6 +1265,10 @@ class ZZZ_PT_stage(bpy.types.Panel):
             op.preset = key
         if settings.render_preset == 'DANCE_60FPS':
             box.row(align=True).prop(settings, 'video_format', expand=True)
+            if settings.stage_preset == 'TRANSPARENT' and settings.video_format == 'MP4':
+                warn = box.box()
+                warn.alert = True
+                _wrapped(warn, context, 'H.264 MP4 不支持 Alpha 透明通道，导出将为黑底；如需透明底请改选「PNG 序列帧」。', 'ERROR', limit=3)
         if configured:
             box.operator('zzz_toon.apply_render_preset', text='应用当前渲染参数到场景', icon='CHECKMARK').preset = ''
 

@@ -1442,6 +1442,19 @@ class MatCapPathIDFallbackTests(MappingTestCase):
             self.assertEqual(Path(row["texture_overrides"]["_MatCapTex2"]).name, "Eff_MatCap_073.png")
             self.assertNotIn("_MatCapTex2", row["unresolved"])
 
+    def test_choices_include_builtin_matcap_fallback(self):
+        data = dump("MAT_Char_Body_1", role="body", main="Body_D.png",
+                    textures={"_MatCapTex2": env("", path_id=-8079687462892883805)})
+        with virtual_resources({"MAT_Char_Body_1.json": data},
+                               pixels={"Body_D.png": (0.2, 0.4, 0.6)}) as v:
+            catalog = resources.resolve_catalog(v.root)
+            row = {"slot": 0, "name": "Unresolved", "role": "body",
+                   "atlas_path": str((v.root / "Textures" / "Body_D.png").resolve()),
+                   "atlas_candidates": []}
+            choices = mapping._choices(row, catalog["materials"], catalog["index"])
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(Path(choices[0]["texture_overrides"]["_MatCapTex2"]).name, "Eff_MatCap_073.png")
+
 
 if __name__ == "__main__":
     unittest.main()

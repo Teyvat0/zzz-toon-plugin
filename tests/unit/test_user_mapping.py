@@ -129,6 +129,12 @@ class UserMappingTests(unittest.TestCase):
             self.assertEqual(p['slot_errors'], [])
             self.assertEqual(p['errors'], [])
 
+    def test_save_empty_directory_is_noop(self):
+        rows = [row(0, 'a', stem='A')]
+        rows[0]['cull'] = 'OFF'
+        self.assertEqual(user_mapping.save('', rows, {0: 'a'}), '')
+        self.assertEqual(user_mapping.save('   ', rows, {0: 'a'}), '')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -303,7 +303,17 @@ def _render(scene, output, samples, resolution, *, aspect_ratio=None):
     target=output/'仿ZZZ渲染_正面.png';index=2
     while target.exists():target=output/('仿ZZZ渲染_正面_%03d.png'%index);index+=1
     scene.render.filepath=str(target)
-    result=bpy.ops.render.render(write_still=True,scene=scene.name)
+    # 60fps 舞蹈预设可能把输出格式设为 FFMPEG（动画格式），单帧 write_still 会被 Blender 拒绝；渲染静帧期间临时切回 PNG，结束后恢复。
+    image_settings=scene.render.image_settings
+    saved_format,saved_mode=image_settings.file_format,image_settings.color_mode
+    try:
+        image_settings.file_format='PNG'
+        image_settings.color_mode='RGBA'
+        result=bpy.ops.render.render(write_still=True,scene=scene.name)
+    finally:
+        image_settings.file_format=saved_format
+        try:image_settings.color_mode=saved_mode
+        except TypeError:pass
     if result!={'FINISHED'} or not target.is_file() or not target.stat().st_size:raise RuntimeError('渲染未完成')
     return str(target)
 
@@ -319,7 +329,8 @@ def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=No
 
 def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution,
                 eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
-                stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None):
+                stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
+                stage_options=None):
     if not hasattr(scene,'zzz_toon'):return
     from . import ui
     settings=scene.zzz_toon
@@ -340,6 +351,12 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
             settings.light_preset = light_preset
         if floor_collider is not None:
             settings.floor_collider = bool(floor_collider)
+        if stage_options:
+            for key in ('stage_color', 'stage_accent_color', 'stage_shadow_strength',
+                        'framing_preset', 'camera_lens', 'dof_enabled', 'dof_fstop',
+                        'vmd_camera_yield', 'render_preset', 'video_format', 'motion_include_camera'):
+                if key in stage_options and stage_options[key] is not None and hasattr(settings, key):
+                    setattr(settings, key, stage_options[key])
     finally:
         ui._POPULATING[0] = False
     ui.populate(settings,{'rows':rows,'resource_dir':directory,'mode':mode,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
@@ -351,7 +368,8 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
 
 def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1.,
         samples=32, resolution=960, eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
-        stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None):
+        stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
+        stage_options=None):
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     if not .05<=float(outline_scale)<=5 or not 1<=int(samples)<=1024 or not 128<=int(resolution)<=4096:
         raise RuntimeError('描边/采样/分辨率超出安全范围')
@@ -484,13 +502,39 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
               'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(scene.node_tree)),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider)
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options)
+        stage_opts = dict(stage_options or {})
         if stage_preset is not None or floor_collider is not None:
             chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET
             if chosen_stage != 'NONE' or floor_collider:
-                report['stage'] = stage.apply_stage(context, scene, chosen_stage, floor_collider=floor_collider)
+                report['stage'] = stage.apply_stage(
+                    context, scene, chosen_stage,
+                    stage_color=stage_opts.get('stage_color'),
+                    accent_color=stage_opts.get('stage_accent_color'),
+                    shadow_strength=stage_opts.get('stage_shadow_strength'),
+                    floor_collider=floor_collider,
+                )
         if light_preset is not None and light_preset != stage_presets.DEFAULT_LIGHT_PRESET:
             report['light_mood'] = stage.apply_light_preset(scene, light_preset)
+        framing_req = stage_opts.get('framing_preset')
+        lens_req = stage_opts.get('camera_lens')
+        if (framing_req and framing_req != stage_presets.DEFAULT_FRAMING_PRESET) or stage_opts.get('dof_enabled') or (lens_req is not None and abs(float(lens_req) - 50.0) > 1e-3):
+            report['framing'] = stage.apply_camera_framing(
+                context, scene,
+                framing=framing_req,
+                aspect_ratio=aspect_ratio,
+                lens=lens_req,
+                dof_enabled=stage_opts.get('dof_enabled'),
+                dof_fstop=stage_opts.get('dof_fstop'),
+                vmd_camera_yield=bool(stage_opts.get('vmd_camera_yield', False)),
+            )
+        rp_req = stage_opts.get('render_preset')
+        if rp_req in {'PREVIEW', 'DANCE_60FPS'}:
+            report['render_preset'] = stage.apply_render_preset(
+                scene, rp_req,
+                aspect_ratio=aspect_ratio,
+                video_format=stage_opts.get('video_format', stage_presets.DEFAULT_VIDEO_FORMAT),
+            )
         scene.eevee.taa_render_samples=int(samples);scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
         _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)

@@ -259,7 +259,7 @@ def _get_eye_opacity(self):
     node = _comp_node(_owner_scene(self), 'ZZZ_EyeThrough')
     if node is not None and 'EyeOpacity' in node.inputs:
         return float(node.inputs['EyeOpacity'].default_value)
-    return float(self.get('_eye_opacity', 0.35))
+    return float(self.get('_eye_opacity', 0.30))
 
 
 def _set_eye_opacity(self, value):
@@ -277,7 +277,7 @@ def _get_brow_opacity(self):
     node = _comp_node(_owner_scene(self), 'ZZZ_EyeThrough')
     if node is not None and 'BrowOpacity' in node.inputs:
         return float(node.inputs['BrowOpacity'].default_value)
-    return float(self.get('_brow_opacity', 0.55))
+    return float(self.get('_brow_opacity', 0.20))
 
 
 def _set_brow_opacity(self, value):
@@ -289,6 +289,63 @@ def _set_brow_opacity(self, value):
         node.inputs['BrowOpacity'].default_value = val
         if scene.node_tree:
             scene.node_tree.update_tag()
+
+
+def _get_comp_float(settings, node_name, sock_name, default, lo, hi):
+    node = _comp_node(_owner_scene(settings), node_name)
+    if node is not None and sock_name in node.inputs:
+        return max(lo, min(hi, float(node.inputs[sock_name].default_value)))
+    return float(default)
+
+
+def _set_comp_float(settings, node_name, sock_name, value, lo, hi):
+    val = max(lo, min(hi, float(value)))
+    scene = _owner_scene(settings)
+    node = _comp_node(scene, node_name)
+    if node is not None and sock_name in node.inputs:
+        node.inputs[sock_name].default_value = val
+        if scene.node_tree:
+            scene.node_tree.update_tag()
+
+
+def _get_rim_brightness(self):
+    return _get_comp_float(self, 'Group', 'Brightness', 1.0, 0.0, 10.0)
+
+
+def _set_rim_brightness(self, value):
+    _set_comp_float(self, 'Group', 'Brightness', value, 0.0, 10.0)
+
+
+def _get_lut_strength(self):
+    return _get_comp_float(self, 'ZZZ_ToneLUT', 'Strength', 1.0, 0.0, 1.0)
+
+
+def _set_lut_strength(self, value):
+    _set_comp_float(self, 'ZZZ_ToneLUT', 'Strength', value, 0.0, 1.0)
+
+
+def _get_lut_exposure(self):
+    return _get_comp_float(self, 'ZZZ_ToneLUT', 'Exposure', 1.0, 0.1, 4.0)
+
+
+def _set_lut_exposure(self, value):
+    _set_comp_float(self, 'ZZZ_ToneLUT', 'Exposure', value, 0.1, 4.0)
+
+
+def _get_bloom_threshold(self):
+    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Threshold', 1.0, 0.0, 10.0)
+
+
+def _set_bloom_threshold(self, value):
+    _set_comp_float(self, 'ZZZ_MultiBloom', 'Threshold', value, 0.0, 10.0)
+
+
+def _get_bloom_intensity(self):
+    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Intensity', 0.28, 0.0, 3.0)
+
+
+def _set_bloom_intensity(self, value):
+    _set_comp_float(self, 'ZZZ_MultiBloom', 'Intensity', value, 0.0, 3.0)
 
 
 def _on_stage_preset_change(self, context):
@@ -505,18 +562,34 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
                                       get=_get_live_outline, set=_set_live_outline,
                                       description='配置后实时调整所有分部描边几何节点 Global Scale（无需重新配置）')
     lut_mode: EnumProperty(name='3D LUT 模式',
-                           items=[('0', '关闭', '禁用角色 3D LUT 调色'),
-                                  ('1', '内置仿游戏 LUT', '使用纯数学实时生成的 1024×32 浮点 EXR 调色表'),
+                           items=[('0', '关闭', '禁用角色 3D LUT 调色，输出原始着色器颜色'),
+                                  ('1', '内置仿游戏 LUT', '使用纯数学实时生成的 1024×32 浮点 EXR 调色表，还原绝区零电影感对比与高光'),
                                   ('2', '外部自定义 LUT', '使用手动加载的 1024×32 (.dds / .exr / .png) 调色表')],
-                           get=_get_lut_mode, set=_set_lut_mode)
+                           get=_get_lut_mode, set=_set_lut_mode,
+                           description='控制角色 3D LUT 调色表模式：模拟绝区零电影感色彩与高光过渡（仅作用于角色；F12 渲染后调节实时刷新）')
+    lut_strength: FloatProperty(name='LUT 强度', min=0.0, max=1.0, default=1.0, subtype='FACTOR',
+                                get=_get_lut_strength, set=_set_lut_strength,
+                                description='3D LUT 调色混合比例：0=关闭调色（原色），1=全量应用游戏风格调色（F12 渲染后调节实时刷新）')
+    lut_exposure: FloatProperty(name='LUT 曝光', min=0.1, max=4.0, soft_min=0.5, soft_max=2.0, default=1.0,
+                                get=_get_lut_exposure, set=_set_lut_exposure,
+                                description='进入 3D LUT 调色前的角色线性曝光倍率：1.0 为默认，调大提亮画面与高光、调小压暗')
     bloom_enabled: BoolProperty(name='启用多级 Bloom', get=_get_bloom_enabled, set=_set_bloom_enabled,
-                                description='启用 Goo 4.4 原生 3 级多尺度金字塔 Bloom（作用于自发光与高光）')
-    eye_opacity: FloatProperty(name='眼睛透刘海', min=0.0, max=1.0, default=0.35, subtype='FACTOR',
+                                description='启用 Goo 4.4 原生 3 级多尺度金字塔 Bloom：让自发光饰品、灯环与强高光产生柔和外溢光晕（F12 渲染后调节实时刷新）')
+    bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=1.0,
+                                   get=_get_bloom_threshold, set=_set_bloom_threshold,
+                                   description='触发 Bloom 泛光的最低线性亮度门槛：1.0 只对自发光/强高光生效，调低(如 0.5)会让更多亮部泛光')
+    bloom_intensity: FloatProperty(name='Bloom 强度', min=0.0, max=3.0, soft_max=1.5, default=0.28,
+                                   get=_get_bloom_intensity, set=_set_bloom_intensity,
+                                   description='多级金字塔 Bloom 光晕叠加浓度：0=无光晕，默认 0.28 温和通透，建议范围 0.15~0.80')
+    rim_brightness: FloatProperty(name='屏幕边缘光强度', min=0.0, max=10.0, soft_max=3.0, default=1.0,
+                                  get=_get_rim_brightness, set=_set_rim_brightness,
+                                  description='屏幕空间深度边缘光亮度：沿受光一侧轮廓勾勒亮边，0=关闭，1.0=默认，逆光/夜景可调高至 1.5~2.0（F12 渲染后调节实时刷新）')
+    eye_opacity: FloatProperty(name='眼睛透刘海', min=0.0, max=1.0, default=0.30, subtype='FACTOR',
                                get=_get_eye_opacity, set=_set_eye_opacity,
-                               description='前刘海区域眼睛（虹膜/高光）的透出程度；0=不透，1=全透；配置前后均可调节')
-    brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.55, subtype='FACTOR',
+                               description='前刘海区域眼睛（虹膜/高光）的透出程度；0=不透，1=全透；默认 0.30；需 F12 渲染后查看')
+    brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.20, subtype='FACTOR',
                                 get=_get_brow_opacity, set=_set_brow_opacity,
-                                description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；配置前后均可调节')
+                                description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；默认 0.20；需 F12 渲染后查看')
     no_resource_mode: BoolProperty(
         name='纯 PMX 免资源（无需 JSON / 贴图目录）',
         default=False,
@@ -1109,9 +1182,9 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         box.prop(settings, 'eye_opacity', text='眼睛透刘海', slider=True)
         box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
         if configured and rim is not None and 'Brightness' in rim.inputs:
-            box.prop(rim.inputs['Brightness'], 'default_value', text='屏幕边缘光强度', slider=True)
+            box.prop(settings, 'rim_brightness', text='屏幕边缘光强度', slider=True)
         if not configured:
-            _wrapped(box, context, '配置前可预设眼透；完成配置后此处将实时解锁灯光、描边、3D LUT 与 Bloom。', 'INFO', limit=3)
+            _wrapped(box, context, '配置前可预设眼透；完成配置后此处将实时解锁灯光、描边、3D LUT 与 Bloom（眼透/LUT/Bloom 需 F12 渲染后查看）。', 'INFO', limit=3)
 
         if not configured:
             return
@@ -1126,11 +1199,12 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         if lut is not None:
             box = layout.box()
             box.label(text='角色 3D LUT 调色', icon='COLOR')
+            _wrapped(box, context, '模拟绝区零电影感对比与高光色调（仅作用于角色，F12 渲染后实时生效）。', 'INFO', limit=2)
             box.prop(settings, 'lut_mode', text='模式')
             if 'Strength' in lut.inputs:
-                box.prop(lut.inputs['Strength'], 'default_value', text='LUT 强度', slider=True)
+                box.prop(settings, 'lut_strength', text='LUT 强度', slider=True)
             if 'Exposure' in lut.inputs:
-                box.prop(lut.inputs['Exposure'], 'default_value', text='曝光', slider=True)
+                box.prop(settings, 'lut_exposure', text='曝光', slider=True)
             if settings.lut_mode == '2':
                 row = box.row()
                 row.operator('zzz_toon.load_lut', text='选择外部 LUT (1024×32)', icon='FILE_IMAGE')
@@ -1142,11 +1216,12 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         if bloom is not None:
             box = layout.box()
             box.label(text='多级金字塔 Bloom', icon='LIGHT_POINT')
+            _wrapped(box, context, '让自发光饰品、展示台光环与强高光产生柔和外溢光晕（F12 渲染后实时生效）。', 'INFO', limit=2)
             box.prop(settings, 'bloom_enabled', text='启用 Bloom')
             if 'Threshold' in bloom.inputs:
-                box.prop(bloom.inputs['Threshold'], 'default_value', text='阈值', slider=True)
+                box.prop(settings, 'bloom_threshold', text='阈值', slider=True)
             if 'Intensity' in bloom.inputs:
-                box.prop(bloom.inputs['Intensity'], 'default_value', text='强度', slider=True)
+                box.prop(settings, 'bloom_intensity', text='强度', slider=True)
 
 
 class ZZZ_OT_apply_stage(bpy.types.Operator):

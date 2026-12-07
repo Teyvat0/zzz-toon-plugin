@@ -261,6 +261,11 @@ class TestGuiCrashGuards(unittest.TestCase):
             second = ui_mod._choice_items(settings, ctx)
             self.assertIs(first, second)
             self.assertEqual(first[0][0], 'MAT_A_Body')
+
+            ui_src = (ROOT / 'zzz_mmd_toon' / 'ui.py').read_text(encoding='utf-8')
+            for prop in ('rim_brightness', 'lut_strength', 'lut_exposure', 'bloom_threshold', 'bloom_intensity'):
+                self.assertIn(prop + ':', ui_src)
+                self.assertIn('description=', ui_src)
         finally:
             bpy_mod.types = orig_types
             if orig_props is None and hasattr(bpy_mod, 'props'):

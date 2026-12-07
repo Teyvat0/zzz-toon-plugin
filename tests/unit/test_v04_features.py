@@ -133,8 +133,8 @@ class Phase3EditableWhitelistTests(unittest.TestCase):
                 validation.graph_state(make_tree(bad_eye, bad_brow))
 
     def test_renderer_rim_chain_rejects_oob_eye_opacity(self):
-        self.assertEqual(renderer_rim.DEFAULT_EYE_OPACITY, 0.35)
-        self.assertEqual(renderer_rim.DEFAULT_BROW_OPACITY, 0.55)
+        self.assertEqual(renderer_rim.DEFAULT_EYE_OPACITY, 0.30)
+        self.assertEqual(renderer_rim.DEFAULT_BROW_OPACITY, 0.20)
         fake_scene = types.SimpleNamespace(use_nodes=False, node_tree=None)
         for kwargs in (
             {'eye_opacity': -0.01},

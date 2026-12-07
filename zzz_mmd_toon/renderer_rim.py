@@ -7,8 +7,8 @@ from . import compositor_post
 
 GROUP = 'ZZZ_ScreenSpaceRim'
 EYE_THROUGH_GROUP = 'ZZZ_EyeThrough'
-DEFAULT_EYE_OPACITY = 0.35
-DEFAULT_BROW_OPACITY = 0.55
+DEFAULT_EYE_OPACITY = 0.30
+DEFAULT_BROW_OPACITY = 0.20
 RIM_WIDTH, RIM_FADEOUT = 6.0, 1.5   # soft ~3 px inner band
 VERSION = '2'
 

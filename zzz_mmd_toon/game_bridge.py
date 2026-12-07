@@ -6,7 +6,7 @@ from . import resources, toon_surface
 
 # Incompatible authored shader policy: old saved configurations must be rebuilt
 # from trusted PMX / a pre-shading checkpoint, never silently re-baselined.
-RENDER_POLICY = 'mmd-game.v4-pmx-stylized'
+RENDER_POLICY = 'mmd-game.v5-stage-alpha'
 EYE_SHADOW_ROLES = frozenset({'eye_shadow', 'eye_shadow_texture'})
 EYE_SHADOW_TINT_SOCKET = 'EyeShadowTint'
 # Linear transmittance, not display-sRGB pigment or opacity. Alpha is not used.

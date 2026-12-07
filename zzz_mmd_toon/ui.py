@@ -3,8 +3,8 @@
 import json
 from pathlib import Path
 import bpy
-from bpy.props import StringProperty, BoolProperty, IntProperty, FloatProperty, EnumProperty, CollectionProperty, PointerProperty
-from . import workflow, transaction, mmd_adapter, game_bridge, lighting, ui_text
+from bpy.props import StringProperty, BoolProperty, IntProperty, FloatProperty, FloatVectorProperty, EnumProperty, CollectionProperty, PointerProperty
+from . import workflow, transaction, mmd_adapter, game_bridge, lighting, ui_text, stage_presets, stage, motion_60fps, resources
 
 ROLE_ITEMS = [(x, label, '') for x, label in (
     ('UNASSIGNED', '默认身体'), ('face', '脸 / SDF'), ('body', '身体 / 衣物'), ('hair', '头发'), ('wing', '翅膀'),
@@ -68,7 +68,9 @@ class ZZZ_MappingRow(bpy.types.PropertyGroup):
     role: EnumProperty(name='域', items=ROLE_ITEMS)
     pmx_preset: EnumProperty(name='质感预设', items=PRESET_ITEMS, default='cloth')
     face_shade_mode: EnumProperty(name='脸部阴影', items=FACE_SHADE_ITEMS, default='AUTO')
-    face_sdf_path: StringProperty(name='自定义 SDF', subtype='FILE_PATH', default='')
+    face_sdf_source: EnumProperty(name='脸部 SDF', items=resources.BUILTIN_FACE_SDF_ITEMS, default='AUTO', update=_save_cull,
+        description='默认优先角色目录贴图；缺失时自动匹配 4 张内置通用 SDF 或数学自适应兜底，特殊脸型可手选或指定本地贴图')
+    face_sdf_path: StringProperty(name='自定义 SDF', subtype='FILE_PATH', default='', update=_save_cull)
     state: EnumProperty(name='状态', items=STATE_ITEMS, default='AUTO')
     alpha: FloatProperty(name='Alpha', min=0., max=1., default=1.)
     outline: FloatProperty(name='描边宽度', min=0., max=5., default=0.)
@@ -220,6 +222,133 @@ def _set_brow_opacity(self, value):
             scene.node_tree.update_tag()
 
 
+def _on_stage_preset_change(self, context):
+    if _POPULATING[0]:
+        return
+    preset = stage_presets.STAGE_PRESETS.get(self.stage_preset, stage_presets.STAGE_PRESETS['NONE'])
+    _POPULATING[0] = True
+    try:
+        self.stage_color = preset['stage_color']
+        self.stage_accent_color = preset['accent_color']
+        self.stage_shadow_strength = preset['shadow_strength']
+    finally:
+        _POPULATING[0] = False
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        try:
+            stage.apply_stage(
+                context, scene, self.stage_preset,
+                stage_color=self.stage_color,
+                accent_color=self.stage_accent_color,
+                shadow_strength=self.stage_shadow_strength,
+                floor_collider=self.floor_collider,
+            )
+        except Exception:
+            pass
+
+
+def _on_stage_look_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        stage.update_stage_look(
+            scene,
+            stage_color=self.stage_color,
+            accent_color=self.stage_accent_color,
+            shadow_strength=self.stage_shadow_strength,
+        )
+
+
+def _on_floor_collider_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        stage.sync_floor_collider(scene, scene.get('zzz_owner'), self.floor_collider)
+
+
+def _on_camera_option_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+        try:
+            stage.apply_camera_framing(
+                context, scene,
+                framing=self.framing_preset,
+                aspect_ratio=self.aspect_ratio,
+                lens=self.camera_lens,
+                dof_enabled=self.dof_enabled,
+                dof_fstop=self.dof_fstop,
+                vmd_camera_yield=self.vmd_camera_yield,
+            )
+        except Exception:
+            pass
+
+
+def _on_light_preset_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None:
+        try:
+            stage.apply_light_preset(scene, self.light_preset)
+        except Exception:
+            pass
+
+
+def _get_sun_azimuth(self):
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None:
+        return stage.get_sun_angles(scene)[0]
+    return float(self.get('_sun_az', -38.0))
+
+
+def _set_sun_azimuth(self, value):
+    az = max(-180.0, min(180.0, float(value)))
+    self['_sun_az'] = az
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None:
+        el = stage.get_sun_angles(scene)[1]
+        stage.set_sun_angles(scene, az, el)
+
+
+def _get_sun_elevation(self):
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None:
+        return stage.get_sun_angles(scene)[1]
+    return float(self.get('_sun_el', 34.0))
+
+
+def _set_sun_elevation(self, value):
+    el = max(-15.0, min(85.0, float(value)))
+    self['_sun_el'] = el
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None:
+        az = stage.get_sun_angles(scene)[0]
+        stage.set_sun_angles(scene, az, el)
+
+
+def _on_render_preset_change(self, context):
+    if _POPULATING[0]:
+        return
+    preset = stage_presets.RENDER_PRESETS.get(self.render_preset, stage_presets.RENDER_PRESETS['STILL_HD'])
+    _POPULATING[0] = True
+    try:
+        self.samples = int(preset['samples'])
+        self.resolution = int(preset['height'])
+    finally:
+        _POPULATING[0] = False
+    scene = _owner_scene(self)
+    if lighting.group_for(scene) is not None:
+        stage.apply_render_preset(
+            scene, self.render_preset,
+            aspect_ratio=self.aspect_ratio,
+            video_format=self.video_format,
+        )
+
+
 class ZZZ_Settings(bpy.types.PropertyGroup):
     main_light: PointerProperty(name='主光', type=bpy.types.Object, poll=_is_sun, update=_set_main_light,
                                 description='选一盏已有的日光灯作主光：方向、颜色、强度驱动着色；留空为内置 Sun')
@@ -263,6 +392,87 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     samples: IntProperty(name='采样', min=1, max=1024, default=32)         # not shown: export settings are the user's own
     resolution: IntProperty(name='高度像素', min=128, max=4096, default=960)   # not shown: preview render height
     unmapped_ack: BoolProperty(default=False)  # first click warns about unmapped slots, second click renders anyway
+    stage_preset: EnumProperty(
+        name='舞台', items=stage_presets.STAGE_PRESET_ITEMS, default=stage_presets.DEFAULT_STAGE_PRESET,
+        update=_on_stage_preset_change,
+        description='一键生成或切换低面数舞台地面与背景（默认无舞台，可随时自选）',
+    )
+    stage_color: FloatVectorProperty(
+        name='舞台主色', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.20, 0.21, 0.24),
+        update=_on_stage_look_change,
+        description='实时调整影棚/地面/展示台表面底色',
+    )
+    stage_accent_color: FloatVectorProperty(
+        name='光环点缀色', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.82, 1.0, 0.12),
+        update=_on_stage_look_change,
+        description='仿绝区零展示圆台外圈发光灯环颜色',
+    )
+    stage_shadow_strength: FloatProperty(
+        name='地面阴影浓度', min=0.0, max=1.0, default=0.50, subtype='FACTOR',
+        update=_on_stage_look_change,
+        description='单独调节地面/影棚上的角色投影深浅，不影响角色自身卡通明暗',
+    )
+    floor_collider: BoolProperty(
+        name='刚体防穿透地板（可选）', default=False, update=_on_floor_collider_change,
+        description='在角色脚底生成隐形 PASSIVE 刚体碰撞平面，防止烘焙舞蹈物理时裙摆/长发穿入地板',
+    )
+    aspect_ratio: EnumProperty(
+        name='画面比例', items=stage_presets.ASPECT_RATIO_ITEMS, default=stage_presets.DEFAULT_ASPECT_RATIO,
+        update=_on_camera_option_change,
+        description='默认 16:9 横屏，可随时切换竖屏 9:16、4:3 或 1:1 方形',
+    )
+    framing_preset: EnumProperty(
+        name='相机构图', items=stage_presets.FRAMING_PRESET_ITEMS, default=stage_presets.DEFAULT_FRAMING_PRESET,
+        update=_on_camera_option_change,
+        description='自动居中并匹配角色高度，防止上下切边',
+    )
+    camera_lens: FloatProperty(
+        name='焦距 (mm)', min=18.0, max=200.0, default=50.0,
+        update=_on_camera_option_change,
+        description='相机镜头焦距：35mm 广角 / 50mm 标准 / 85mm 特写人像',
+    )
+    dof_enabled: BoolProperty(
+        name='头部自动景深 (DoF)', default=False, update=_on_camera_option_change,
+        description='启用相机景深并将对焦点绑定到角色 HeadCenter（特写模式强烈推荐）',
+    )
+    dof_fstop: FloatProperty(
+        name='光圈 F-Stop', min=0.7, max=16.0, default=2.8,
+        update=_on_camera_option_change,
+        description='景深虚化程度；数值越小背景越柔和',
+    )
+    vmd_camera_yield: BoolProperty(
+        name='保留 VMD 相机（自动让位）', default=False,
+        description='若已导入舞蹈 VMD 镜头动画，启用后一键构图不再覆盖 VMD 相机位置与旋转',
+    )
+    light_preset: EnumProperty(
+        name='灯光氛围', items=stage_presets.LIGHT_PRESET_ITEMS, default=stage_presets.DEFAULT_LIGHT_PRESET,
+        update=_on_light_preset_change,
+        description='一键切换主光角度、色温与合成器边缘光/Bloom 氛围',
+    )
+    sun_azimuth: FloatProperty(
+        name='主光方位角 (°)', min=-180.0, max=180.0, default=-38.0,
+        get=_get_sun_azimuth, set=_set_sun_azimuth,
+        description='水平绕角色旋转主光方向（0° 正前，90° 右侧，±180° 逆光）',
+    )
+    sun_elevation: FloatProperty(
+        name='主光仰角 (°)', min=-15.0, max=85.0, default=34.0,
+        get=_get_sun_elevation, set=_set_sun_elevation,
+        description='主光高度俯仰角；地面投影太阳灯同步联动转向',
+    )
+    render_preset: EnumProperty(
+        name='出图与性能档', items=stage_presets.RENDER_PRESET_ITEMS, default=stage_presets.DEFAULT_RENDER_PRESET,
+        update=_on_render_preset_change,
+        description='快速预览(720p) / 高清静帧(1080p) / 60fps舞蹈(1080p轻量化)',
+    )
+    video_format: EnumProperty(
+        name='视频输出格式', items=stage_presets.VIDEO_FORMAT_ITEMS, default=stage_presets.DEFAULT_VIDEO_FORMAT,
+        update=_on_render_preset_change,
+        description='选择 60fps 舞蹈档的导出格式（MP4 直出 或 PNG 无损序列帧）',
+    )
+    motion_include_camera: BoolProperty(
+        name='同步倍帧相机动作（含 1 帧硬切保护）', default=True,
+        description='30->60fps 时一并处理绑定到相机/父级空物体的 VMD 动作，并保护 1 帧瞬间切镜不产生中间飞镜',
+    )
 
 
 def populate(settings, plan):
@@ -283,6 +493,7 @@ def _populate_rows(settings, plan):
         row.stem, row.role = data.get('stem') or '', data.get('role') or 'body'
         row.pmx_preset = data.get('pmx_preset') or ('hair' if row.role == 'hair' else 'skin' if row.role == 'face' else 'cloth')
         row.face_shade_mode = data.get('face_shade_mode') or 'AUTO'
+        row.face_sdf_source = data.get('face_sdf_source') or 'AUTO'
         row.face_sdf_path = data.get('face_sdf_path') or ''
         row.state, row.alpha, row.outline = data.get('state','AUTO'), data.get('alpha',1.), data.get('outline',.34)
         row.palette_json, row.archive = json.dumps(data.get('palette')), data.get('effect_policy')=='MME_DUPLICATE_OFF'
@@ -294,7 +505,7 @@ def _populate_rows(settings, plan):
         row.backend = 'MMD_ORIGINAL' if row.keep_original else ('PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON')
         row.reversed_normals = bool(data.get('reversed_normals'))
         row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
-        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range')},ensure_ascii=False)
+        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range','math_face_sdf','builtin_face_sdf')},ensure_ascii=False)
     settings.scan_directory = plan.get('resource_dir','')
     kept = sum(bool(r.get('keep_original')) for r in plan['rows'])
     if mode == 'PMX_STYLIZED':
@@ -319,7 +530,8 @@ def _populate_rows(settings, plan):
 
 def mapping(settings):
     return [{'slot': r.slot, 'name': r.source_name, 'role': 'body' if r.role == 'UNASSIGNED' else r.role,
-             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode, 'face_sdf_path': r.face_sdf_path,
+             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode,
+             'face_sdf_source': r.face_sdf_source, 'face_sdf_path': r.face_sdf_path,
              'backend':r.backend, 'alpha': r.alpha, 'state': r.state, 'outline': r.outline, 'cull': r.cull,
              'transparency': r.transparency, 'transparent_auto': r.transparent_auto,
              'palette': json.loads(r.palette_json), 'archive':False, **json.loads(r.evidence_json or '{}'),
@@ -336,7 +548,11 @@ def _choice_items(self, context):
         _CHOICE_ITEMS = [('', '无', '')]
     else:
         choices = json.loads(settings.rows[settings.row_index].evidence_json or '{}').get('choices') or []
-        _CHOICE_ITEMS = [(c['stem'], c['stem'] + ('' if c.get('same_role') else '（域不同）'), '') for c in choices[:80]] \
+        _CHOICE_ITEMS = [(
+            c['stem'],
+            c['stem'] + ('（域不同）' if not c.get('same_role') else '（内置公共SDF）' if c.get('builtin_face_sdf') else '（缺SDF·数学兜底）' if c.get('math_face_sdf') else ''),
+            '',
+        ) for c in choices[:80]] \
             or [('', '无可选JSON', '')]
     return _CHOICE_ITEMS
 
@@ -384,6 +600,12 @@ class ZZZ_OT_run(bpy.types.Operator):
             # Existing rows are checked, not silently discarded. Changing a row
             # after configure requires file rollback, never a hidden rebuild.
             rows = mapping(settings) if settings.rows else None
+            options.update({
+                'stage_preset': settings.stage_preset,
+                'aspect_ratio': settings.aspect_ratio,
+                'light_preset': settings.light_preset,
+                'floor_collider': settings.floor_collider,
+            })
             result = workflow.run(context, mapping=rows, render=self.render, mode=mode, **options)
             new = context.scene.zzz_toon
             # workflow inherits paths/mapping BEFORE saving the renderer scene.
@@ -416,8 +638,17 @@ class ZZZ_OT_choice(bpy.types.Operator):
         row = settings.rows[settings.row_index]
         if self.keep:
             row.stem, row.keep_original, row.backend = '', True, 'MMD_ORIGINAL'
+            ev = json.loads(row.evidence_json or '{}')
+            ev['math_face_sdf'] = False
+            ev['builtin_face_sdf'] = ''
+            row.evidence_json = json.dumps(ev, ensure_ascii=False)
         elif settings.choice:
             row.stem, row.keep_original, row.backend = settings.choice, False, 'GAME_JSON'
+            ev = json.loads(row.evidence_json or '{}')
+            offered = next((c for c in (ev.get('choices') or []) if c.get('stem') == settings.choice), None)
+            ev['math_face_sdf'] = bool(offered and offered.get('math_face_sdf'))
+            ev['builtin_face_sdf'] = offered.get('builtin_face_sdf', '') if offered else ''
+            row.evidence_json = json.dumps(ev, ensure_ascii=False)
         else:
             return {'CANCELLED'}
         row.user_selected = True
@@ -552,6 +783,12 @@ class ZZZ_PT_panel(bpy.types.Panel):
             _wrapped(col, context, '选这个角色的游戏资源文件夹（里面要有 Materials 和 Textures，放着材质 JSON 与贴图）。', 'INFO', limit=4)
             col.prop(settings, 'resource_dir', text='', icon='FILE_FOLDER')
         layout.separator(factor=.4)
+        box_pre = layout.box()
+        box_pre.label(text='出图预设（可选）', icon='SCENE_DATA')
+        split_pre = box_pre.split(factor=.56, align=True)
+        split_pre.prop(settings, 'stage_preset', text='')
+        split_pre.prop(settings, 'aspect_ratio', text='')
+        layout.separator(factor=.3)
         row = layout.row(align=True)
         row.operator('zzz_toon.scan', text='2  扫描材质', icon='VIEWZOOM')
         big = layout.row(align=True)
@@ -618,6 +855,11 @@ class ZZZ_PT_mapping(bpy.types.Panel):
             line = box.row(align=True)
             line.operator('zzz_toon.apply_choice', text='使用此 JSON').keep = False
             line.operator('zzz_toon.apply_choice', text='保留原材质').keep = True
+            if row.role == 'face' and not row.keep_original:
+                col_sdf = box.column(align=True)
+                col_sdf.prop(row, 'face_sdf_source', text='脸部 SDF')
+                if row.face_sdf_source == 'CUSTOM_SDF':
+                    col_sdf.prop(row, 'face_sdf_path', text='自定义 SDF')
         box.separator(factor=.3)
         col = box.column(align=True)
         col.prop(row, 'outline', text='描边宽度')
@@ -760,6 +1002,281 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
                 box.prop(bloom.inputs['Intensity'], 'default_value', text='强度', slider=True)
 
 
+class ZZZ_OT_apply_stage(bpy.types.Operator):
+    bl_idname = 'zzz_toon.apply_stage'
+    bl_label = '应用 / 刷新舞台'
+    bl_description = '按当前舞台预设与配色刷新舞台地面、背景与可选防穿透地板'
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            res = stage.apply_stage(
+                context, context.scene, settings.stage_preset,
+                stage_color=settings.stage_color,
+                accent_color=settings.stage_accent_color,
+                shadow_strength=settings.stage_shadow_strength,
+                floor_collider=settings.floor_collider,
+            )
+            self.report({'INFO'}, '舞台已更新: ' + res['stage'])
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_clear_stage(bpy.types.Operator):
+    bl_idname = 'zzz_toon.clear_stage'
+    bl_label = '清空舞台'
+    bl_description = '移除所有程序化生成的舞台地面与背景物体，保留角色与可选碰撞体设定'
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        _POPULATING[0] = True
+        try:
+            settings.stage_preset = 'NONE'
+        finally:
+            _POPULATING[0] = False
+        scene = context.scene
+        if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+            stage.apply_stage(context, scene, 'NONE', floor_collider=settings.floor_collider)
+        else:
+            stage.clear_stage(scene, keep_collider=True)
+        self.report({'INFO'}, '已清空舞台预设')
+        return {'FINISHED'}
+
+
+class ZZZ_OT_apply_framing(bpy.types.Operator):
+    bl_idname = 'zzz_toon.apply_framing'
+    bl_label = '应用构图 / 焦距'
+    bl_description = '自动重新取景（全身 / 半身 / 面部特写 / 侧45°）或快速切换镜头焦距'
+
+    framing: StringProperty(default='')
+    lens: FloatProperty(default=0.0)
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        _POPULATING[0] = True
+        try:
+            if self.framing and self.framing in stage_presets.FRAMING_PRESETS:
+                settings.framing_preset = self.framing
+                if self.lens <= 0.0:
+                    settings.camera_lens = float(stage_presets.FRAMING_PRESETS[self.framing]['lens'])
+            if self.lens > 0.0:
+                settings.camera_lens = float(self.lens)
+        finally:
+            _POPULATING[0] = False
+        try:
+            res = stage.apply_camera_framing(
+                context, context.scene,
+                framing=settings.framing_preset,
+                aspect_ratio=settings.aspect_ratio,
+                lens=settings.camera_lens,
+                dof_enabled=settings.dof_enabled,
+                dof_fstop=settings.dof_fstop,
+                vmd_camera_yield=settings.vmd_camera_yield,
+            )
+            if res.get('yielded_to_vmd'):
+                self.report({'INFO'}, '检测到 VMD 相机动画，已让位保持原运镜')
+            else:
+                self.report({'INFO'}, '已切换构图: %s (%smm)' % (settings.framing_preset, int(round(settings.camera_lens))))
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_apply_light_preset(bpy.types.Operator):
+    bl_idname = 'zzz_toon.apply_light_preset'
+    bl_label = '应用灯光氛围'
+    bl_description = '一键设置当前主光角度/颜色与屏幕边缘光、Bloom 氛围'
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            stage.apply_light_preset(context.scene, settings.light_preset)
+            self.report({'INFO'}, '已应用灯光氛围: ' + settings.light_preset)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_apply_render_preset(bpy.types.Operator):
+    bl_idname = 'zzz_toon.apply_render_preset'
+    bl_label = '应用出图预设'
+    bl_description = '同步应用分辨率、画幅、采样、帧率与 EEVEE 轻量化性能参数'
+
+    preset: StringProperty(default='')
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        key = self.preset if self.preset in stage_presets.RENDER_PRESETS else settings.render_preset
+        _POPULATING[0] = True
+        try:
+            settings.render_preset = key
+            preset = stage_presets.RENDER_PRESETS[key]
+            settings.samples = int(preset['samples'])
+            settings.resolution = int(preset['height'])
+        finally:
+            _POPULATING[0] = False
+        res = stage.apply_render_preset(
+            context.scene, key,
+            aspect_ratio=settings.aspect_ratio,
+            video_format=settings.video_format,
+        )
+        self.report({'INFO'}, '已应用 %s (%dx%d · %d采样 · %dfps)' % (
+            stage_presets.RENDER_PRESETS[key]['label'],
+            res['resolution'][0], res['resolution'][1], res['samples'], res['fps']))
+        return {'FINISHED'}
+
+
+class ZZZ_OT_scale_60fps(bpy.types.Operator):
+    bl_idname = 'zzz_toon.scale_60fps'
+    bl_label = '30 → 60fps 安全倍帧'
+    bl_description = '将全部骨骼、表情 ShapeKey、材质动画与可选相机同步关键帧 ×2，并设场景为 60fps（带防重复锁与硬切保护）'
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            res = motion_60fps.scale_scene_to_60fps(context, include_camera=settings.motion_include_camera)
+            if res['status'] == 'already_scaled_60fps':
+                self.report({'WARNING'}, '动作已处于 60fps 倍帧状态，未重复叠加（可点还原 30fps）')
+            else:
+                msg = '已倍帧 %d 个动作至 60fps（帧上限 %d）' % (res['scaled_actions'], res['frame_end'])
+                if res['hard_cuts_protected']:
+                    msg += ' · 保护 %d 处相机硬切' % res['hard_cuts_protected']
+                if res['physics_rebuild_required']:
+                    msg += ' · 请在 MMD Tools 先 Clean Physics 再 60fps 重建物理！'
+                    self.report({'WARNING'}, msg)
+                else:
+                    self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_restore_30fps(bpy.types.Operator):
+    bl_idname = 'zzz_toon.restore_30fps'
+    bl_label = '还原 30fps'
+    bl_description = '将已倍帧的关键帧、相机插值与场景帧率安全缩回原始 30fps'
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            res = motion_60fps.restore_scene_to_30fps(context, include_camera=settings.motion_include_camera)
+            self.report({'INFO'}, '已还原 %d 个动作至 %dfps（帧上限 %d）' % (
+                res['restored_actions'], res['fps'], res['frame_end']))
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_PT_stage(bpy.types.Panel):
+    bl_label = '舞台与出图'
+    bl_idname = 'ZZZ_PT_stage'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = '仿ZZZ渲染'
+    bl_parent_id = 'ZZZ_PT_render'
+
+    def draw(self, context):
+        layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
+        configured = lighting.group_for(scene) is not None and bool(scene.get('zzz_owner'))
+
+        # 1. 舞台与地面
+        box = layout.box()
+        box.label(text='舞台与地面（可选）', icon='MESH_GRID')
+        box.prop(settings, 'stage_preset', text='预设')
+        if settings.stage_preset not in ('NONE', 'TRANSPARENT'):
+            row_col = box.row(align=True)
+            row_col.prop(settings, 'stage_color', text='主色')
+            if settings.stage_preset == 'ZZZ_PEDESTAL':
+                row_col.prop(settings, 'stage_accent_color', text='光环')
+            box.prop(settings, 'stage_shadow_strength', slider=True)
+        box.prop(settings, 'floor_collider')
+        if configured:
+            row_act = box.row(align=True)
+            row_act.operator('zzz_toon.apply_stage', text='刷新舞台', icon='FILE_REFRESH')
+            row_act.operator('zzz_toon.clear_stage', text='清空舞台', icon='TRASH')
+
+        # 2. 相机与构图
+        box = layout.box()
+        box.label(text='相机与构图', icon='CAMERA_DATA')
+        box.row(align=True).prop(settings, 'aspect_ratio', expand=True)
+        if configured:
+            row_fr = box.row(align=True)
+            for key, label in (('FULL', '全身'), ('HALF', '半身'), ('CLOSEUP', '特写'), ('HERO_45', '侧45°')):
+                op = row_fr.operator('zzz_toon.apply_framing', text=label, depress=(settings.framing_preset == key))
+                op.framing = key
+                op.lens = 0.0
+            row_lens = box.row(align=True)
+            row_lens.prop(settings, 'camera_lens', text='焦距')
+            for mm in stage_presets.LENS_PRESETS:
+                op = row_lens.operator('zzz_toon.apply_framing', text='%d' % int(mm),
+                                       depress=(abs(settings.camera_lens - mm) < 0.5))
+                op.framing = ''
+                op.lens = mm
+            row_dof = box.row(align=True)
+            row_dof.prop(settings, 'dof_enabled', text='头部景深')
+            if settings.dof_enabled:
+                row_dof.prop(settings, 'dof_fstop', text='F')
+            box.prop(settings, 'vmd_camera_yield')
+        else:
+            _wrapped(box, context, '可先选好画幅比例（默认 16:9 横屏）；配置后可一键切全身/半身/特写及头部景深。', 'INFO', limit=3)
+
+        # 3. 灯光氛围
+        box = layout.box()
+        box.label(text='灯光氛围', icon='LIGHT_SUN')
+        box.prop(settings, 'light_preset', text='氛围')
+        if configured:
+            col_sun = box.column(align=True)
+            col_sun.prop(settings, 'sun_azimuth', slider=True)
+            col_sun.prop(settings, 'sun_elevation', slider=True)
+
+        # 4. 渲染与性能
+        box = layout.box()
+        box.label(text='渲染与性能预设', icon='RENDER_ANIMATION')
+        row_rp = box.row(align=True)
+        for key, label in (('PREVIEW', '快速预览'), ('STILL_HD', '高清静帧'), ('DANCE_60FPS', '60fps舞蹈')):
+            op = row_rp.operator('zzz_toon.apply_render_preset', text=label, depress=(settings.render_preset == key))
+            op.preset = key
+        if settings.render_preset == 'DANCE_60FPS':
+            box.row(align=True).prop(settings, 'video_format', expand=True)
+        if configured:
+            box.operator('zzz_toon.apply_render_preset', text='应用当前渲染参数到场景', icon='CHECKMARK').preset = ''
+
+
+class ZZZ_PT_motion_60fps(bpy.types.Panel):
+    bl_label = 'MMD 舞蹈 60fps'
+    bl_idname = 'ZZZ_PT_motion_60fps'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = '仿ZZZ渲染'
+    bl_parent_id = 'ZZZ_PT_render'
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.zzz_toon
+        info = motion_60fps.inspect_motion_status(context, include_camera=settings.motion_include_camera)
+        box = layout.box()
+        box.label(text='帧率: %d fps  ·  帧范围: %d–%d' % (info['fps'], info['frame_start'], info['frame_end']), icon='TIME')
+        if info['total_actions']:
+            box.label(text='动作: %d 个（已倍帧 %d / 待处理 %d）' % (
+                info['total_actions'], info['scaled_actions'], info['unscaled_actions']), icon='ACTION')
+        else:
+            box.label(text='尚未检测到关键帧动作（可先导入 VMD 动作）', icon='INFO')
+        layout.prop(settings, 'motion_include_camera')
+        row = layout.row(align=True)
+        row.scale_y = 1.25
+        row.operator('zzz_toon.scale_60fps', text='一键 30 → 60fps 倍帧', icon='PLAY')
+        row.operator('zzz_toon.restore_30fps', text='还原 30fps', icon='REW')
+        if info['physics_built']:
+            warn = layout.box()
+            warn.alert = True
+            _wrapped(warn, context, '检测到已构建 MMD 物理：倍帧后请前往 MMD Tools 先点 Clean Physics，再在 60fps 下重新 Build 并烘焙缓存！', 'ERROR', limit=4)
+
+
 class ZZZ_PT_advanced(bpy.types.Panel):
     bl_label = '高级与回退'
     bl_idname = 'ZZZ_PT_advanced'
@@ -784,7 +1301,15 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         _wrapped(layout, context, 'Goo 4.4 预览：背面剔除按 PMX/JSON 推断，异常请自行检查。不含角色模型、贴图或游戏 JSON。', 'INFO', limit=6)
 
 
-CLASSES = (ZZZ_Preferences, ZZZ_MappingRow, ZZZ_Settings, ZZZ_OT_scan, ZZZ_OT_run, ZZZ_OT_choice, ZZZ_OT_restore, ZZZ_OT_load_lut, ZZZ_UL_mapping, ZZZ_PT_panel, ZZZ_PT_mapping, ZZZ_PT_live_tune, ZZZ_PT_advanced)
+CLASSES = (
+    ZZZ_Preferences, ZZZ_MappingRow, ZZZ_Settings,
+    ZZZ_OT_scan, ZZZ_OT_run, ZZZ_OT_choice, ZZZ_OT_restore, ZZZ_OT_load_lut,
+    ZZZ_OT_apply_stage, ZZZ_OT_clear_stage, ZZZ_OT_apply_framing,
+    ZZZ_OT_apply_light_preset, ZZZ_OT_apply_render_preset,
+    ZZZ_OT_scale_60fps, ZZZ_OT_restore_30fps,
+    ZZZ_UL_mapping, ZZZ_PT_panel, ZZZ_PT_stage, ZZZ_PT_motion_60fps,
+    ZZZ_PT_mapping, ZZZ_PT_live_tune, ZZZ_PT_advanced,
+)
 
 
 def register():

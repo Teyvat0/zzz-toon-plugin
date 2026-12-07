@@ -200,12 +200,29 @@ def cleanup():
                 bpy.data.images.remove(image)
 
 
-def _resolve_texture(md, key, *, required=False):
+def _resolve_texture(md, key, *, required=False, allow_external_lighttex=False):
     reference = md.textures.get(key)
     if not reference:
         if required:
             raise KeyError(f"{md.stem}: required texture property {key} is empty")
         return None
+    if key == "_LightTex":
+        candidate = Path(reference)
+        if candidate.is_absolute() and candidate.is_file():
+            if resources.is_builtin_face_sdf_path(reference) or allow_external_lighttex:
+                return str(candidate.resolve())
+    if key.startswith("_MatCapTex"):
+        candidate = Path(reference)
+        if candidate.is_absolute() and candidate.is_file():
+            if resources.is_builtin_matcap_path(reference):
+                return str(candidate.resolve())
+            try:
+                resolved = candidate.resolve()
+                root_path = Path(_CONFIG["resource_root"]).resolve()
+                resolved.relative_to(root_path)
+                return str(resolved)
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
     # TextureIndex.find intentionally raises on ambiguity. Never choose a
     # similarly named atlas or silently keep another character's texture.
     path = _TEXTURE_INDEX.find(reference)
@@ -214,18 +231,23 @@ def _resolve_texture(md, key, *, required=False):
     return str(Path(path).resolve())
 
 
-def _preflight_paths(md, role):
+def _preflight_paths(md, role, *, allow_math_face_sdf=False, allow_external_lighttex=False):
     required = {"_MainTex"} if role != "eye_shadow" else set()
     if role in _BODY_ROLES:
         required.update(("_LightTex", "_OtherDataTex", "_OtherDataTex2"))
-    elif role == "face":
+    elif role == "face" and not (allow_math_face_sdf and not md.textures.get("_LightTex")):
         required.add("_LightTex")
     used = set(required)
     if role in _BODY_ROLES:
         used.update("_MatCapTex" + _suffix(i) for i in range(1, 6))
     elif role in {"eye", "eye_highlight"}:
         used.add("_EyeColorMap")
-    paths = {key: _resolve_texture(md, key, required=key in required) for key in sorted(used)}
+    paths = {
+        key: _resolve_texture(md, key, required=key in required, allow_external_lighttex=allow_external_lighttex)
+        for key in sorted(used)
+    }
+    if role == "face" and allow_math_face_sdf and "_LightTex" not in paths:
+        paths["_LightTex"] = None
     # Record all remaining exact references without loading unused textures.
     # Missing/ambiguous referenced assets fail before new datablocks are made.
     unused = {
@@ -392,7 +414,8 @@ def _discard_failed_build(materials, new_images):
 
 def build_material(resource_stem: str, role: str = "body", name: str | None = None,
                    color_override=None, alpha_override=None, texture_overrides=None,
-                   transparent=False) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
+                   transparent=False, *, face_sdf_override=None,
+                   math_face_sdf: bool = False, face_uv_anchor=None) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
     """Build a fresh surface/outline pair from an exact JSON stem and role.
 
     ``color_override`` is display sRGB RGB(A); alpha_override is linear [0, 1].
@@ -410,13 +433,26 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
     md.textures = dict(md.textures)
     if texture_overrides:
         md.textures.update(texture_overrides)
+    allow_external_lighttex = False
+    if role == "face" and face_sdf_override:
+        if face_sdf_override == "MATH_SDF":
+            md.textures.pop("_LightTex", None)
+            math_face_sdf = True
+        else:
+            md.textures["_LightTex"] = str(Path(face_sdf_override).resolve())
+            math_face_sdf = False
+            allow_external_lighttex = True
     alpha = _finite(alpha_override, "alpha override") if alpha_override is not None else (
         0.4 if role == "eye_shadow" else 1.0
     )
     if not 0.0 <= alpha <= 1.0:
         raise ValueError("alpha_override must be finite and in [0, 1]")
     override = _color(color_override) if color_override is not None else None
-    paths, unused = _preflight_paths(md, role)
+    paths, unused = _preflight_paths(
+        md, role,
+        allow_math_face_sdf=bool(math_face_sdf),
+        allow_external_lighttex=allow_external_lighttex,
+    )
     diagnostics = {
         "backend_version": BACKEND_VERSION, "owner": _CONFIG["owner"],
         "resource_root": _CONFIG["resource_root"], "resource_stem": md.stem,
@@ -494,23 +530,48 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                 amount = 0.0 if matcap_on == 0.0 else p["MatCapAlphaBurst" + suffix]
                 caps.append((i, mc, tint, amount, p["MatCapBlendMode" + suffix]))
         elif role == "face":
-            face = _texture(tree, md, "_LightTex", "Non-Color", uv, diagnostics,
-                            paths, new_images, (-1100, 100))
-            mirror = tree.nodes.new("ShaderNodeVectorMath")
-            mirror.name = "Face mirrored UV: 1-u, v"
-            mirror.operation = "MULTIPLY_ADD"
-            mirror.location = (-1400, -300)
-            mirror.inputs[1].default_value = (-1.0, 1.0, 1.0)
-            mirror.inputs[2].default_value = (1.0, 0.0, 0.0)
-            tree.links.new(uv, mirror.inputs[0])
-            mirrored = _texture(tree, md, "_LightTex", "Non-Color", mirror.outputs["Vector"],
-                                diagnostics, paths, new_images, (-1100, -300))
-            mirrored.name = "Face mirrored lightmap"
-            tex.update(light=face, data=mirrored)
-            diagnostics["limits"].append(
-                "Face uses the JSON-referenced lightmap at UVMap and (1-u,v); "
-                "matching face UV and HeadCenter/HeadForward/HeadRight are workflow dependencies."
-            )
+            if paths.get("_LightTex"):
+                face = _texture(tree, md, "_LightTex", "Non-Color", uv, diagnostics,
+                                paths, new_images, (-1100, 100))
+                mirror = tree.nodes.new("ShaderNodeVectorMath")
+                mirror.name = "Face mirrored UV: 1-u, v"
+                mirror.operation = "MULTIPLY_ADD"
+                mirror.location = (-1400, -300)
+                mirror.inputs[1].default_value = (-1.0, 1.0, 1.0)
+                mirror.inputs[2].default_value = (1.0, 0.0, 0.0)
+                tree.links.new(uv, mirror.inputs[0])
+                mirrored = _texture(tree, md, "_LightTex", "Non-Color", mirror.outputs["Vector"],
+                                    diagnostics, paths, new_images, (-1100, -300))
+                mirrored.name = "Face mirrored lightmap"
+                tex.update(light=face, data=mirrored)
+                diagnostics["limits"].append(
+                    "Face uses the JSON-referenced lightmap at UVMap and (1-u,v); "
+                    "matching face UV and HeadCenter/HeadForward/HeadRight are workflow dependencies."
+                )
+            elif math_face_sdf:
+                from . import pmx_materials
+                sdf_img = pmx_materials.face_sdf_image(_CONFIG["owner"], face_uv_anchor)
+                face = tree.nodes.new("ShaderNodeTexImage")
+                face.name, face.location = "_LightTex", (-1100, 100)
+                face.image = sdf_img
+                tree.links.new(uv, face.inputs["Vector"])
+                mirror = tree.nodes.new("ShaderNodeVectorMath")
+                mirror.name = "Face mirrored UV: 1-u, v"
+                mirror.operation = "MULTIPLY_ADD"
+                mirror.location = (-1400, -300)
+                mirror.inputs[1].default_value = (-1.0, 1.0, 1.0)
+                mirror.inputs[2].default_value = (1.0, 0.0, 0.0)
+                tree.links.new(uv, mirror.inputs[0])
+                mirrored = tree.nodes.new("ShaderNodeTexImage")
+                mirrored.name, mirrored.location = "Face mirrored lightmap", (-1100, -300)
+                mirrored.image = sdf_img
+                tree.links.new(mirror.outputs["Vector"], mirrored.inputs["Vector"])
+                tex.update(light=face, data=mirrored)
+                diagnostics["limits"].append(
+                    "Face JSON has no local _LightTex file; fell back to procedural adaptive math Face SDF."
+                )
+            else:
+                raise KeyError(f"{md.stem}: required texture property _LightTex is missing")
         elif role in {"eye", "eye_highlight"}:
             tex["eye_color"] = _texture(tree, md, "_EyeColorMap", "sRGB", uv, diagnostics,
                                         paths, new_images, (-1100, -250))

@@ -2,7 +2,7 @@
 """Build/prehash all detached shaders before committing to any original material."""
 from pathlib import Path
 import bpy
-from . import materials, pmx_materials, validation, game_bridge, outline_geometry, normal_audit
+from . import materials, pmx_materials, resources, validation, game_bridge, outline_geometry, normal_audit
 
 NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth'}
 PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37)}
@@ -77,11 +77,30 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                                 raise RuntimeError('材质贴图解码失败: ' + str(im.filepath or im.name))
                             checked_images.add(ptr)
             else:
+                face_sdf_override = None
+                use_math_sdf = bool(row.get('math_face_sdf'))
+                if row['role'] == 'face':
+                    sdf_src = row.get('face_sdf_source', 'AUTO')
+                    if sdf_src == 'MATH_SDF':
+                        face_sdf_override, use_math_sdf = 'MATH_SDF', True
+                    elif sdf_src in resources.BUILTIN_FACE_SDF_MAP:
+                        builtin_path = resources.builtin_face_sdf_path(sdf_src)
+                        if not builtin_path:
+                            raise RuntimeError('找不到内置脸部 SDF 资源: ' + sdf_src)
+                        face_sdf_override, use_math_sdf = builtin_path, False
+                    elif sdf_src == 'CUSTOM_SDF':
+                        custom_path = str(row.get('face_sdf_path') or '').strip()
+                        if not custom_path or not Path(custom_path).is_file():
+                            raise RuntimeError('自定义脸部 SDF 贴图不存在: ' + custom_path)
+                        face_sdf_override, use_math_sdf = str(Path(custom_path).resolve()), False
                 surface, outline, info = materials.build_material(
                     row['stem'], row['role'],
                     'ZZZ_Game_' + owner[:8] + '_' + str(row['slot']), alpha_override=1.,
                     color_override=row.get('color_override'), texture_overrides=row.get('texture_overrides'),
                     transparent=is_transparent(row),
+                    face_sdf_override=face_sdf_override,
+                    math_face_sdf=use_math_sdf,
+                    face_uv_anchor=face_uv_anchor,
                 )
                 pending.append((row, source, surface, outline, info))
                 _palette(outline, row.get('palette') or PALETTES.get(row['role'], PALETTES['body']))

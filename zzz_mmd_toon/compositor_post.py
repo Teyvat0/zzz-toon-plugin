@@ -19,7 +19,7 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '1'
+VERSION = '2'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -380,11 +380,12 @@ def build_bloom_group(owner=None):
         return tree
     tree['zzz_editable_inputs'] = _EDITABLE_BLOOM
     tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+    tree.interface.new_socket(name='Glow', in_out='OUTPUT', socket_type='NodeSocketColor')
     for name, kind, dv, lo, hi in (
         ('Image', 'NodeSocketColor', (0., 0., 0., 1.), None, None),
         ('Enabled', 'NodeSocketFloat', 1.0, 0.0, 1.0),
         ('Threshold', 'NodeSocketFloat', 1.0, 0.0, 10.0),
-        ('Intensity', 'NodeSocketFloat', 0.14, 0.0, 3.0),
+        ('Intensity', 'NodeSocketFloat', 0.28, 0.0, 3.0),
     ):
         sock = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=kind)
         sock.default_value = dv
@@ -407,7 +408,7 @@ def build_bloom_group(owner=None):
             _m(tree, 'MULTIPLY', sep.outputs[2], 0.0722),
         ),
     )
-    knee = _m(tree, 'MULTIPLY_ADD', I['Threshold'], 0.5, 1e-4)
+    knee = _m(tree, 'MULTIPLY_ADD', I['Threshold'], 0.25, 1e-4)
     soft_raw = _m(tree, 'SUBTRACT', _m(tree, 'ADD', lum, knee), I['Threshold'])
     soft = _m(tree, 'MINIMUM', _m(tree, 'MAXIMUM', soft_raw, 0.0), _m(tree, 'MULTIPLY', knee, 2.0))
     soft_term = _m(tree, 'DIVIDE', _m(tree, 'MULTIPLY', soft, soft), _m(tree, 'MULTIPLY', knee, 4.0))
@@ -429,4 +430,5 @@ def build_bloom_group(owner=None):
     scaled = _mix_rgb(tree, 'MULTIPLY', 1.0, pyramid, eff_int)
     lit = _mix_rgb(tree, 'ADD', 1.0, I['Image'], scaled)
     L.new(lit, gout.inputs['Image'])
+    L.new(scaled, gout.inputs['Glow'])
     return tree

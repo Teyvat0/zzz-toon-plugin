@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Self-built renderer scene: model attachment, head frame and camera framing."""
+import math
 import re
 import bpy
 from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
+from . import stage_presets
 from .renderer_scene import build, preflight, base  # noqa: F401  (public entry points)
 from .renderer_scene import KEEP  # noqa: F401
 
@@ -180,10 +182,14 @@ def estimate_model_scale(parts):
     return round(max(0.4, min(15.0, height / 1.6)), 4)
 
 
-def fit_camera(context, scene, camera, parts, resolution):
-    scene.render.resolution_x = int(resolution * 4 / 3)
-    scene.render.resolution_y = int(resolution)
-    camera.data.lens, camera.data.sensor_width = 50, 36
+def fit_camera(context, scene, camera, parts, resolution, *, aspect_ratio=None,
+               framing='FULL', lens=None, yaw_deg=None, pitch_deg=None, head_center=None):
+    preset = stage_presets.FRAMING_PRESETS.get(framing, stage_presets.FRAMING_PRESETS['FULL'])
+    res_x, res_y = stage_presets.resolution_for_aspect(resolution, aspect_ratio)
+    scene.render.resolution_x = res_x
+    scene.render.resolution_y = res_y
+    camera.data.lens = float(preset['lens'] if lens is None else lens)
+    camera.data.sensor_width = 36
     camera.data.sensor_fit = 'HORIZONTAL'
     camera.data.shift_x = camera.data.shift_y = 0
     camera.data.clip_start, camera.data.clip_end = .01, 1000
@@ -207,10 +213,27 @@ def fit_camera(context, scene, camera, parts, resolution):
     if not len(points):
         raise RuntimeError('没有可渲染顶点')
 
-    def project(cam):
+    target_points = points
+    z_min, z_max = float(points[:, 2].min()), float(points[:, 2].max())
+    total_h = max(1e-4, z_max - z_min)
+    z0, z1 = preset['z_range']
+    if z0 > 0.0 or z1 < 1.0:
+        lo_z = z_min + total_h * z0
+        hi_z = z_min + total_h * z1
+        mask = (points[:, 2] >= lo_z) & (points[:, 2] <= hi_z)
+        if int(mask.sum()) >= 16:
+            target_points = points[mask]
+    if preset['id'] == 'CLOSEUP' and head_center is not None:
+        hc = np.array(head_center, dtype=np.float64)
+        rad = total_h * 0.14
+        dist_mask = np.linalg.norm(points - hc[None, :], axis=1) <= rad
+        if int(dist_mask.sum()) >= 16:
+            target_points = points[dist_mask]
+
+    def project(cam, pts=target_points):
         # Vectorised bpy_extras.object_utils.world_to_camera_view (same formula).
         inv = np.array(cam.matrix_world.normalized().inverted(), dtype=np.float64)
-        local = points @ inv[:3, :3].T + inv[:3, 3]
+        local = pts @ inv[:3, :3].T + inv[:3, 3]
         z = -local[:, 2]
         frame = [np.array(v, dtype=np.float64) for v in cam.data.view_frame(scene=scene)[:3]]
         safe = np.where(z == 0.0, 1.0, z)
@@ -224,14 +247,19 @@ def fit_camera(context, scene, camera, parts, resolution):
         if cam.data.type != 'ORTHO':
             x, y = np.where(z == 0.0, 0.5, x), np.where(z == 0.0, 0.5, y)
         return x, y, z
-    low, high = points.min(axis=0), points.max(axis=0)
+
+    yaw = math.radians(float(preset['yaw_deg'] if yaw_deg is None else yaw_deg))
+    pitch = math.radians(float(preset['pitch_deg'] if pitch_deg is None else pitch_deg))
+    offset_dir = Vector((math.cos(pitch) * math.sin(yaw), -math.cos(pitch) * math.cos(yaw), -math.sin(pitch))).normalized()
+
+    low, high = target_points.min(axis=0), target_points.max(axis=0)
     look = Vector(((low + high) / 2).tolist())
-    dist, margin = 3., .08
+    dist, margin = 3., float(preset['margin'])
     for _ in range(45):
-        camera.location = look + Vector((0, -dist, 0))
+        camera.location = look + offset_dir * dist
         camera.rotation_euler = (look - camera.location).to_track_quat('-Z', 'Y').to_euler()
         context.view_layer.update()
-        nx, ny, nz = project(camera)
+        nx, ny, nz = project(camera, target_points)
         if nz.min() <= .001:
             dist *= 1.5
             continue
@@ -244,12 +272,16 @@ def fit_camera(context, scene, camera, parts, resolution):
         dist *= max(.6, min(1.6, ratio))
         if abs(ratio-1) < .0001 and max(abs(cx), abs(cy)) < .0001:
             break
-    camera.location = look + Vector((0, -dist, 0))
+    camera.location = look + offset_dir * dist
     camera.rotation_euler = (look-camera.location).to_track_quat('-Z', 'Y').to_euler()
     context.view_layer.update()
-    nx, ny, nz = project(camera)
+    nx, ny, nz = project(camera, target_points)
     bounds = [float(nx.min()), float(nx.max()), float(ny.min()), float(ny.max())]
-    if bounds[0] < .07 or bounds[2] < .07 or bounds[1] > .93 or bounds[3] > .93 or nz.min() <= 0:
-        raise RuntimeError('自动取景切边: ' + str(bounds))
+    if preset['id'] in ('FULL', 'HERO_45'):
+        if bounds[0] < .07 or bounds[2] < .07 or bounds[1] > .93 or bounds[3] > .93 or nz.min() <= 0:
+            raise RuntimeError('自动取景切边: ' + str(bounds))
+    elif nz.min() <= 0:
+        raise RuntimeError('局部取景相机穿入角色前方: ' + str(bounds))
     scene.camera = camera
-    return {'projected_vertices': int(len(points)), 'ndc_bounds': bounds, 'camera': camera.name}
+    return {'projected_vertices': int(len(target_points)), 'ndc_bounds': bounds,
+            'camera': camera.name, 'framing': preset['id'], 'resolution': [res_x, res_y]}

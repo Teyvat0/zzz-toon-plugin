@@ -3,10 +3,10 @@
 bl_info = {
     'name': '仿ZZZ渲染 · MMD',
     'author': 'Teyvat0',
-    'version': (0, 5, 0),
+    'version': (0, 6, 0),
     'blender': (4, 4, 0),
     'location': '3D View > Sidebar > 仿ZZZ渲染',
-    'description': '无角色白名单：支持游戏JSON/贴图目录与纯PMX免资源双模式，一键生成仿绝区零风格渲染，保留原骨架和材质Morph',
+    'description': '无角色白名单：游戏资源/纯PMX双模式，一键配置可选低面数舞台、16:9构图/景深、灯光氛围与MMD 60fps舞蹈倍帧',
     'category': 'Material',
     'warning': 'Requires Goo Engine 4.4 and MMD Tools; scene, shaders and compositor are built by code',
 }

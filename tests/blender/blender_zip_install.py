@@ -205,6 +205,28 @@ def fixture_paths(kind):
 def zip_manifest(report, archive):
     expected, seen = {}, set()
     forbidden_assets = {'.pmx', '.pmd', '.vmd', '.vpd', '.json', '.png', '.jpg', '.jpeg', '.tga', '.dds', '.exr', '.hdr'}
+    allowed_builtin_assets = {
+        'assets/face_sdf/Female_Face_Lightmap.png',
+        'assets/face_sdf/Female_Face_Lightmap_02.png',
+        'assets/face_sdf/Female_Face_Lightmap_03.png',
+        'assets/face_sdf/Male_Face_01_Lightmap.png',
+        'assets/matcap/Eff_MatCap_019.png',
+        'assets/matcap/Eff_MatCap_021.png',
+        'assets/matcap/Eff_MatCap_007.png',
+        'assets/matcap/Eff_MatCap_073.png',
+        'assets/matcap/Eff_MatCap_008.png',
+        'assets/matcap/Eff_MatCap_015.png',
+        'assets/matcap/Eff_MatCap_011.png',
+        'assets/matcap/Eff_MatCap_017.png',
+        'assets/matcap/Eff_MatCap_076.png',
+        'assets/matcap/Eff_MatCap_091.png',
+        'assets/matcap/Eff_Matcap_047.png',
+        'assets/matcap/Eff_MatCap_027.png',
+        'assets/matcap/Eff_Matcap_092.png',
+        'assets/matcap/Eff_Matcap_Evelyn_WhiskeyGlass_1.png',
+        'assets/matcap/Eff_Matcap_Socks.png',
+        'assets/matcap/Eff_MatCap_025.png',
+    }
     with zipfile.ZipFile(archive) as stream:
         for item in stream.infolist():
             raw = item.filename
@@ -223,7 +245,8 @@ def zip_manifest(report, archive):
                     'ZIP must not contain cache/backup files: ' + raw)
             require(path.stem.casefold() not in {'profiles', 'generic_materials'},
                     'Universal ZIP must not ship profiles/generic_materials: ' + raw)
-            require(path.suffix.casefold() not in forbidden_assets, 'Character/model/resource asset found in ZIP: ' + raw)
+            if rel not in allowed_builtin_assets:
+                require(path.suffix.casefold() not in forbidden_assets, 'Character/model/resource asset found in ZIP: ' + raw)
             require(path.suffix.casefold() != '.blend', 'No .blend asset is allowed; scene/shaders are code-built: ' + raw)
             payload = stream.read(item)  # Reading also verifies the ZIP entry CRC.
             value = hashlib.sha256(payload).hexdigest()
@@ -348,7 +371,7 @@ def check_strict_baseline(report, workflow, validation, root, data, label):
     before = counts()
     state, parts, _, arm = workflow._existing(bpy.context, root, data['resource_dir'], data['outline_scale'])
     check(report, label + '_post_split_strict_guard',
-          state == data and data['version'] == workflow.VERSION == '0.5.0'
+          state == data and data['version'] == workflow.VERSION == '0.6.0'
           and data['mesh_guard_schema'] == validation.MESH_GUARD_SCHEMA
           and validation.mesh_state(parts) == data['mesh']
           and validation.skeleton(arm) == data['skeleton']
@@ -419,8 +442,34 @@ def default_bundle(report, addon, renderer, ui, installed, expected, label):
     pref = bpy.context.preferences.addons[PACKAGE].preferences
     check(report, label + '_no_external_template_prefs', not hasattr(pref, 'use_external_template')
           and not hasattr(pref, 'template_path'))
-    check(report, label + '_no_bundled_blend_asset', not (installed / 'assets').exists()
-          and not any(key.endswith('.blend') for key in expected))
+    assets_dir = installed / 'assets'
+    allowed_assets = {
+        installed / 'assets' / 'face_sdf' / 'Female_Face_Lightmap.png',
+        installed / 'assets' / 'face_sdf' / 'Female_Face_Lightmap_02.png',
+        installed / 'assets' / 'face_sdf' / 'Female_Face_Lightmap_03.png',
+        installed / 'assets' / 'face_sdf' / 'Male_Face_01_Lightmap.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_019.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_021.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_007.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_073.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_008.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_015.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_011.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_017.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_076.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_091.png',
+        installed / 'assets' / 'matcap' / 'Eff_Matcap_047.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_027.png',
+        installed / 'assets' / 'matcap' / 'Eff_Matcap_092.png',
+        installed / 'assets' / 'matcap' / 'Eff_Matcap_Evelyn_WhiskeyGlass_1.png',
+        installed / 'assets' / 'matcap' / 'Eff_Matcap_Socks.png',
+        installed / 'assets' / 'matcap' / 'Eff_MatCap_025.png',
+    }
+    extra_assets = ([p for p in assets_dir.rglob('*') if p.is_file() and p not in allowed_assets]
+                    if assets_dir.exists() else [])
+    check(report, label + '_no_bundled_blend_asset',
+          not extra_assets and not any(key.endswith('.blend') for key in expected),
+          [str(p) for p in extra_assets])
     check(report, label + '_renderer_code_built', callable(renderer.build) and callable(renderer.preflight))
     check(report, label + '_registered_sidebar', hasattr(bpy.types.Scene, 'zzz_toon')
           and all(cls.is_registered for cls in ui.CLASSES))
@@ -511,8 +560,8 @@ def execute(args, output, scripts, report, protected):
     addon = importlib.import_module(PACKAGE)
     workflow, validation, adapter, renderer, ui = (importlib.import_module(PACKAGE + '.' + name)
                                                  for name in ('workflow', 'validation', 'mmd_adapter', 'renderer', 'ui'))
-    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 5, 0)
-          and workflow.VERSION == '0.5.0', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
+    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 6, 0)
+          and workflow.VERSION == '0.6.0', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
     default_bundle(report, addon, renderer, ui, installed, expected, 'first_enable')
     module_origins(report, installed, expected, 'first_enable')
     enable_native_mmd(report, protected, adapter)

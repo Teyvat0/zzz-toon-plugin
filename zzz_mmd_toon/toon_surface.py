@@ -8,7 +8,7 @@ import bpy
 from .toon_lib import G
 from . import toon_build, toon_maps
 
-VERSION = '8'
+VERSION = '9'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
@@ -23,6 +23,7 @@ DEFAULTS = {
     'AlbedoSmoothness': 0.03,
     'Glossiness': 0.5,
     'Emission': 0.0,
+    'SkinMatId': 5,
     'UseMatCapMask': 0.0,
     'EmissionIntensity': 1.0,
     'EyeColorIntensity': 1.0,
@@ -169,7 +170,13 @@ def _tints(g, core, maps, p, tex, dom, x, y):
     core.inputs['Deep Tint'].default_value = p['ShadowColor5']
     if has_id:
         idf = maps.outputs['ID']
-        g.L(g.math('LESS_THAN', idf, 0.2, x=x - 150, y=y + 700), core.inputs['Skin Mask'])
+        skin_id = int(round(float(p.get('SkinMatId', 5))))
+        if 0 <= skin_id <= 4:
+            # M.R 5 段对应 suffix 5..1：id=k 落在 segment (4 - k)
+            seg_f = g.math('MINIMUM', g.math('MAXIMUM', g.math('FLOOR', g.math('MULTIPLY', idf, 5.0, x=x - 320, y=y + 700), x=x - 260, y=y + 700), 0.0, x=x - 210, y=y + 700), 4.0, x=x - 160, y=y + 700)
+            g.L(g.math('COMPARE', seg_f, float(4 - skin_id), 0.1, x=x - 100, y=y + 700), core.inputs['Skin Mask'])
+        else:
+            core.inputs['Skin Mask'].default_value = 0.0
         g.L(ramp(g, idf, p, 'ShallowColor', x - 150, y + 300), core.inputs['Shallow Tint'])
         g.L(ramp(g, idf, p, 'ShadowColor', x - 150, y + 500), core.inputs['Deep Tint'])
     elif dom == 1:
@@ -247,10 +254,8 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False):
         else:
             core.inputs['Glossiness'].default_value = gloss
         has_id = bool(tex.get('data'))
-        if has_id and any(abs(float(p['HighlightShape' + suffix(k)]) - 0.6) > 1e-6 for k in range(1, 6)):
-            g.L(_scalar_ramp(g, maps.outputs['ID'], p, 'HighlightShape', x - 180, y + 50, lo=0.0, hi=1.0), core.inputs['Spec Size'])
-        else:
-            core.inputs['Spec Size'].default_value = max(0.0, min(1.0, float(p.get('HighlightShape', 0.6))))
+        # _HighlightShape 在游戏 JSON 中仅为 0/1 造型开关而非高光尺寸，固定保留默认 Spec Size=0.6 以免熄灭高光
+        core.inputs['Spec Size'].default_value = 0.6
         if has_id and any(abs(float(p['ShapeSoftness' + suffix(k)]) - 0.1) > 1e-6 for k in range(1, 6)):
             g.L(_scalar_ramp(g, maps.outputs['ID'], p, 'ShapeSoftness', x - 180, y - 90, lo=0.01, hi=1.0), core.inputs['Spec Soft'])
         else:

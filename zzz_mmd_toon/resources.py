@@ -475,6 +475,283 @@ def summarize_switches(md) -> dict:
     }
 
 
+def _builtin_face_sdf_dir() -> Path:
+    file_path = globals().get("__file__")
+    if file_path:
+        return Path(os.path.abspath(file_path)).parent / "assets" / "face_sdf"
+    return Path(os.path.abspath(".")) / "zzz_mmd_toon" / "assets" / "face_sdf"
+
+
+BUILTIN_FACE_SDF_DIR = _builtin_face_sdf_dir()
+
+BUILTIN_FACE_SDF_MAP = {
+    "BUILTIN_FEMALE_01": "Female_Face_Lightmap.png",
+    "BUILTIN_FEMALE_02": "Female_Face_Lightmap_02.png",
+    "BUILTIN_FEMALE_03": "Female_Face_Lightmap_03.png",
+    "BUILTIN_MALE_01": "Male_Face_01_Lightmap.png",
+}
+
+BUILTIN_FACE_SDF_BY_PATHID = {
+    "-5674503330485877568": "Female_Face_Lightmap.png",
+    "6820996180836908343": "Female_Face_Lightmap_02.png",
+    "5130697274677093675": "Female_Face_Lightmap_03.png",
+    "-308020157019319713": "Male_Face_01_Lightmap.png",
+}
+
+BUILTIN_FACE_SDF_BY_NAME = {
+    Path(filename).stem.casefold(): filename
+    for filename in BUILTIN_FACE_SDF_MAP.values()
+}
+
+BUILTIN_FACE_SDF_ITEMS = (
+    ("AUTO", "自动（目录优先 → 内置公共 → 数学兜底）", "优先使用角色目录自有脸部光照图；缺失时按 PathID/名称自动匹配内置 4 张通用 SDF，否则启用数学自适应 SDF"),
+    ("BUILTIN_FEMALE_01", "内置：女脸 01 (Female_Face_Lightmap)", "绝大多数常规女角色通用脸部 SDF"),
+    ("BUILTIN_FEMALE_02", "内置：女脸 02 (Female_Face_Lightmap_02)", "挽昼 / 爱丽丝 / 叶瞬光 / 维琳娜等新女角色通用脸部 SDF"),
+    ("BUILTIN_FEMALE_03", "内置：女脸 03 (Female_Face_Lightmap_03)", "阿莉亚等无腮颊高光女脸通用脸部 SDF"),
+    ("BUILTIN_MALE_01", "内置：男脸 01 (Male_Face_01_Lightmap)", "哲 / 浅羽悠真 / 赛斯等常规男角色通用脸部 SDF"),
+    ("CUSTOM_SDF", "自定义外部 SDF 贴图...", "手动选择本地文件夹中的专用 *_Face_N / Lightmap 贴图"),
+    ("MATH_SDF", "纯数学自适应 SDF", "按当前模型鼻尖/UV 对称锚点实时生成 512×512 数学 SDF"),
+)
+
+
+def builtin_face_sdf_path(key_or_name: str) -> str | None:
+    """Resolve a built-in common face SDF key or filename to an existing absolute file path."""
+    if not key_or_name:
+        return None
+    filename = BUILTIN_FACE_SDF_MAP.get(key_or_name)
+    if filename is None:
+        stem = Path(str(key_or_name)).stem.casefold()
+        filename = BUILTIN_FACE_SDF_BY_NAME.get(stem)
+    if not filename:
+        return None
+    candidate = _builtin_face_sdf_dir() / filename
+    return os.path.abspath(str(candidate)) if os.path.isfile(str(candidate)) else None
+
+
+def is_builtin_face_sdf_path(path_str: str) -> bool:
+    if not path_str:
+        return False
+    try:
+        root = os.path.abspath(str(_builtin_face_sdf_dir()))
+        target = os.path.abspath(str(path_str))
+        return os.path.commonpath([root, target]) == root
+    except (OSError, ValueError):
+        return False
+
+
+def match_builtin_face_sdf(md) -> tuple[str, str] | None:
+    """Match an unresolved missing _LightTex on a Face JSON to one of the 4 built-in common SDFs."""
+    if md is None or md.textures.get("_LightTex"):
+        return None
+    unres = getattr(md, "unresolved", {}).get("_LightTex")
+    if not unres or unres.get("state") != "missing":
+        return None
+    raw = unres.get("raw")
+    if not isinstance(raw, Mapping) or raw.get("IsNull"):
+        return None
+    name = str(raw.get("Name") or "").strip()
+    filename = None
+    if name:
+        filename = BUILTIN_FACE_SDF_BY_NAME.get(Path(name).stem.casefold())
+    if filename is None:
+        pid = str(raw.get("m_PathID") or "").strip()
+        if pid:
+            filename = BUILTIN_FACE_SDF_BY_PATHID.get(pid)
+    if not filename:
+        return None
+    resolved = builtin_face_sdf_path(filename)
+    return (filename, resolved) if resolved else None
+
+
+def _builtin_matcap_dir() -> Path:
+    file_path = globals().get("__file__")
+    if file_path:
+        return Path(os.path.abspath(file_path)).parent / "assets" / "matcap"
+    return Path(os.path.abspath(".")) / "zzz_mmd_toon" / "assets" / "matcap"
+
+
+BUILTIN_MATCAP_FILES = (
+    "Eff_MatCap_019.png",
+    "Eff_MatCap_021.png",
+    "Eff_MatCap_007.png",
+    "Eff_MatCap_073.png",
+    "Eff_MatCap_008.png",
+    "Eff_MatCap_015.png",
+    "Eff_MatCap_011.png",
+    "Eff_MatCap_017.png",
+    "Eff_MatCap_076.png",
+    "Eff_MatCap_091.png",
+    "Eff_Matcap_047.png",
+    "Eff_MatCap_027.png",
+    "Eff_Matcap_092.png",
+    "Eff_Matcap_Evelyn_WhiskeyGlass_1.png",
+    "Eff_Matcap_Socks.png",
+    "Eff_MatCap_025.png",
+)
+
+BUILTIN_MATCAP_BY_NAME = {
+    Path(filename).stem.casefold(): filename
+    for filename in BUILTIN_MATCAP_FILES
+}
+
+# Verified PathID -> MatCap texture stem table extracted from public ZZZ material JSONs.
+BUILTIN_MATCAP_PATHID_TO_NAME = {
+    "-9210044349981751440": "Eff_Matcap_013",
+    "-9139840526936460063": "Eff_MatCap_007",
+    "-8683120108575057794": "Eff_MatCap_024",
+    "-8391511006433586623": "Eff_MatCap_086",
+    "-8079687462892883805": "Eff_MatCap_073",
+    "-7959568241069339596": "Eff_Matcap_008_LKJ_01",
+    "-7930673654048135894": "Eff_Matcap_Socks",
+    "-7846648603291362723": "Eff_Matcap_115",
+    "-7678717654992888628": "Eff_MatCap_008",
+    "-7464919444498292492": "Eff_Matcap_Astra_CD_2",
+    "-7446707839501496766": "Eff_MatCap_070",
+    "-7363430256326924047": "Eff_MatCap_123",
+    "-7150787070401145643": "Eff_MatCap_114",
+    "-6831393057048828346": "Eff_Matcap_Evelyn_WhiskeyGlass_1",
+    "-6671080245060238265": "Eff_MatCap_083",
+    "-6288871294678231805": "Eff_MatCap_088",
+    "-6060030495293548076": "Eff_MatCap_130",
+    "-5876784973782858201": "Eff_MatCap_022",
+    "-5793241402776479037": "Eff_MatCap_094",
+    "-5565160426017248319": "Eff_MatCap_055",
+    "-5544129343047420842": "Eff_MatCap_075",
+    "-5533260265061183506": "Eff_Matcap_024",
+    "-4926364038638048260": "Eff_Matcap_Socks_03",
+    "-4224729707994380884": "Eff_MatCap_velvet",
+    "-3832790743405947456": "Eff_Matcap_048",
+    "-3766882959853808715": "Eff_MatCap_018",
+    "-3545312217997439605": "Eff_MatCap_111",
+    "-3307708530414959994": "Eff_MatCap_110",
+    "-3113290863941044053": "Eff_MatCap_132",
+    "-3082684948099966786": "Eff_MatCap_012",
+    "-2951340479511718222": "Lisa_Body_Map2_L1",
+    "-2808193902864644482": "Eff_Matcap_024_LCZ_01",
+    "-2645346064420857429": "Eff_MatCap_065",
+    "-2631863074879831005": "Eff_MatCap_120",
+    "-2596880062655487083": "Eff_Matcap_113",
+    "-2512730985974338271": "Eff_MatCap_010",
+    "-2442566214372779580": "Eff_MatCap_032",
+    "-2401745554373494259": "Eff_Matcap_025",
+    "-2336078008897924406": "Eff_MatCap_121",
+    "-2045655533643086977": "Eff_MatCap_117",
+    "-1991949760160049426": "Eff_Matcap_Socks_02",
+    "-1905775757536543166": "Eff_Matcap_030",
+    "-1844215945874150848": "Eff_MatCap_Gem",
+    "-1508176666011561485": "Eff_MatCap_036",
+    "-1395624149432377793": "Eff_Matcap_Evelyn_WhiskeyGlass_2",
+    "-1138129440449688410": "Eff_MatCap_079",
+    "-1079992987382249967": "Eff_MatCap_133",
+    "-1047774796858764165": "Eff_MatCap_037",
+    "-898259903725221387": "Eff_Matcap_Socks_05",
+    "-881182303108686858": "Eff_MatCap_031",
+    "-807226201400800218": "Eff_MatCap_019",
+    "-678875104846557557": "Eff_MatCap_107",
+    "-634089452115796837": "Eff_Matcap_Socks3",
+    "-518665291754815211": "Eff_Matcap_116",
+    "-480544809479531370": "Eff_MatCap_056",
+    "-75756483562472139": "Eff_MatCap_027",
+    "-568194216987135": "Eff_MatCap_011",
+    "135499068365944479": "Eff_MatCap_091",
+    "401316003920725743": "Eff_MatCap_077",
+    "870431852457944231": "Eff_Matcap_053",
+    "1080638537639467625": "Eff_MatCap_067",
+    "1354572958919583123": "Eff_MatCap_072",
+    "1614834203788729912": "Eff_Matcap_112",
+    "1765768915451478408": "Eff_MatCap_042",
+    "1816016582586421663": "Eff_MatCap_069",
+    "2015017380376013716": "Eff_MatCap_017",
+    "2033788112341941385": "Eff_MatCap_009",
+    "2100934680594587838": "Eff_MatCap_006",
+    "2116223978354177842": "Eff_MatCap_035",
+    "2340870008103923877": "Eff_MatCap_014",
+    "3181683028415705271": "Eff_MatCap_016",
+    "3933624682994064574": "Eff_MatCap_076",
+    "4116637714984099291": "Eff_Matcap_092",
+    "4127287382076127225": "Eff_MatCap_128",
+    "4167596324974870070": "Eff_Matcap_084",
+    "4329574449981000485": "Eff_Matcap_023",
+    "4844335398482970539": "Eff_MatCap_043",
+    "4900357752851687881": "Eff_MatCap_078",
+    "4998396159724532131": "Eff_MatCap_Energy_02",
+    "5075943231653877846": "Eff_MatCap_021",
+    "5205582738583653381": "Eff_Matcap_125",
+    "5549579014844164039": "Eff_MatCap_068",
+    "5791334174536911501": "Eff_MatCap_095",
+    "6032497980576422551": "Eff_Matcap_047",
+    "6285005219538785104": "Eff_MatCap_093",
+    "6646911102084445715": "Eff_MatCap_023",
+    "6796178217959605680": "Eff_MatCap_058",
+    "6871833968061393380": "Eff_Matcap_Socks_04",
+    "6894367795418630357": "Eff_MatCap_066",
+    "7242848265258663059": "Eff_Matcap_084_ZZT_01",
+    "7811725049412072707": "Longinus_Body_L",
+    "7851498213615731761": "Eff_MatCap_063",
+    "8059599322407548330": "Eff_MatCap_052",
+    "8554990209093855154": "Eff_MatCap_074",
+    "8701155339201645536": "Eff_MatCap_001",
+    "8726959170845774053": "Eff_MatCap_096",
+    "8750549301166402607": "Eff_MatCap_102",
+    "8962693156294342515": "Eff_Matcap_Astra_CD_1",
+    "9218523422233139444": "Eff_MatCap_015",
+}
+
+
+def builtin_matcap_path(name_or_filename: str) -> str | None:
+    """Resolve a MatCap stem or filename to a bundled public MatCap PNG path."""
+    if not name_or_filename:
+        return None
+    stem = Path(str(name_or_filename)).stem.casefold()
+    filename = BUILTIN_MATCAP_BY_NAME.get(stem)
+    if not filename:
+        return None
+    candidate = _builtin_matcap_dir() / filename
+    return os.path.abspath(str(candidate)) if os.path.isfile(str(candidate)) else None
+
+
+def is_builtin_matcap_path(path_str: str) -> bool:
+    if not path_str:
+        return False
+    try:
+        root = os.path.abspath(str(_builtin_matcap_dir()))
+        target = os.path.abspath(str(path_str))
+        return os.path.commonpath([root, target]) == root
+    except (OSError, ValueError):
+        return False
+
+
+def match_builtin_matcap(md, prop: str, texture_index=None) -> tuple[str, str, str] | None:
+    """Resolve an unnamed or missing _MatCapTex* slot via local PathID->Name or bundled MatCaps."""
+    if md is None or not prop or md.textures.get(prop):
+        return None
+    unres = getattr(md, "unresolved", {}).get(prop)
+    if not unres:
+        return None
+    raw = unres.get("raw")
+    if not isinstance(raw, Mapping) or raw.get("IsNull"):
+        return None
+    name = str(raw.get("Name") or "").strip()
+    stem = Path(name).stem if name else ""
+    if not stem:
+        pid = str(raw.get("m_PathID") or "").strip()
+        if pid:
+            stem = BUILTIN_MATCAP_PATHID_TO_NAME.get(pid, "")
+    if not stem:
+        return None
+    if texture_index is not None:
+        try:
+            local_hit = texture_index.find(stem)
+        except AmbiguousTextureError:
+            local_hit = None
+        if local_hit and Path(str(local_hit)).is_file():
+            return (stem, os.path.abspath(str(local_hit)), "local_pathid")
+    bundled = builtin_matcap_path(stem)
+    if bundled:
+        return (stem, bundled, "builtin")
+    return None
+
+
 def _inference_candidates(prop, role, number, images, atlas):
     if role in _ATLAS_ROLES and prop in _CHANNELS:
         channels, unique_family = atlas

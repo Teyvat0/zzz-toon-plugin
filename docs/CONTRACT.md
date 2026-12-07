@@ -1,4 +1,4 @@
-# v0.5.0 通用绝区零及纯 PMX 渲染合同（原生分材质）
+# v0.6.0 通用绝区零、纯 PMX、可选舞台与 60fps 舞蹈渲染合同（原生分材质）
 
 ## 用户要求与范围
 - 用户自行用 MMD Tools 导入 PMX，侧边栏**默认仍为「绝区零游戏资源」模式**（需选择对应角色的游戏 JSON / 贴图目录）；勾选「**纯 PMX 免资源**」后无需任何解包 JSON / DNMA 贴图，可直接对无解包资源的绝区零 PMX 及原神 / 星铁 / 鸣潮 / 通用 MMD 模型一键生成仿绝区零风格化渲染。
@@ -18,7 +18,10 @@
 - 唯一输出目录、禁止覆盖输入 / 既有工程 / 回退点。重复配置严格验证后才 no-op，不叠加节点 / 修改器 / 物理，不重算基线掩盖改动；旧版本必须从原工程或 `00` 开始。源 / 渲染场景共享分部模型数据，切场景不撤销分离或桥接；打开完整文件回退会放弃未保存状态。
 
 ## 可验证的 Goo 视觉策略
-- 新 `render_policy = mmd-game.v4-pmx-stylized` 与 mesh schema 分开验证；旧 0.2.1 / 0.3.1 / 0.4.x 配置不得自动重采样 shader 基线。必须从原 PMX / `00` 重新配置。
+- 新 `render_policy = mmd-game.v5-stage-alpha` 与 mesh schema 分开验证；旧 0.2.1 / 0.3.1 / 0.4.x / 0.5.x 配置不得自动重采样 shader 基线。必须从原 PMX / `00` 重新配置。
+- **v0.6.0 舞台与透明通道合同**：合成器末尾通过 `CompositorNodeSetAlpha`（`ZZZ_PreserveAlpha`, `REPLACE_ALPHA`）从渲染层回传 Alpha 通道，使 `TRANSPARENT` 舞台仅靠切换 `scene.render.film_transparent = True` 即可输出纯净透明底 PNG，不破坏 `validation.scene_gate` 合成器拓扑哈希。所有程序化舞台地面/背景/展示台/独立投影灯与可选防穿透碰撞地板统一使用 `zzz_stage_owner` 与 `zzz_stage_role` 属性，收口于 `ZZZ_舞台_<owner[:8]>`（且对 `Eye` ViewLayer `exclude = True`），严禁携带 `zzz_owner`。
+- **v0.6.0 MMD 30→60fps 安全倍帧合同**：同步 ×2 缩放骨架、`ShapeKey`、根/材质 Morph 与可选相机/父级空物体 `Action`（含 1 帧硬切镜自动 `CONSTANT` 保护与可逆 30fps 还原），标记 `zzz_scaled_60fps` 防止二次误倍帧；若角色已构建物理则显式提示用户先 Clean Physics 再于 60fps 下重 Build。
+- **v0.6.0 公共脸部 SDF 兜底与自选支持**：插件 `assets/face_sdf/` 内置 4 张通用脸部 SDF 模板（`Female_Face_Lightmap` / `_02` / `_03`、`Male_Face_01_Lightmap`）。角色目录优先使用自身贴图；若 Face JSON 仅引用跨包公共资产而本地缺 `_LightTex`，自动按 `Name` / `m_PathID` 命中对应内置公共 SDF（未命中的未知特殊脸型回退自适应纯数学 Face SDF），且允许在「材质映射」中手动切换内置预设或指定本地自定义 SDF 文件。
 - 背面剔除保留原材质已开启值与 PMX 单面要求；直接 JSON 表面的明确 `_Cull=2` 不被 `_DoubleSided=1` 取消，眼 / 口 / 贴花域仍用其双面预览策略；借参数的独立叠层保留自己的原生剔除。不是角色 / 槽位特例，也不声称原游戏或所有 Unity pass 剔除等效。
 - `eye_shadow` / `eye_shadow_texture` 改为有色 Transparent BSDF，分别保留常量覆盖 / 独立解析 atlas Alpha，再乘原生实例 Alpha；不执行黑色 Forward、描边或 AOV。原 Diffuse Morph 继续以比值驱动透射色；Alpha=0 白色透射。
 - **声明式受控热调白名单（`zzz_editable_inputs` / `zzz_editable_image_nodes`）**：仅放行白名单中**未连接且有有限安全上下界**的控件数值调节——覆盖 `EyeShadowTint`（RGBA 0..1）、几何描边 `Global Scale`（0.05..5.0）、合成器 `EyeOpacity`/`BrowOpacity`（0..1）、`Brightness`（边缘光 0..10）、3D LUT `Strength`/`Exposure`/`Mode`（及打包验证过的 `ZZZ_ExternalLUT` 1024×32 Non-Color 槽）、多级 Bloom `Enabled`/`Threshold`/`Intensity`；白名单元数据本身与所有节点/连线/非白名单输入仍由 `validation` 严格哈希锁死。
@@ -39,7 +42,8 @@
 
 ## 模块、许可与验证
 - `resources.resolve_catalog`：显式引用优先；保留原始 Name / FileID / PathID；输出 `missing / ambiguous / outside` 三态未解析诊断与 `summarize_switches` 开关摘要。仅唯一结构关系或独立 PMX 图像证据可标记 `inferred`；这不是 PathID 解码或游戏原绑定确证，多候选 MatCap 不猜。
-- `pmx_classify.plan_pmx` 与 `pmx_materials.build_material`：零解包资产分类与材质构建后端；支持跨语种/拼音词典、`face_decal` 域、按槽 UV 落区精准 Alpha 检测（防共用图集连坐误判透明）、纯数学自适应 512×512 Face SDF、3D 头部椭球平滑光照、256×256 工作室 MatCap、原生 Sphere 复用与程序化发丝高光；打包白名单共 32 个运行时模块，依然不含任何角色资源、角色表或 `generic_materials`。
+- `pmx_classify.plan_pmx` 与 `pmx_materials.build_material`：零解包资产分类与材质构建后端；支持跨语种/拼音词典、`face_decal` 域、按槽 UV 落区精准 Alpha 检测（防共用图集连坐误判透明）、纯数学自适应 512×512 Face SDF、3D 头部椭球平滑光照、256×256 工作室 MatCap、原生 Sphere 复用与程序化发丝高光。
+- `stage_presets`、`stage` 与 `motion_60fps`：提供 5 套可选程序化舞台、4 种画幅比例（UI 默认 `16:9` 横屏）、4 种自动构图（全身/半身/面部特写/侧 45°）与 `HeadCenter` 自动景深、5 套灯光氛围与主光方位/仰角滑块、3 档性能预设（快速预览/高清静帧/60fps 舞蹈）、可选 `PASSIVE` 刚体防穿透地板及独立「MMD 舞蹈 60fps」子面板。打包白名单共 35 个运行时模块，依然不含任何角色资源、角色表或 `generic_materials`。
 - `native_split.separate`：实际原生分离、exact provenance、Morph 引用迁移、临时标记 / SDEF 缓存清理和分离后基线；`workflow.run` 按 `00` → 分离 → `01` → 渲染场景 / 着色执行，不能以旧的无分离入口替代。
 - `application.apply`：全部选中 JSON / 图像解码与文件哈希先于任何原材质提交。`game_bridge.attach` / `outline_geometry.attach` 保留原 Material 身份，在已分离分部挂桥 / GN，独立描边色 / 宽度、动态原生 Alpha、shell AOV 屏蔽；不再承诺原 Object / Mesh ID 或原槽布局不变。
 - `validation`：v3 `authored-mesh.v3-shape-attribute-uv-structure` 守护稳定 typed attrs（含 crease / 自定义名 / UV pin）、全组及权重、UV 结构、ShapeKey 相对关系 / 分组 / use_relative / reference / frame / interpolation / lock_shape / 坐标，以及原骨、Material / Morph 目标、桥、游戏节点与 GN；正常 value / eval_time、原生 slider / mute、实例 Diffuse / Alpha 与动作不冻结。未知类型阻断，旧基线不重采样，不把局部 gate 当碰撞 / 全动画认证。

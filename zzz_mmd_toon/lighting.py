@@ -78,6 +78,14 @@ def set_main_light(gn, light):
                     target.id = light.data
     gn[KEY] = light
     gn.update_tag()
+    try:
+        from . import stage
+        owner = gn.get('zzz_owner')
+        for sc in bpy.data.scenes:
+            if not owner or sc.get('zzz_owner') == owner:
+                stage.sync_shadow_sun_target(sc, light)
+    except Exception:
+        pass
     return light
 
 

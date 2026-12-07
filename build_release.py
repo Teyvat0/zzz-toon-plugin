@@ -29,9 +29,31 @@ def _source_version():
 
 VERSION = _source_version()
 MODULES = ('__init__', 'application', 'auto_mapping', 'compat', 'compositor_post', 'dependencies', 'game_bridge', 'light_head', 'lighting',
-           'materials', 'mmd_adapter', 'normal_audit', 'native_split', 'outline_geometry', 'pmx_classify', 'pmx_materials', 'renderer',
-           'renderer_rim', 'renderer_scene', 'resources', 'toon_build', 'toon_core', 'toon_lib', 'toon_maps', 'toon_outline',
+           'materials', 'mmd_adapter', 'motion_60fps', 'normal_audit', 'native_split', 'outline_geometry', 'pmx_classify', 'pmx_materials', 'renderer',
+           'renderer_rim', 'renderer_scene', 'resources', 'stage', 'stage_presets', 'toon_build', 'toon_core', 'toon_lib', 'toon_maps', 'toon_outline',
            'toon_surface', 'transaction', 'ui', 'ui_text', 'user_mapping', 'validation', 'workflow')
+BUILTIN_ASSETS = (
+    'assets/face_sdf/Female_Face_Lightmap.png',
+    'assets/face_sdf/Female_Face_Lightmap_02.png',
+    'assets/face_sdf/Female_Face_Lightmap_03.png',
+    'assets/face_sdf/Male_Face_01_Lightmap.png',
+    'assets/matcap/Eff_MatCap_019.png',
+    'assets/matcap/Eff_MatCap_021.png',
+    'assets/matcap/Eff_MatCap_007.png',
+    'assets/matcap/Eff_MatCap_073.png',
+    'assets/matcap/Eff_MatCap_008.png',
+    'assets/matcap/Eff_MatCap_015.png',
+    'assets/matcap/Eff_MatCap_011.png',
+    'assets/matcap/Eff_MatCap_017.png',
+    'assets/matcap/Eff_MatCap_076.png',
+    'assets/matcap/Eff_MatCap_091.png',
+    'assets/matcap/Eff_Matcap_047.png',
+    'assets/matcap/Eff_MatCap_027.png',
+    'assets/matcap/Eff_Matcap_092.png',
+    'assets/matcap/Eff_Matcap_Evelyn_WhiskeyGlass_1.png',
+    'assets/matcap/Eff_Matcap_Socks.png',
+    'assets/matcap/Eff_MatCap_025.png',
+)
 
 
 def sha(path):
@@ -40,6 +62,7 @@ def sha(path):
 
 def checked_sources():
     paths = [SOURCE / (m + '.py') for m in MODULES]
+    paths += [SOURCE / rel for rel in BUILTIN_ASSETS]
     paths += [SOURCE / 'README.md', SOURCE / 'LICENSE', SOURCE / 'blender_manifest.toml']
     for path in paths:
         if not path.is_file():
@@ -79,7 +102,7 @@ def checked_sources():
     if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != '.'.join(map(str, VERSION)):
         raise RuntimeError('Release version disagrees with runtime')
     policy = assignment(trees['game_bridge'], 'RENDER_POLICY')
-    if policy != 'mmd-game.v4-pmx-stylized':
+    if policy != 'mmd-game.v5-stage-alpha':
         raise RuntimeError('Unexpected renderer policy: ' + str(policy))
     return paths, assignment(trees['validation'], 'MESH_GUARD_SCHEMA'), policy
 
@@ -119,7 +142,8 @@ def main():
                      'md5': hashlib.md5(zip_path.read_bytes()).hexdigest()},
         'files': [{'path': p.relative_to(ROOT).as_posix(), 'entry': 'zzz_mmd_toon/' + p.relative_to(SOURCE).as_posix(),
                    'bytes': len(frozen[p]), 'sha256': hashlib.sha256(frozen[p]).hexdigest()} for p in paths],
-        'runtime_modules': list(MODULES), 'character_assets_in_zip': False,
+        'runtime_modules': list(MODULES), 'builtin_face_sdf_assets': list(BUILTIN_ASSETS),
+        'character_assets_in_zip': False,
         'character_profile_module_in_zip': False, 'no_json_backend_in_zip': False,
         'pmx_stylized_backend_in_zip': True,
         'validation': 'build integrity only; actual installation/render/guard/motion regressions require separate evidence',

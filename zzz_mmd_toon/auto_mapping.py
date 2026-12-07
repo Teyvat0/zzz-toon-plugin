@@ -280,6 +280,17 @@ def _family(path, index):
     return result
 
 
+def _face_can_use_math_sdf(md):
+    """Face JSON has a non-null unnamed _LightTex reference absent from this character folder."""
+    if md.textures.get('_LightTex'):
+        return False
+    unres = getattr(md, 'unresolved', {}).get('_LightTex')
+    if not unres or unres.get('state') != 'missing':
+        return False
+    raw = unres.get('raw')
+    return isinstance(raw, dict) and not raw.get('IsNull') and not str(raw.get('Name') or '').strip()
+
+
 def _choices(row, entries, index):
     """User-selectable JSON identities for one slot (explicit choice, never a guess).
 
@@ -299,8 +310,26 @@ def _choices(row, entries, index):
         for prop in _required(role):
             if merged.get(prop):continue
             if family.get(prop):overrides[prop]=family[prop];merged[prop]=family[prop]
-        if any(not merged.get(prop) for prop in _required(role)):continue
-        result.append({'stem':md.stem,'texture_overrides':overrides,'same_role':jr==target})
+        builtin_face_sdf = ''
+        math_face_sdf = False
+        if role == 'face' and jr == 'face' and merged.get('_MainTex') and not merged.get('_LightTex'):
+            matched_builtin = resources.match_builtin_face_sdf(md)
+            if matched_builtin is not None:
+                builtin_face_sdf, sdf_abs = matched_builtin
+                overrides['_LightTex'] = sdf_abs
+                merged['_LightTex'] = sdf_abs
+            elif _face_can_use_math_sdf(md):
+                math_face_sdf = True
+            else:
+                continue
+        elif any(not merged.get(prop) for prop in _required(role)):
+            continue
+        item={'stem':md.stem,'texture_overrides':overrides,'same_role':jr==target}
+        if builtin_face_sdf:
+            item['builtin_face_sdf']=builtin_face_sdf
+        if math_face_sdf:
+            item['math_face_sdf']=True
+        result.append(item)
     result.sort(key=lambda c:(not c['same_role'],c['stem']))
     return result
 
@@ -682,6 +711,39 @@ def _mme_sphere_image(material):
     return None
 
 
+_MATCAP_PROPS = (
+    '_MatCapTex', '_MatCapTex2', '_MatCapTex3', '_MatCapTex4', '_MatCapTex5',
+)
+
+
+def _apply_matcap_fallbacks(row, md, index):
+    """Resolve unnamed _MatCapTex* slots via PathID->Name (local first, then bundled public MatCaps)."""
+    if md is None or row.get('role') not in {'body', 'hair', 'wing'}:
+        return
+    overrides = dict(row.get('texture_overrides') or {})
+    unres = dict(row.get('unresolved') or {})
+    matched_any = False
+    for prop in _MATCAP_PROPS:
+        if md.textures.get(prop) or overrides.get(prop):
+            continue
+        matched = resources.match_builtin_matcap(md, prop, index)
+        if matched is None:
+            continue
+        stem, resolved_path, origin = matched
+        overrides[prop] = resolved_path
+        unres.pop(prop, None)
+        matched_any = True
+        if origin == 'local_pathid':
+            row['evidence'].append(f'{prop} 按 PathID 命中目录 MatCap ({stem})')
+        else:
+            row['evidence'].append(f'{prop} 自动匹配内置公共 MatCap ({stem})')
+    if matched_any:
+        row['texture_overrides'] = overrides
+        row['unresolved'] = unres
+        if md.get('_MatCap') != 0.0:
+            row.setdefault('switches', {})['matcap'] = True
+
+
 def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     if mode == 'PMX_STYLIZED':
         from . import pmx_classify
@@ -797,8 +859,22 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                     overrides=_family(atlas,index) if role in {'body','hair','wing'} else {'_MainTex':atlas}
                 if not atlas and source_role not in {'eye_shadow'}:continue
                 merged={**md.textures,**overrides}
-                if any(not merged.get(prop) for prop in _required(role) if role!='eye_shadow'):continue
-                compatible.append((_state_score(md,mat,role),md,overrides))
+                builtin_face_sdf = ''
+                math_face_sdf = False
+                if role == 'face' and jr == 'face' and bool(merged.get('_MainTex')) and not merged.get('_LightTex'):
+                    matched_builtin = resources.match_builtin_face_sdf(md)
+                    if matched_builtin is not None:
+                        builtin_face_sdf, sdf_abs = matched_builtin
+                        overrides = {**overrides, '_LightTex': sdf_abs}
+                        merged['_LightTex'] = sdf_abs
+                    elif _face_can_use_math_sdf(md):
+                        math_face_sdf = True
+                    else:
+                        continue
+                elif any(not merged.get(prop) for prop in _required(role) if role!='eye_shadow'):
+                    continue
+                penalty = 0.02 if builtin_face_sdf else (0.05 if math_face_sdf else 0.0)
+                compatible.append((_state_score(md,mat,role)+penalty,md,overrides,math_face_sdf,builtin_face_sdf))
             # Explicit evidence beats inference: with a proven atlas, a JSON that
             # names that atlas itself outranks JSONs whose empty _MainTex was only
             # filled from the atlas family (e.g. Weapon/FX/Back with null names).
@@ -820,8 +896,8 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                     ref=md.textures.get('_MainTex')
                     try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
                     except (ValueError,OSError):continue
-                    if main==atlas and all(md.textures.get(p) for p in _required('face')):
-                        compatible.append((_state_score(md,mat,role)+.12,md,{}))
+                    if main==atlas and (all(md.textures.get(p) for p in _required('face')) or resources.match_builtin_face_sdf(md) is not None or _face_can_use_math_sdf(md)):
+                        compatible.append((_state_score(md,mat,role)+.12,md,{},False,''))
                 if compatible:row['warnings'].append('贴花使用同atlas的Face JSON参数（无独立Eyebrow JSON）')
             if not compatible and atlas and role in {'body','hair'}:
                 for md in entries:
@@ -830,10 +906,10 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                     ref=md.textures.get('_MainTex')
                     try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
                     except (ValueError,OSError):continue
-                    if main==atlas:compatible.append((_state_score(md,mat,role)+.12,md,{}))
+                    if main==atlas:compatible.append((_state_score(md,mat,role)+.12,md,{},False,''))
                 if compatible:row['warnings'].append('附件共用数据族：使用该atlas的JSON参数，保留身体域')
             if atlas_proven and role in {'body','hair','wing'}:
-                binding_candidates[mat.as_pointer()]=list(compatible)
+                binding_candidates[mat.as_pointer()]=[(s, md, ov) for s, md, ov, _, _ in compatible]
             # A unique specialized wing domain can identify its parameter set
             # even when a PMX author repainted the wing atlas. Never use the
             # nearest unrelated body/weapon atlas; preserve that source colour.
@@ -842,19 +918,29 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 specialized=[md for md in entries if _json_role(md)=='wing'
                              and all(md.textures.get(prop) for prop in _required(role))]
                 if len(specialized)==1:
-                    compatible=[(_state_score(specialized[0],mat,role),specialized[0],{})]
+                    compatible=[(_state_score(specialized[0],mat,role),specialized[0],{},False,'')]
                     row['preserve_source_texture']=True
                     row['warnings'].append('INFERRED：唯一翅膀语义JSON；源贴图经过编辑，保留原D/Alpha。非原游戏绑定证明。')
                     row['evidence'].append('unique specialized wing domain; no nearest-atlas substitution')
             compatible.sort(key=lambda x:(x[0],x[1].stem))
             if compatible and (len(compatible)==1 or compatible[1][0]-compatible[0][0]>.009):
-                score,md,overrides=compatible[0]
+                score,md,overrides,math_face_sdf,builtin_face_sdf=compatible[0]
                 row.update(stem=md.stem,json_path=str(md.path),texture_overrides=overrides,confidence=.98 if atlas else .82)
                 row['evidence'] += ['独立JSON身份 '+md.stem,'语义域 '+role,'源透明度/双面与JSON状态排序']
-                if overrides:row['warnings'].append('无Name引用以源atlas证据推断同族DNMA；不是PathID原样还原')
+                if builtin_face_sdf:
+                    row['builtin_face_sdf']=builtin_face_sdf
+                    row['warnings'].append('资源目录缺少脸部光照图，已按 PathID/名称自动匹配内置公共 SDF：%s（可在材质映射中切换或自选本地 SDF）' % builtin_face_sdf)
+                    row['evidence'].append('缺失共享 _LightTex：匹配内置公共 ' + builtin_face_sdf)
+                elif overrides:
+                    row['warnings'].append('无Name引用以源atlas证据推断同族DNMA；不是PathID原样还原')
+                if math_face_sdf:
+                    row['math_face_sdf']=True
+                    row['warnings'].append('资源目录缺少脸部 SDF 光照图（_LightTex），已自动启用纯数学自适应 Face SDF 兜底（可在材质映射切换内置/自选 SDF）')
+                    row['evidence'].append('缺失共享 _LightTex：启用自适应数学 Face SDF')
                 row['resolution']=getattr(md,'resolution',{})
-                row['unresolved']=getattr(md,'unresolved',{})
+                row['unresolved']=dict(getattr(md,'unresolved',{}))
                 row['switches']=resources.summarize_switches(md)
+                _apply_matcap_fallbacks(row,md,index)
                 row['unresolved_states']=dict(Counter(item.get('state','missing') for item in row['unresolved'].values()))
                 if role=='eye_shadow':row['color_override']=[0.,0.,0.,1.]
             else:
@@ -908,9 +994,10 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                     role = identity[2]
                     row.update(stem=md.stem, json_path=str(md.path), texture_overrides=dict(entry['overrides']),
                                preserve_source_texture=True, confidence=.90, role=role,
-                               resolution=getattr(md, 'resolution', {}), unresolved=getattr(md, 'unresolved', {}),
-                               switches=resources.summarize_switches(md),
-                               unresolved_states=dict(Counter(item.get('state', 'missing') for item in getattr(md, 'unresolved', {}).values())))
+                               resolution=getattr(md, 'resolution', {}), unresolved=dict(getattr(md, 'unresolved', {})),
+                               switches=resources.summarize_switches(md))
+                    _apply_matcap_fallbacks(row, md, index)
+                    row['unresolved_states']=dict(Counter(item.get('state', 'missing') for item in row['unresolved'].values()))
                     diagnostic.update(triangles=sum(own['triangles'].values()), unmatched_triangles=0)
                     row['evidence'].append('100%精确同绕序源位置/全部UV三角多重集被全局唯一JSON/语义族覆盖；仅数据绑定，不证明动画重复')
                     row['warnings'].append('借用底层JSON数据参数；保留源D/Alpha及可见性，不证明权重/动画重复或原MME效果等价')
@@ -1003,6 +1090,13 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
             row['archive']=True
             row['warnings'].append('精确重复、全局唯一JSON族、无独立材质Morph的低Alpha加算源层：本渲染器默认关闭并归组保留。不是删除、原发色修正或原MME效果等效认证。')
         for row in result['rows']:row['choices']=_choices(row,entries,index)
+        math_face_ptrs={mat.as_pointer() for row,mat in zip(result['rows'],mats) if row.get('math_face_sdf')}
+        if math_face_ptrs and meshes:
+            try:
+                from . import pmx_classify
+                result['face_uv_anchor']=pmx_classify.detect_face_uv_anchor(meshes,math_face_ptrs)
+            except Exception:
+                result['face_uv_anchor']=None
         result['summary']={'materials':len(mats),'mapped':sum(bool(r['stem']) for r in result['rows']),
                            'unresolved':sum(not r['stem'] for r in result['rows'])}
     finally:

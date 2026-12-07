@@ -5,9 +5,9 @@ import json
 import math
 from pathlib import Path
 import bpy
-from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, pmx_classify, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit
+from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, pmx_classify, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit, stage_presets, stage
 
-VERSION = '0.5.0'
+VERSION = '0.6.0'
 ROLE_SET = {'face','body','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -114,6 +114,13 @@ def _mapping(plan, mapping):
                     raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
                 for key in ('outline','palette','cull','transparency'):
                     if key in override: row[key] = override[key]
+                if 'face_sdf_source' in override:
+                    src = str(override['face_sdf_source'] or 'AUTO')
+                    if src not in {'AUTO', 'BUILTIN_FEMALE_01', 'BUILTIN_FEMALE_02', 'BUILTIN_FEMALE_03', 'BUILTIN_MALE_01', 'CUSTOM_SDF', 'MATH_SDF'}:
+                        raise RuntimeError('无效脸部 SDF 来源: ' + src)
+                    row['face_sdf_source'] = src
+                if 'face_sdf_path' in override:
+                    row['face_sdf_path'] = str(override['face_sdf_path'] or '').strip()
     if len(rows) != len(plan['material_names']) or {r['slot'] for r in rows} != set(range(len(rows))):
         raise RuntimeError('原始材质槽发生变化，请重新扫描')
     for row in rows:
@@ -172,6 +179,9 @@ def _mapping_digest(rows):
         if r.get('backend') == 'PMX_STYLIZED':
             d['pmx_preset'] = r.get('pmx_preset')
             d['face_shade_mode'] = r.get('face_shade_mode')
+            d['face_sdf_path'] = r.get('face_sdf_path') or ''
+        elif (r.get('face_sdf_source') or 'AUTO') != 'AUTO':
+            d['face_sdf_source'] = r.get('face_sdf_source')
             d['face_sdf_path'] = r.get('face_sdf_path') or ''
         return d
     return validation.digest([_row_dict(r) for r in sorted(rows, key=lambda x: x['slot'])])
@@ -284,9 +294,10 @@ def _apply(parts, source_materials, rows, groups, directory, owner, outline_scal
                  mode=mode, face_uv_anchor=face_uv_anchor, model_scale=model_scale)
 
 
-def _render(scene, output, samples, resolution):
+def _render(scene, output, samples, resolution, *, aspect_ratio=None):
     scene.eevee.taa_render_samples=int(samples)
-    scene.render.resolution_x,scene.render.resolution_y=int(resolution*4/3),int(resolution)
+    res_x, res_y = stage_presets.resolution_for_aspect(resolution, aspect_ratio)
+    scene.render.resolution_x, scene.render.resolution_y = res_x, res_y
     output=Path(output)
     output.mkdir(parents=True,exist_ok=True)
     target=output/'仿ZZZ渲染_正面.png';index=2
@@ -297,9 +308,9 @@ def _render(scene, output, samples, resolution):
     return str(target)
 
 
-def _render_checked(scene, root, output, samples, resolution):
+def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=None):
     try:
-        image=_render(scene,output,samples,resolution);_phase(scene,root,'rendered');return image
+        image=_render(scene,output,samples,resolution,aspect_ratio=aspect_ratio);_phase(scene,root,'rendered');return image
     except Exception as exc:
         _phase(scene,root,'render_failed')
         transaction.write_json(Path(output)/'渲染失败_配置已保存可重试.json',{'error':str(exc),'checkpoint':root.get('zzz_checkpoint','')})
@@ -307,17 +318,30 @@ def _render_checked(scene, root, output, samples, resolution):
 
 
 def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution,
-                eye_opacity=None, brow_opacity=None, mode='GAME_JSON'):
+                eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
+                stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None):
     if not hasattr(scene,'zzz_toon'):return
     from . import ui
     settings=scene.zzz_toon
-    settings.no_resource_mode = (mode == 'PMX_STYLIZED')
-    settings.resource_dir,settings.output_dir=directory,str(output)
-    settings.outline_scale,settings.samples,settings.resolution=outline_scale,samples,resolution
-    if eye_opacity is not None:
-        settings.eye_opacity = float(eye_opacity)
-    if brow_opacity is not None:
-        settings.brow_opacity = float(brow_opacity)
+    ui._POPULATING[0] = True
+    try:
+        settings.no_resource_mode = (mode == 'PMX_STYLIZED')
+        settings.resource_dir,settings.output_dir=directory,str(output)
+        settings.outline_scale,settings.samples,settings.resolution=outline_scale,samples,resolution
+        if eye_opacity is not None:
+            settings.eye_opacity = float(eye_opacity)
+        if brow_opacity is not None:
+            settings.brow_opacity = float(brow_opacity)
+        if stage_preset is not None and stage_preset in stage_presets.STAGE_PRESETS:
+            settings.stage_preset = stage_preset
+        if aspect_ratio is not None and aspect_ratio in stage_presets.ASPECT_RATIOS:
+            settings.aspect_ratio = aspect_ratio
+        if light_preset is not None and light_preset in stage_presets.LIGHT_PRESETS:
+            settings.light_preset = light_preset
+        if floor_collider is not None:
+            settings.floor_collider = bool(floor_collider)
+    finally:
+        ui._POPULATING[0] = False
     ui.populate(settings,{'rows':rows,'resource_dir':directory,'mode':mode,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
     settings.checkpoint_path=root.get('zzz_checkpoint','')
     settings.status=('纯 PMX 免资源配置完成；原骨架、网格、材质ID与Morph入口保留。'
@@ -326,7 +350,8 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
 
 
 def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1.,
-        samples=32, resolution=960, eye_opacity=None, brow_opacity=None, mode='GAME_JSON'):
+        samples=32, resolution=960, eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
+        stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None):
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     if not .05<=float(outline_scale)<=5 or not 1<=int(samples)<=1024 or not 128<=int(resolution)<=4096:
         raise RuntimeError('描边/采样/分辨率超出安全范围')
@@ -351,7 +376,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                 if brow_opacity is not None and 'BrowOpacity' in et_node.inputs:
                     et_node.inputs['BrowOpacity'].default_value = float(brow_opacity)
                 comp_tree.update_tag()
-        image=_render_checked(context.scene,root,data['output'],samples,resolution) if render else None
+        image=_render_checked(context.scene,root,data['output'],samples,resolution,aspect_ratio=aspect_ratio) if render else None
         return {'status':'already_configured_noop','owner':data['owner'],'output':data['output'],'image':image,'checkpoint':{'path':root.get('zzz_checkpoint','')}}
     if root.get('zzz_phase'):raise RuntimeError('此前配置未完成，请使用完整文件回退点')
     _progress(context,3,'扫描材质与资源')
@@ -424,12 +449,26 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         face_parts=[ob for ob in parts.values() if row_by_slot[int(ob['zzz_source_slot'])]['role']=='face']
         report['head']=renderer.head_frame(context,arm,keep,controls,owner,face_parts=(face_parts if mode=='PMX_STYLIZED' else None))
         model_scale=renderer.estimate_model_scale(parts) if mode=='PMX_STYLIZED' else 1.0
+        face_uv_anchor = plan.get('face_uv_anchor')
+        if face_uv_anchor is None and mode == 'GAME_JSON':
+            math_slots = {
+                int(r['slot']) for r in rows
+                if not r.get('keep_original') and (
+                    r.get('math_face_sdf') or (r['role'] == 'face' and r.get('face_sdf_source') == 'MATH_SDF')
+                )
+            }
+            if math_slots:
+                try:
+                    face_ptrs = {source_materials[s].as_pointer() for s in math_slots if 0 <= s < len(source_materials)}
+                    face_uv_anchor = pmx_classify.detect_face_uv_anchor(list(parts.values()), face_ptrs)
+                except Exception:
+                    face_uv_anchor = None
         _progress(context,60,'构建游戏材质与描边')
-        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=plan.get('face_uv_anchor'),model_scale=model_scale)
+        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale)
         if validation.skeleton(arm)!=prep['skeleton'] or validation.mesh_state(parts)!=prep['mesh']:
             raise RuntimeError('渲染挂接意外改变原骨架/网格/UV/权重/形态键，请文件回退')
         _progress(context,72,'自动取景')
-        report['framing']=renderer.fit_camera(context,scene,keep['Camera'],parts,resolution)
+        report['framing']=renderer.fit_camera(context,scene,keep['Camera'],parts,resolution,aspect_ratio=aspect_ratio)
         mmd_adapter.show_complete_rig(root,arm);mmd_adapter.select_root(context,root)
         # Retention is deliberately broader than current-render admission: hidden
         # MME parts and disconnected native sources stay portable when valid.
@@ -445,12 +484,18 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
               'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(scene.node_tree)),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode)
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider)
+        if stage_preset is not None or floor_collider is not None:
+            chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET
+            if chosen_stage != 'NONE' or floor_collider:
+                report['stage'] = stage.apply_stage(context, scene, chosen_stage, floor_collider=floor_collider)
+        if light_preset is not None and light_preset != stage_presets.DEFAULT_LIGHT_PRESET:
+            report['light_mood'] = stage.apply_light_preset(scene, light_preset)
         scene.eevee.taa_render_samples=int(samples);scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
         _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)
         if render:_progress(context,92,'渲染中')
-        report['image']=_render_checked(scene,root,output,samples,resolution) if render else None
+        report['image']=_render_checked(scene,root,output,samples,resolution,aspect_ratio=aspect_ratio) if render else None
         report['status']='pass_configured_rendered' if render else 'pass_configured';transaction.write_json(output/'配置验证报告.json',report)
         return report
     except Exception as exc:

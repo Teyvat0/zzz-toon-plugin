@@ -1305,5 +1305,127 @@ class TransparentHintTests(unittest.TestCase):
             self.assertFalse(mapping.looks_transparent('镜片', role, .3), role)
 
 
+class FaceMissingLightTexFallbackTests(MappingTestCase):
+    def test_known_common_pathid_matches_builtin_face_sdf(self):
+        data = dump("MAT_SunFace_Face", role="face", main="Face_D.png",
+                    textures={"_LightTex": env("", path_id=6820996180836908343)})
+        with virtual_resources({"MAT_SunFace_Face.json": data},
+                               pixels={"Face_D.png": (0.8, 0.7, 0.6)},
+                               default_auxiliaries=False) as v:
+            result = mapping.plan([material("颜", (0.8, 0.7, 0.6))], [], armature(), v.root)
+        row = result["rows"][0]
+        self.assertEqual(row["stem"], "MAT_SunFace_Face")
+        self.assertEqual(row.get("builtin_face_sdf"), "Female_Face_Lightmap_02.png")
+        self.assertFalse(row.get("math_face_sdf", False))
+        self.assertTrue(row["texture_overrides"]["_LightTex"].endswith("Female_Face_Lightmap_02.png"))
+        self.assertTrue(any(c["stem"] == "MAT_SunFace_Face"
+                            and c.get("builtin_face_sdf") == "Female_Face_Lightmap_02.png"
+                            for c in row["choices"]))
+
+    def test_unnamed_missing_face_lighttex_falls_back_to_math_sdf(self):
+        data = dump("MAT_AnonFace_Face", role="face", main="Face_D.png",
+                    textures={"_LightTex": env("", path_id=1234567890123456)})
+        with virtual_resources({"MAT_AnonFace_Face.json": data},
+                               pixels={"Face_D.png": (0.8, 0.7, 0.6)},
+                               default_auxiliaries=False) as v:
+            result = mapping.plan([material("颜", (0.8, 0.7, 0.6))], [], armature(), v.root)
+        row = result["rows"][0]
+        self.assertEqual(row["stem"], "MAT_AnonFace_Face")
+        self.assertTrue(row.get("math_face_sdf"))
+        self.assertFalse(row["keep_original"])
+        self.assertTrue(any(c["stem"] == "MAT_AnonFace_Face" and c.get("math_face_sdf") for c in row["choices"]))
+
+    def test_real_face_lighttex_beats_missing_fallback(self):
+        anon = dump("MAT_A_Face", role="face", main="Face_D.png",
+                    textures={"_LightTex": env("", path_id=6820996180836908343)})
+        real = dump("MAT_B_Face", role="face", main="Face_D.png",
+                    textures={"_LightTex": env("RealFaceLight.png")})
+        with virtual_resources(
+            {"MAT_A_Face.json": anon, "MAT_B_Face.json": real},
+            pixels={"Face_D.png": (0.8, 0.7, 0.6), "RealFaceLight.png": (0.5, 0.5, 0.5)},
+            default_auxiliaries=False,
+        ) as v:
+            result = mapping.plan([material("颜", (0.8, 0.7, 0.6))], [], armature(), v.root)
+        row = result["rows"][0]
+        self.assertEqual(row["stem"], "MAT_B_Face")
+        self.assertFalse(row.get("math_face_sdf", False))
+        self.assertFalse(row.get("builtin_face_sdf"))
+
+    def test_user_mapping_persists_face_sdf_source_and_custom_path(self):
+        import tempfile
+        from zzz_mmd_toon import user_mapping
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [{
+                "slot": 0, "name": "颜", "stem": "MAT_Face", "keep_original": False,
+                "user_selected": False, "cull": "AUTO", "transparency": "AUTO",
+                "face_sdf_source": "CUSTOM_SDF", "face_sdf_path": "/tmp/custom_sdf.png",
+            }]
+            user_mapping.save(tmp, rows, ["颜"])
+            plan = {
+                "resource_dir": tmp, "material_names": ["颜"], "warnings": [],
+                "errors": [], "slot_errors": [],
+                "rows": [{"slot": 0, "name": "颜", "stem": "MAT_Face", "keep_original": False,
+                          "cull": "AUTO", "transparency": "AUTO", "face_sdf_source": "AUTO", "face_sdf_path": ""}],
+            }
+            user_mapping.apply_saved(plan)
+            self.assertEqual(plan["rows"][0]["face_sdf_source"], "CUSTOM_SDF")
+            self.assertEqual(plan["rows"][0]["face_sdf_path"], "/tmp/custom_sdf.png")
+
+
+class MatCapPathIDFallbackTests(MappingTestCase):
+    def test_match_builtin_matcap_prefers_local_file_over_bundled(self):
+        data = dump("MAT_Char_Body_1", role="body", main="Body_D.png",
+                    textures={"_MatCapTex2": env("", path_id=-8079687462892883805)})
+        with virtual_resources({"MAT_Char_Body_1.json": data},
+                               pixels={"Body_D.png": (0.2, 0.2, 0.2),
+                                       "Textures/Eff_MatCap_073.png": (0.7, 0.7, 0.8)}) as v:
+            catalog = resources.resolve_catalog(v.root)
+            md = catalog["materials"][0]
+            self.assertIn("_MatCapTex2", md.unresolved)
+            hit = resources.match_builtin_matcap(md, "_MatCapTex2", catalog["index"])
+            self.assertIsNotNone(hit)
+            stem, path, origin = hit
+            self.assertEqual(stem, "Eff_MatCap_073")
+            self.assertEqual(origin, "local_pathid")
+            self.assertTrue(path.startswith(str(v.root)))
+            result = mapping.plan([material("Body", (0.2, 0.2, 0.2))], [], armature(), v.root)
+        row = result["rows"][0]
+        self.assertTrue(row["texture_overrides"]["_MatCapTex2"].startswith(str(v.root)))
+        self.assertNotIn("_MatCapTex2", row["unresolved"])
+
+    def test_match_builtin_matcap_falls_back_to_bundled_and_unknown_stays_unresolved(self):
+        data = dump("MAT_Char_Body_1", role="body", main="Body_D.png",
+                    textures={
+                        "_MatCapTex2": env("", path_id=-8079687462892883805),
+                        "_MatCapTex3": env("", path_id=1234567890123456),
+                    })
+        with virtual_resources({"MAT_Char_Body_1.json": data},
+                               pixels={"Body_D.png": (0.2, 0.2, 0.2)}) as v:
+            catalog = resources.resolve_catalog(v.root)
+            md = catalog["materials"][0]
+            self.assertEqual(set(md.unresolved), {"_MatCapTex2", "_MatCapTex3"})
+            self.assertIsNone(resources.match_builtin_matcap(md, "_MatCapTex3", catalog["index"]))
+            result = mapping.plan([material("Body", (0.2, 0.2, 0.2))], [], armature(), v.root)
+        row = result["rows"][0]
+        self.assertEqual(Path(row["texture_overrides"]["_MatCapTex2"]).name, "Eff_MatCap_073.png")
+        self.assertTrue(resources.is_builtin_matcap_path(row["texture_overrides"]["_MatCapTex2"]))
+        self.assertNotIn("_MatCapTex2", row["unresolved"])
+        self.assertIn("_MatCapTex3", row["unresolved"])
+        self.assertTrue(row["switches"]["matcap"])
+
+    def test_toon_surface_skinmatid_default_and_no_highlightshape_spec_kill(self):
+        import ast
+        src = (_SOURCE / "toon_surface.py").read_text(encoding="utf-8")
+        self.assertNotIn("_scalar_ramp(g, maps.outputs['ID'], p, 'HighlightShape'", src)
+        self.assertIn("'SkinMatId': 5", src)
+        tree = ast.parse(src)
+        defaults = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DEFAULTS" for t in node.targets):
+                defaults = ast.literal_eval(node.value)
+        self.assertIsNotNone(defaults)
+        self.assertEqual(defaults["SkinMatId"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

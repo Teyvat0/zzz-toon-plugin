@@ -139,7 +139,7 @@ def eye_through_group(owner=None):
 
 
 def chain(scene, eye_opacity=None, brow_opacity=None):
-    """Body + eye/brow through front hair -> 3D LUT -> screen rim -> multi-scale bloom -> Avatar mask."""
+    """Body + eye/brow + rim -> linear HDR Bloom -> 3D LUT -> Avatar mask + outer Bloom Glow."""
     eye_val = DEFAULT_EYE_OPACITY if eye_opacity is None else float(eye_opacity)
     brow_val = DEFAULT_BROW_OPACITY if brow_opacity is None else float(brow_opacity)
     if not (math.isfinite(eye_val) and 0.0 <= eye_val <= 1.0 and math.isfinite(brow_val) and 0.0 <= brow_val <= 1.0):
@@ -162,13 +162,6 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     L.new(eye.outputs['Eye'], et.inputs['EyeMask'])
     L.new(eye.outputs['Eyebrow'], et.inputs['BrowMask'])
 
-    lut = N.new('CompositorNodeGroup'); lut.node_tree = compositor_post.build_lut_group(owner)
-    lut.name = compositor_post.LUT_GROUP
-    lut.inputs['Strength'].default_value = 1.0
-    lut.inputs['Exposure'].default_value = 1.0
-    lut.inputs['Mode'].default_value = 1.0
-    L.new(et.outputs['Image'], lut.inputs['Image'])
-
     group = N.new('CompositorNodeGroup'); group.node_tree = rim_group(owner); group.name = 'Group'
     group.inputs['Width'].default_value, group.inputs['Fadeout'].default_value = RIM_WIDTH, RIM_FADEOUT
     group.inputs['Threshold'].default_value, group.inputs['Brightness'].default_value = .01, 1.
@@ -180,17 +173,33 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
         L.new(a, node.inputs[1]); L.new(b, node.inputs[2])
         return node.outputs[0]
     rim = mix('MULTIPLY', None, group.outputs[0], body.outputs['Rim'])
-    lit = mix('ADD', None, lut.outputs['Image'], rim)
+    # 先在线性 HDR 空间合并角色与屏幕边缘光，提取未被 LUT 压缩的自发光/高光辉光
+    hdr_avatar = mix('ADD', None, et.outputs['Image'], rim)
+    pre_bloom = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], hdr_avatar)
 
     bloom = N.new('CompositorNodeGroup'); bloom.node_tree = compositor_post.build_bloom_group(owner)
     bloom.name = compositor_post.BLOOM_GROUP
     bloom.inputs['Enabled'].default_value = 1.0
     bloom.inputs['Threshold'].default_value = 1.0
-    bloom.inputs['Intensity'].default_value = 0.14
-    L.new(lit, bloom.inputs['Image'])
+    bloom.inputs['Intensity'].default_value = 0.28
+    L.new(pre_bloom, bloom.inputs['Image'])
 
-    final = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], bloom.outputs['Image'])
+    lut = N.new('CompositorNodeGroup'); lut.node_tree = compositor_post.build_lut_group(owner)
+    lut.name = compositor_post.LUT_GROUP
+    lut.inputs['Strength'].default_value = 1.0
+    lut.inputs['Exposure'].default_value = 1.0
+    lut.inputs['Mode'].default_value = 1.0
+    L.new(hdr_avatar, lut.inputs['Image'])
+
+    base_comp = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], lut.outputs['Image'])
+    final = mix('ADD', None, base_comp, bloom.outputs['Glow'])
+    set_alpha = N.new('CompositorNodeSetAlpha')
+    set_alpha.name = 'ZZZ_PreserveAlpha'
+    set_alpha.mode = 'REPLACE_ALPHA'
+    L.new(final, set_alpha.inputs['Image'])
+    L.new(body.outputs['Alpha'], set_alpha.inputs['Alpha'])
     out, view = N.new('CompositorNodeComposite'), N.new('CompositorNodeViewer')
-    out.use_alpha = view.use_alpha = False
-    L.new(final, out.inputs['Image']); L.new(final, view.inputs['Image'])
+    out.use_alpha = view.use_alpha = True
+    L.new(set_alpha.outputs['Image'], out.inputs['Image'])
+    L.new(set_alpha.outputs['Image'], view.inputs['Image'])
     return tree

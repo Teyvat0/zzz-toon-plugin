@@ -20,7 +20,9 @@ def choose(row, stem):
     if offered is None:
         raise RuntimeError('%02d %s: 所选JSON「%s」缺少该材质域必需贴图，或不在资源目录中' % (row['slot'], row['name'], stem))
     row.update(stem=stem, keep_original=False, texture_overrides=dict(offered['texture_overrides']),
-               preserve_source_texture=False, confidence=.5)
+               preserve_source_texture=False, confidence=.5,
+               math_face_sdf=bool(offered.get('math_face_sdf')),
+               builtin_face_sdf=offered.get('builtin_face_sdf', ''))
     row.pop('json_path', None)
     row.pop('unresolved_reason', None)
     row.setdefault('warnings', []).append('用户手动选择JSON：%s（非自动证据）' % stem)
@@ -30,7 +32,8 @@ def choose(row, stem):
 
 
 def keep(row):
-    row.update(stem='', keep_original=True, texture_overrides={}, preserve_source_texture=False)
+    row.update(stem='', keep_original=True, texture_overrides={}, preserve_source_texture=False,
+               math_face_sdf=False, builtin_face_sdf='')
     row.pop('effect_policy', None)
     row['archive'] = False
     row['user_selected'] = True
@@ -42,13 +45,26 @@ def path_for(directory):
 
 
 def save(directory, rows, material_names):
-    data = {'schema': SCHEMA, 'slots': [
-        {'slot': int(r['slot']), 'name': material_names[int(r['slot'])],
-         'keep_original': bool(r.get('keep_original')) and bool(r.get('user_selected')),
-         'stem': r.get('stem') or '', 'cull': r.get('cull') or 'AUTO',
-         'transparency': r.get('transparency') or 'AUTO'}
-        for r in rows if r.get('user_selected')
-        or r.get('cull') in ('ON', 'OFF') or r.get('transparency') in ('ON', 'OFF')]}
+    slots = []
+    for r in rows:
+        sdf_src = r.get('face_sdf_source') or 'AUTO'
+        sdf_path = str(r.get('face_sdf_path') or '').strip()
+        if (r.get('user_selected')
+                or r.get('cull') in ('ON', 'OFF')
+                or r.get('transparency') in ('ON', 'OFF')
+                or sdf_src != 'AUTO'):
+            item = {
+                'slot': int(r['slot']), 'name': material_names[int(r['slot'])],
+                'keep_original': bool(r.get('keep_original')) and bool(r.get('user_selected')),
+                'stem': r.get('stem') or '', 'cull': r.get('cull') or 'AUTO',
+                'transparency': r.get('transparency') or 'AUTO',
+            }
+            if sdf_src != 'AUTO':
+                item['face_sdf_source'] = sdf_src
+                if sdf_path:
+                    item['face_sdf_path'] = sdf_path
+            slots.append(item)
+    data = {'schema': SCHEMA, 'slots': slots}
     target = path_for(directory)
     target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
     return str(target)
@@ -89,6 +105,11 @@ def apply_saved(plan):
                 flag_changed = True
             if item.get('transparency') in ('ON', 'OFF'):
                 row['transparency'] = item['transparency']
+                flag_changed = True
+            if item.get('face_sdf_source') in {'BUILTIN_FEMALE_01', 'BUILTIN_FEMALE_02', 'BUILTIN_FEMALE_03', 'BUILTIN_MALE_01', 'CUSTOM_SDF', 'MATH_SDF'}:
+                row['face_sdf_source'] = item['face_sdf_source']
+                if item.get('face_sdf_path'):
+                    row['face_sdf_path'] = str(item['face_sdf_path'])
                 flag_changed = True
             if item.get('keep_original'):
                 keep(row)

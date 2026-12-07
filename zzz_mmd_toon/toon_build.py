@@ -547,6 +547,7 @@ def _build_screen_rim(suffix, reuse_existing):
             ('Safe Scale', F, 1.0),
             ('Metal', F, 0.0),
             ('Metal Diffuse Darken', F, 0.96),
+            ('MatCap Alpha', F, 1.0),
             ('Rim Strength', F, 0.18),
             ('Rim Width', F, 0.6),
             ('Rim Color', C, WHITE),
@@ -585,7 +586,10 @@ def _build_screen_rim(suffix, reuse_existing):
     gi_m = g.sub_input(label='Composite Inputs')
     rimt = g.vmath('MULTIPLY', gi_m.outputs['Rim Color'], gi_m.outputs['Base Color'], label='Rim Tint = Rim x Albedo').outputs[0]
     rimc = g.vmath('MULTIPLY', rimt, g.math('MULTIPLY', rim_mask, gi_m.outputs['Rim Strength'])).outputs[0]
-    diff = g.vmath('SCALE', gi_m.outputs['Lit'], g.math('SUBTRACT', 1.0, g.math('MULTIPLY', gi_m.outputs['Metal'], gi_m.outputs['Metal Diffuse Darken'])),
+    has_mc = g.math('MULTIPLY', gi_m.outputs['MatCap Alpha'], 3.0, clamp=True, label='Has MatCap')
+    darken_scale = g.math('MULTIPLY_ADD', has_mc, 0.65, 0.35, label='Metal Darken Scale')
+    eff_darken = g.math('MULTIPLY', gi_m.outputs['Metal Diffuse Darken'], darken_scale, label='Effective Metal Darken')
+    diff = g.vmath('SCALE', gi_m.outputs['Lit'], g.math('SUBTRACT', 1.0, g.math('MULTIPLY', gi_m.outputs['Metal'], eff_darken)),
                    label='Metal Diffuse Darken')
     pre = g.vmath('ADD', diff.outputs[0], gi_m.outputs['Spec'], label='Diffuse + Specular').outputs[0]
     rimc_clamped = g.vmath('MINIMUM', g.vmath('MAXIMUM', rimc, (0.0, 0.0, 0.0)).outputs[0], (1.0, 1.0, 1.0)).outputs[0]
@@ -921,7 +925,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(s2_mixed, n_rim.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_rim.inputs['Not Eye'])
     g.L(n_entry.outputs['Safe Scale'], n_rim.inputs['Safe Scale'])
-    wire_from_map(gi3.outputs, n_rim, ('Metal', 'Metal Diffuse Darken', 'Rim Strength', 'Rim Width', 'Rim Color'))
+    wire_from_map(gi3.outputs, n_rim, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Strength', 'Rim Width', 'Rim Color'))
 
     n_matcap = grp('matcap', '11 · MatCap & Chrome', fr3)
     g.L(n_rim.outputs['Shaded'], n_matcap.inputs['Shaded'])

@@ -384,7 +384,7 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
     if chroma is not None and socket is not None and socket.links:
         mean = (chroma[0] + chroma[1] + chroma[2]) / 3.0
         if mean > 1e-4:
-            strength = 0.35
+            strength = 0.18
             tinted = tuple(max(0.6, min(1.6, 1.0 + strength * (chroma[i] / mean - 1.0))) for i in range(3))
             source = socket.links[0].from_socket
             node = tree.nodes.new('ShaderNodeMixRGB')

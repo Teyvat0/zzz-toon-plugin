@@ -206,7 +206,7 @@ class NPR53BackendUnitTests(unittest.TestCase):
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 8, 1))
+        self.assertEqual(bl_info['version'], (0, 8, 2))
         wf_tree = ast.parse((ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8'))
         wf_ver = next(
             ast.literal_eval(n.value) for n in wf_tree.body

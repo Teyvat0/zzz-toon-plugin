@@ -70,13 +70,14 @@ def is_transparent(mode, auto):
 
 ROLE_SHORT = {
     'face': '脸', 'body': '身体', 'hair': '头发', 'wing': '翅膀',
+    'stocking': '丝袜', 'weapon': '武器', 'fx': '特效',
     'eye': '眼', 'eyebrow': '眉睫', 'face_decal': '贴花',
     'eye_shadow': '眼影', 'eye_shadow_texture': '眼影',
     'eye_highlight': '眼高光', 'mouth': '口腔',
 }
 PRESET_SHORT = {
-    'cloth': '布料', 'skin': '皮肤', 'leather': '皮革',
-    'metal': '金属', 'hair': '头发', 'emissive': '发光',
+    'cloth': '布料', 'skin': '皮肤', 'leather': '皮革', 'stocking': '丝袜',
+    'metal': '金属', 'weapon': '武器', 'hair': '头发', 'emissive': '发光', 'fx': '特效',
 }
 
 

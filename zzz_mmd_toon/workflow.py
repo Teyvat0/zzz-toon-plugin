@@ -12,8 +12,8 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
 from .shader import materials, outline_geometry
 
-VERSION = '0.7.0'
-ROLE_SET = {'face','body','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+VERSION = '0.8.0'
+ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
 _PROGRESS_ACTIVE = [False]
@@ -141,7 +141,7 @@ def _mapping(plan, mapping):
         if mode == 'PMX_STYLIZED':
             preset = row.get('pmx_preset')
             if preset not in pmx_classify.PMX_PRESETS:
-                preset = 'hair' if row['role'] == 'hair' else 'skin' if row['role'] == 'face' else 'cloth'
+                preset = 'hair' if row['role'] == 'hair' else 'skin' if row['role'] == 'face' else row['role'] if row['role'] in {'stocking', 'weapon', 'fx'} else 'cloth'
             row['pmx_preset'] = preset
             if row.get('face_shade_mode') not in pmx_classify.FACE_SHADE_MODES:
                 row['face_shade_mode'] = 'AUTO'
@@ -314,16 +314,13 @@ def _render(scene, output, samples, resolution, *, aspect_ratio=None):
     while target.exists():target=output/('仿ZZZ渲染_正面_%03d.png'%index);index+=1
     scene.render.filepath=str(target)
     # 60fps 舞蹈预设可能把输出格式设为 FFMPEG（动画格式），单帧 write_still 会被 Blender 拒绝；渲染静帧期间临时切回 PNG，结束后恢复。
-    image_settings=scene.render.image_settings
-    saved_format,saved_mode=image_settings.file_format,image_settings.color_mode
+    image_settings = scene.render.image_settings
+    saved_state = queries.get_image_format_state(image_settings)
     try:
-        image_settings.file_format='PNG'
-        image_settings.color_mode='RGBA'
-        result=bpy.ops.render.render(write_still=True,scene=scene.name)
+        queries.set_image_format(image_settings, 'PNG', 'RGBA')
+        result = bpy.ops.render.render(write_still=True, scene=scene.name)
     finally:
-        image_settings.file_format=saved_format
-        try:image_settings.color_mode=saved_mode
-        except TypeError:pass
+        queries.restore_image_format_state(image_settings, saved_state)
     if result!={'FINISHED'} or not target.is_file() or not target.stat().st_size:raise RuntimeError('渲染未完成')
     return str(target)
 

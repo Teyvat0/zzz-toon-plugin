@@ -12,6 +12,12 @@ _TALL_NODES = {
     'ShaderNodeValToRGB',
     'ShaderNodeShaderInfo',
     'ShaderNodeScreenspaceInfo',
+    'ShaderNodeLightEvaluation',
+    'ShaderNodeLightInfo',
+    'ShaderNodeShadowRaycast',
+    'ShaderNodeLightAccumulation',
+    'ShaderNodeAmbientOcclusion',
+    'ShaderNodeLayerWeight',
     'ShaderNodeNormalMap',
     'ShaderNodeVectorTransform',
 }

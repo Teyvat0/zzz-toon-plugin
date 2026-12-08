@@ -57,6 +57,7 @@ MODULES = (
     'shader/outline_geometry',
     'shader/pmx_materials',
     'shader/toon_build',
+    'shader/toon_build_npr53',
     'shader/toon_core',
     'shader/toon_lib',
     'shader/toon_maps',
@@ -252,7 +253,7 @@ def checked_sources():
     if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != '.'.join(map(str, VERSION)):
         raise RuntimeError('Release version disagrees with runtime')
     policy = assignment(trees['core/constants'], 'RENDER_POLICY')
-    if policy != 'mmd-game.v5-stage-alpha':
+    if policy != 'mmd-npr53.v1':
         raise RuntimeError('Unexpected renderer policy: ' + str(policy))
     schema = assignment(trees['core/constants'], 'MESH_GUARD_SCHEMA')
     return paths, schema, policy

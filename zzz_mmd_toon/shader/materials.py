@@ -27,22 +27,22 @@ from . import backend, pmx_materials, toon_outline, toon_surface
 BACKEND_VERSION = "0.1.0"
 DOMAIN_SOCKET = "1: Face, 2: Eye, 3: Body"
 ROLES = frozenset((
-    "face", "body", "hair", "wing", "eye", "eyebrow", "eye_shadow",
-    "eye_shadow_texture", "eye_highlight", "mouth",
+    "face", "body", "hair", "wing", "stocking", "weapon", "fx",
+    "eye", "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight", "mouth",
 ))
 ROLE_DOMAIN = {
-    "face": 1, "body": 3, "hair": 3, "wing": 3,
+    "face": 1, "body": 3, "hair": 3, "wing": 3, "stocking": 3, "weapon": 3, "fx": 2,
     "eye": 2, "eyebrow": 2, "eye_shadow": 2,
     "eye_shadow_texture": 2, "eye_highlight": 2, "mouth": 2,
 }
-_BODY_ROLES = frozenset(("body", "hair", "wing"))
+_BODY_ROLES = frozenset(("body", "hair", "wing", "stocking", "weapon"))
 _EYE_AOV_ROLES = frozenset((
     "eye", "eye_highlight",
 ))
 _BROW_AOV_ROLES = frozenset(("eyebrow",))
 _OPAQUE_DOUBLE_ROLES = frozenset(("eye", "mouth"))
 _BLEND_DOUBLE_ROLES = frozenset((
-    "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight",
+    "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight", "fx",
 ))
 _CONFIG = None
 _GROUPS = {}
@@ -233,13 +233,19 @@ def _resolve_texture(md, key, *, required=False, allow_external_lighttex=False):
 
 def _preflight_paths(md, role, *, allow_math_face_sdf=False, allow_external_lighttex=False):
     required = {"_MainTex"} if role != "eye_shadow" else set()
-    if role in _BODY_ROLES:
+    if role == "weapon":
+        for opt_key in ("_LightTex", "_OtherDataTex", "_OtherDataTex2"):
+            if md.textures.get(opt_key):
+                required.add(opt_key)
+    elif role in _BODY_ROLES:
         required.update(("_LightTex", "_OtherDataTex", "_OtherDataTex2"))
     elif role == "face" and not (allow_math_face_sdf and not md.textures.get("_LightTex")):
         required.add("_LightTex")
     used = set(required)
     if role in _BODY_ROLES:
         used.update("_MatCapTex" + _suffix(i) for i in range(1, 6))
+        if role == "weapon":
+            used.update(("_LightTex", "_OtherDataTex", "_OtherDataTex2"))
     elif role in {"eye", "eye_highlight"}:
         used.add("_EyeColorMap")
     paths = {
@@ -358,7 +364,9 @@ def _states(surface, md, role, alpha, diagnostics):
     if md.get("_Cutoff") is not None:
         surface.alpha_threshold = _finite(md.get("_Cutoff"), "alpha cutoff")
     if hasattr(surface, "use_transparent_shadow"):
-        surface.use_transparent_shadow = True
+        surface.use_transparent_shadow = (role != "fx")
+    if role == "fx" and hasattr(surface, "shadow_method"):
+        surface.shadow_method = "NONE"
     diagnostics["preview_states"] = {
         "blend_method": applied_blend,
         "backface_culling": surface.use_backface_culling,
@@ -578,8 +586,14 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             tex["eye_color"] = _texture(tree, md, "_EyeColorMap", "sRGB", uv, diagnostics,
                                         paths, new_images, (-1100, -250))
         transparent = bool(transparent) and role in _BODY_ROLES and role != "hair"
-        toon_surface.wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=transparent)
-        diagnostics["transparent"] = transparent
+        is_additive = (role == "fx" and float(md.get("_DstBlend", 0.0) or 0.0) == 1.0)
+        toon_surface.wire(
+            tree, core, maps, role, tex, p, color, alpha, caps,
+            transparent=(transparent or role == "fx"),
+            additive=is_additive,
+        )
+        diagnostics["transparent"] = transparent or role == "fx"
+        diagnostics["additive"] = is_additive
         if transparent:
             diagnostics["limits"].append(
                 "Transparent slot: opacity = live material Alpha x painted D.alpha "

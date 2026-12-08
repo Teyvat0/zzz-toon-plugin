@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """跨子包共享的不可变契约常量与属性键。"""
 
-RENDER_POLICY = 'mmd-game.v5-stage-alpha'
+RENDER_POLICY = 'mmd-npr53.v1'
 MESH_GUARD_SCHEMA = 'authored-mesh.v3-shape-attribute-uv-structure'
 
 EYE_SHADOW_ROLES = frozenset({'eye_shadow', 'eye_shadow_texture'})

@@ -26,14 +26,19 @@ def require_backend(caps=None, bpy_module=None):
     rep = caps if caps is not None else capabilities.probe(bpy_module)
     backend = get_backend(rep, bpy_module=bpy_module)
     if backend is not None:
-        backend.ensure_available(rep)
+        if backend.name == 'npr53':
+            backend.ensure_available(rep, bpy_module=bpy_module)
+        else:
+            backend.ensure_available(rep)
         return backend
     capabilities.require_render_backend(bpy_module)
     raise RuntimeError('当前环境没有可用的渲染后端')
 
 
 def apply_surface_render_state(mat, blend_method, backface_culling, *, screen_refraction=None):
-    return Goo44Backend.apply_surface_render_state(
+    active = get_backend()
+    cls = type(active) if active is not None else Goo44Backend
+    return cls.apply_surface_render_state(
         mat,
         blend_method,
         backface_culling,
@@ -42,8 +47,12 @@ def apply_surface_render_state(mat, blend_method, backface_culling, *, screen_re
 
 
 def get_surface_blend_mode(mat):
-    return Goo44Backend.get_surface_blend_mode(mat)
+    active = get_backend()
+    cls = type(active) if active is not None else Goo44Backend
+    return cls.get_surface_blend_mode(mat)
 
 
 def configure_eevee(scene, *, fast_mode=False, init_defaults=False):
-    return Goo44Backend.configure_eevee(scene, fast_mode=fast_mode, init_defaults=init_defaults)
+    active = get_backend()
+    cls = type(active) if active is not None else Goo44Backend
+    return cls.configure_eevee(scene, fast_mode=fast_mode, init_defaults=init_defaults)

@@ -109,8 +109,8 @@ def _shell_mask(tree):
     attr = tree.nodes.new('ShaderNodeAttribute'); attr.name = 'ZZZ_OutlineShellMask'
     attr.attribute_name = SHELL_ATTRIBUTE; attr.attribute_type = 'GEOMETRY'
     inverse = tree.nodes.new('ShaderNodeMath'); inverse.name = 'ZZZ_SurfaceOnly'; inverse.operation = 'SUBTRACT'
-    inverse.inputs[0].default_value = 1.; tree.links.new(attr.outputs['Fac'], inverse.inputs[1])
-    return attr.outputs['Fac'], inverse.outputs[0]
+    inverse.inputs[0].default_value = 1.; tree.links.new(attr.outputs[2], inverse.inputs[1])
+    return attr.outputs[2], inverse.outputs[0]
 
 
 def _mask_aovs(tree, surface_factor, only=None):
@@ -201,16 +201,16 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             tree.links.new(native.outputs['ZZZ_BaseColor'], wrapper.inputs['SourceColor'])
             if use_source_alpha:
                 tree.links.new(native.outputs['ZZZ_BaseAlpha'], wrapper.inputs['SourceAlpha'])
-        separate = tree.nodes.new('ShaderNodeSeparateRGB'); created.append(separate); separate.name = 'ZZZ_MorphDiffuseSplit'
+        separate = tree.nodes.new('ShaderNodeSeparateColor'); created.append(separate); separate.name = 'ZZZ_MorphDiffuseSplit'
         tree.links.new(native.outputs['ZZZ_Diffuse'], separate.inputs[0])
-        combine = tree.nodes.new('ShaderNodeCombineRGB'); created.append(combine); combine.name = 'ZZZ_MorphDiffuseRatio'
+        combine = tree.nodes.new('ShaderNodeCombineColor'); created.append(combine); combine.name = 'ZZZ_MorphDiffuseRatio'
         for i, channel in enumerate(('R', 'G', 'B')):
             math = tree.nodes.new('ShaderNodeMath'); created.append(math); math.name = 'ZZZ_MorphRatio_' + channel
             if abs(baseline[i]) > 1e-6:
                 math.operation = 'DIVIDE'; math.inputs[1].default_value = baseline[i]
             else:
                 math.operation = 'ADD'; math.inputs[1].default_value = 1.
-            tree.links.new(separate.outputs[channel], math.inputs[0]); tree.links.new(math.outputs[0], combine.inputs[i])
+            tree.links.new(separate.outputs[i], math.inputs[0]); tree.links.new(math.outputs[0], combine.inputs[i])
         tree.links.new(combine.outputs[0], wrapper.inputs['DiffuseRatio'])
         if is_shadow:
             if role == 'eye_shadow_texture' and not preserve_source_texture:

@@ -5,6 +5,7 @@ The evaluated FACE attribute distinguishes original and generated shell branches
 """
 import json
 import bpy
+from ..core.queries import gn_mod_input_data_path, gn_mod_set_input
 from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND
 
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'
@@ -15,12 +16,12 @@ def _drive(ob, mod, tree, camera):
     """Frame Scale = sensor_width / lens (long frame side per unit distance), live from the camera."""
     ident = next(s.identifier for s in tree.interface.items_tree
                  if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Frame Scale')
-    mod[ident] = 0.72
+    gn_mod_set_input(mod, ident, 0.72)
     scale_ident = next((s.identifier for s in tree.interface.items_tree
                         if getattr(s, 'in_out', '') == 'INPUT' and s.name == GLOBAL_SCALE_SOCKET), None)
     if scale_ident is not None:
-        mod[scale_ident] = 1.0
-    driver = ob.driver_add('modifiers["%s"]["%s"]' % (mod.name, ident)).driver
+        gn_mod_set_input(mod, scale_ident, 1.0)
+    driver = ob.driver_add(gn_mod_input_data_path(mod, ident)).driver
     driver.type, driver.expression = 'SCRIPTED', 's / l'
     for name, path in (('s', 'sensor_width'), ('l', 'lens')):
         var = driver.variables.new()
@@ -86,16 +87,18 @@ def attach(ob, slot_specs, light_group, owner):
         if not spec['enabled'] or spec['width'] <= 0:
             continue
         choose = nodes.new('FunctionNodeCompare'); choose.data_type = 'INT'; choose.operation = 'EQUAL'
-        links.new(material_index.outputs['Material Index'], choose.inputs[2]); choose.inputs[3].default_value = int(slot)
+        in_a = next((s for s in choose.inputs if s.name == 'A' and s.enabled), choose.inputs[0])
+        in_b = next((s for s in choose.inputs if s.name == 'B' and s.enabled), choose.inputs[1])
+        links.new(material_index.outputs['Material Index'], in_a); in_b.default_value = int(slot)
         separate = nodes.new('GeometryNodeSeparateGeometry'); separate.domain = 'FACE'
         links.new(original, separate.inputs['Geometry']); links.new(choose.outputs['Result'], separate.inputs['Selection'])
         weld = nodes.new('GeometryNodeMergeByDistance'); weld.inputs['Distance'].default_value = WELD
         links.new(separate.outputs['Selection'], weld.inputs['Geometry'])
         smooth_shell = nodes.new('GeometryNodeSetShadeSmooth')
         smooth_shell.inputs['Shade Smooth'].default_value = True
-        links.new(weld.outputs['Geometry'], smooth_shell.inputs['Geometry'])
+        links.new(weld.outputs['Geometry'], smooth_shell.inputs[0])
         drop = nodes.new('GeometryNodeDeleteGeometry'); drop.domain = 'FACE'; drop.mode = 'ALL'
-        links.new(smooth_shell.outputs['Geometry'], drop.inputs['Geometry'])
+        links.new(smooth_shell.outputs[0], drop.inputs['Geometry'])
         links.new(_small_islands(nodes, links, frame.outputs[0]), drop.inputs['Selection'])
         flip = nodes.new('GeometryNodeFlipFaces'); links.new(drop.outputs['Geometry'], flip.inputs['Mesh'])
         normal = nodes.new('GeometryNodeInputNormal')

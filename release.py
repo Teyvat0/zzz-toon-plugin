@@ -126,7 +126,7 @@ def publish(repo, notes, confirmed):
         return
     asset = Path(built['zip']).with_name('zzz_mmd_toon_%s.zip' % tag)
     shutil.copyfile(built['zip'], asset)
-    body = '%s\n\n安装：Goo Engine 4.4 → 编辑 → 偏好设置 → 插件 → 从磁盘安装，选择此 zip，需先启用 MMD Tools。\n' \
+    body = '%s\n\n安装：Blender 5.3（原生 NPR）或 Goo Engine 4.4 → 编辑 → 偏好设置 → 插件 → 从磁盘安装，选择此 zip，需先启用 MMD Tools。\n' \
            '不含角色模型、贴图或游戏 JSON。\nsha256: %s\n' % (notes, built['sha256'])
     run(['git', 'add', '-A'], cwd=repo)
     run(['git', 'commit', '-q', '-m', 'Release %s' % tag, '-m', notes], cwd=repo)

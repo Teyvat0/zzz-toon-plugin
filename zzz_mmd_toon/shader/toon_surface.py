@@ -6,9 +6,9 @@ shared core/maps groups, the parameter defaults and the wiring between them.
 """
 import bpy
 from .toon_lib import G
-from . import toon_build, toon_maps
+from . import toon_build, toon_build_npr53, toon_maps
 
-VERSION = '9'
+VERSION = '10'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
@@ -58,20 +58,37 @@ def _find_owned_group(role, owner):
     return None
 
 
-def core_groups(owner):
+def _default_core_builder():
+    if hasattr(bpy.types, 'ShaderNodeShaderInfo'):
+        return toon_build, 'goo44'
+    if all(hasattr(bpy.types, t) for t in toon_build_npr53.NPR53_REQUIRED_NODES):
+        return toon_build_npr53, 'npr53'
+    return toon_build, 'goo44'
+
+
+def core_groups(owner, *, core_builder=None, backend_tag=None):
     """Build (or reuse) the shared ZZZ_Toon_Core / ZZZ_Toon_Maps groups for this owner without overwriting others."""
     pair = []
-    for module in (toon_build, toon_maps):
-        tree = _find_owned_group(module.NAME, owner)
-        if tree is None or tree.get('zzz_toon_version') != VERSION or tree.get('zzz_owner') != owner:
+    default_mod, default_tag = _default_core_builder()
+    active_tag = backend_tag or default_tag
+    core_fn = core_builder or default_mod.build
+    for role_name, build_fn, tag in (
+        (toon_build.NAME, core_fn, active_tag),
+        (toon_maps.NAME, toon_maps.build, None),
+    ):
+        tree = _find_owned_group(role_name, owner)
+        backend_ok = (tag is None) or (tree is not None and tree.get('zzz_toon_backend') == tag)
+        if tree is None or tree.get('zzz_toon_version') != VERSION or tree.get('zzz_owner') != owner or not backend_ok:
             if tree is None:
                 # Avoid clobbering an existing group belonging to a different owner
-                reuse = bpy.data.node_groups.get(module.NAME) is None
-                tree = module.build(name=module.NAME, reuse_existing=reuse)
+                reuse = bpy.data.node_groups.get(role_name) is None
+                tree = build_fn(name=role_name, reuse_existing=reuse)
             else:
-                tree = module.build(name=tree.name, reuse_existing=True)
-            tree['zzz_toon_role'] = module.NAME
+                tree = build_fn(name=tree.name, reuse_existing=True)
+            tree['zzz_toon_role'] = role_name
             tree['zzz_toon_version'], tree['zzz_owner'] = VERSION, owner
+            if tag is not None:
+                tree['zzz_toon_backend'] = tag
             tree.use_fake_user = True
         pair.append(tree)
     return pair
@@ -209,7 +226,7 @@ def _face(g, core, p, tex, x, y):
     core.inputs['Terminator Glow'].default_value = FACE_TERMINATOR
 
 
-def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False):
+def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, additive=False):
     """tex: image nodes by purpose (main/light/data/data2, None when absent); p: parameters;
     color: linear RGBA; alpha: float; caps: see wire_caps. Domain must already be set on core.
     transparent: glass/sheer slots (e.g. spectacle lenses) take their opacity from the
@@ -287,5 +304,29 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False):
     if role == 'hair' and dom == 3:
         core.inputs['Hair Spec'].default_value = HAIR_SPEC
         core.inputs['Saturation'].default_value = HAIR_SATURATION
+    if role == 'stocking' and dom == 3:
+        if 'Stocking Amount' in core.inputs:
+            core.inputs['Stocking Amount'].default_value = 0.85
+            core.inputs['Stocking Density'].default_value = 0.62
+            core.inputs['Stocking Power'].default_value = 2.2
+    elif role == 'weapon' and dom == 3:
+        core.inputs['Chrome'].default_value = 1.15
+        core.inputs['Metal Diffuse Darken'].default_value = 0.94
+        if not tex.get('data'):
+            core.inputs['Metal'].default_value = 0.85
+            core.inputs['Spec Mask'].default_value = 0.85
+            core.inputs['Glossiness'].default_value = 0.80
+            core.inputs['Spec Soft'].default_value = 0.06
+    elif role == 'fx':
+        if tex.get('main') and not am.inputs[1].is_linked:
+            g.L(tex['main'].outputs['Alpha'], am.inputs[1])
+        if 'Additive Mode' in core.inputs:
+            core.inputs['Additive Mode'].default_value = 1.0 if additive else 0.0
+        core.inputs['Rim Strength'].default_value = 0.0
+        core.inputs['Rim AOV Strength'].default_value = 0.0
+        core.inputs['Tone Curve'].default_value = 0.0
+        if float(p.get('Emission', 0.0)) <= 0.5:
+            g.L(tint.outputs[0], core.inputs['Emission Color'])
+            core.inputs['Emission Strength'].default_value = 1.35 if additive else 0.85
     if dom == 3:
         wire_caps(tree, core, maps, caps)

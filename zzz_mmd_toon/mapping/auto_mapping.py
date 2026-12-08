@@ -21,8 +21,8 @@ try:
 except ImportError:
     np = None
 
-ROLES = {'body','face','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
-NO_EDGE = {'eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+ROLES = {'body','face','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
+NO_EDGE = {'eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth','fx'}
 FACE_ROLES = {'face','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -41,6 +41,9 @@ def classify_name(name):
     if word(('口','舌','齿','齒','歯','牙','mouth','tongue','tooth','teeth')):return 'mouth'
     if word(('髪','髮','头发','頭髮','头髮','前发','侧发','后发','发','hair','bangs','fringe')):return 'hair'
     if word(('翅','翼','wing','feather')):return 'wing'
+    if word(('特效','粒子','光效','光环','火焰','雷电','魔法阵','vfx','effect','particle','aura','trail','spark','flame','beam','energy','laser','halo')) or re.search(r'(^|[_\s])(fx|efx|vfx)\d*([_\s]|$)',t):return 'fx'
+    if word(('武器','兵器','长剑','大剑','太刀','长枪','步枪','手枪','法杖','盾牌','弓箭','镰刀','匕首','weapon','sword','blade','rifle','pistol','spear','lance','staff','shield','dagger','scythe','katana')) or re.search(r'(^|[_\s])(wpn|gun|bow|axe|hammer)\d*([_\s]|$)',t):return 'weapon'
+    if word(('丝袜','黑丝','白丝','渔网袜','长筒袜','连裤袜','过膝袜','短袜','袜','タイツ','ストッキング','ニーソ','stocking','tights','pantyhose','fishnet','thighhigh','kneesock')) or re.search(r'(^|[_\s])socks?\d*([_\s]|$)',t):return 'stocking'
     if word(('颜','顔','脸','臉','face','表情')):return 'face'
     return 'body'
 
@@ -50,7 +53,8 @@ def looks_transparent(name, role, pmx_alpha=1.):
 
     Only a hint (the row stays user-overridable): hair/eyes/face keep their own alpha rules.
     """
-    if role not in {'body','wing'}:return False
+    if role == 'fx':return True
+    if role not in {'body','wing','stocking','weapon'}:return False
     t = _text(name)
     if any(x in t for x in ('镜片','鏡片','眼镜片','玻璃','透明','薄纱','レンズ','ガラス','lens','glass','sheer','transparent')):
         return True
@@ -109,10 +113,15 @@ def _json_role(md):
     token = _text(md.stem)
     if re.search(r'hair_?shadow', token):
         return 'hair_shadow'  # Separate effect pass, never the hair surface.
+    if re.search(r'(^|_)(fx\d*|vfx\d*|efx\d*|effect\d*|particle\d*)(_|$)',token):
+        return 'fx'
+    if re.search(r'(^|_)(weapon\d*|wpn\d*|sword|blade|gun|bow|staff|shield)(_|$)',token):
+        return 'weapon'
+    if re.search(r'(^|_)(stocking\d*|socks?\d*|tights?\d*)(_|$)',token):
+        return 'stocking'
     role=classify_name(re.sub(r'^mat_','',md.stem,flags=re.I))
-    # Props/effects (weapon, FX, halo, back, accessory part, items) are not the
-    # character surface; they must not compete for body slots. Wings keep role.
-    if role!='wing' and re.search(r'(^|_)(weapon\d*|fx\d*|halo|back|part|item)(_|$)',token):
+    # Remaining accessory props (halo, back, part, item) stay as prop fallback.
+    if role!='wing' and re.search(r'(^|_)(halo|back|part|item)(_|$)',token):
         return 'prop'
     return role
 
@@ -122,7 +131,7 @@ def _state_score(md,mat,role):
     name=_text(mmd.name_j or mat.name)
     transparent = bool(re.search(r'(^|_)t(_|$)',_text(md.stem))) or float(md.get('_DstBlend',0) or 0)==10
     score=0.
-    if role in {'eye','eye_highlight','eyebrow','mouth','eye_shadow','eye_shadow_texture'}:return score
+    if role in {'eye','eye_highlight','eyebrow','mouth','eye_shadow','eye_shadow_texture','fx'}:return score
     # Opaque native surface is not evidence for an alternate transparent pass.
     score += 0. if not transparent else .06
     if float(mmd.alpha)<.999:score += .04 if not transparent else 0.
@@ -132,8 +141,18 @@ def _state_score(md,mat,role):
     return score
 
 
-def _required(role):
-    return {'_MainTex','_LightTex','_OtherDataTex','_OtherDataTex2'} if role in {'body','hair','wing'} else {'_MainTex','_LightTex'} if role=='face' else {'_MainTex'}
+def _required(role, md=None):
+    if role in {'body','hair','wing','stocking'}:
+        return {'_MainTex','_LightTex','_OtherDataTex','_OtherDataTex2'}
+    if role == 'weapon':
+        if md is not None:
+            has_dnma = any(k in md.textures or k in getattr(md, 'references', {}) for k in ('_LightTex','_OtherDataTex','_OtherDataTex2'))
+            if not has_dnma:
+                return {'_MainTex'}
+        return {'_MainTex','_LightTex','_OtherDataTex','_OtherDataTex2'}
+    if role == 'face':
+        return {'_MainTex','_LightTex'}
+    return {'_MainTex'}
 
 
 def _family(path, index):
@@ -175,7 +194,7 @@ def _choices(row, entries, index):
         if jr=='hair_shadow':continue
         overrides={}
         merged=dict(md.textures)
-        for prop in _required(role):
+        for prop in _required(role, md):
             if merged.get(prop):continue
             if family.get(prop):overrides[prop]=family[prop];merged[prop]=family[prop]
         builtin_face_sdf = ''
@@ -190,16 +209,17 @@ def _choices(row, entries, index):
                 math_face_sdf = True
             else:
                 continue
-        elif any(not merged.get(prop) for prop in _required(role)):
+        elif any(not merged.get(prop) for prop in _required(role, md)):
             continue
-        if role in {'body','hair','wing'}:
+        if role in {'body','hair','wing','stocking','weapon'}:
             # 手动选 JSON 会整体替换贴图覆写：这里同样补上 PathID→本地/内置 MatCap 兜底，避免金属/丝袜槽丢失 MatCap。
             for prop in _MATCAP_PROPS:
                 if merged.get(prop):continue
                 matched=resources.match_builtin_matcap(md,prop,index)
                 if matched is not None:
                     overrides[prop]=matched[1];merged[prop]=matched[1]
-        item={'stem':md.stem,'texture_overrides':overrides,'same_role':jr==target}
+        same_role = (jr == target) or (target in {'stocking', 'weapon'} and jr == 'body')
+        item={'stem':md.stem,'texture_overrides':overrides,'same_role':same_role}
         if builtin_face_sdf:
             item['builtin_face_sdf']=builtin_face_sdf
         if math_face_sdf:
@@ -219,7 +239,7 @@ _MATCAP_PROPS = (
 
 def _apply_matcap_fallbacks(row, md, index):
     """Resolve unnamed _MatCapTex* slots via PathID->Name (local first, then bundled public MatCaps)."""
-    if md is None or row.get('role') not in {'body', 'hair', 'wing'}:
+    if md is None or row.get('role') not in {'body', 'hair', 'wing', 'stocking', 'weapon'}:
         return
     overrides = dict(row.get('texture_overrides') or {})
     unres = dict(row.get('unresolved') or {})
@@ -297,7 +317,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
             row={'slot':slot,'name':name,'stem':'','role':role,'role_evidence':'name-token' if _role_is_explicit(name,role) else 'default-unconstrained',
                  'state':'AUTO','alpha':float(mmd.alpha),
                  'transparency':'AUTO','transparent_auto':looks_transparent(name,role,mmd.alpha),
-                 'sourceAlpha':float(mmd.alpha),'outline':0. if role in NO_EDGE else .30 if role=='face' else .34 if role=='hair' else .38,
+                 'sourceAlpha':float(mmd.alpha),'outline':0. if role in NO_EDGE else .24 if role=='weapon' else .26 if role=='stocking' else .30 if role=='face' else .34 if role=='hair' else .38,
                  'palette':None,'archive':False,'backend':'GAME_JSON','confidence':0.,'evidence':[],'warnings':[],
                  'texture_overrides':{},'preserve_source_texture':False,'keep_original':False,'choices':[],
                  'switches':{},'unresolved_states':{}}
@@ -345,8 +365,10 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 # A prop JSON (weapon/FX/...) may serve a body-domain slot only when
                 # its own named _MainTex is the proven atlas; it never wins over a
                 # character JSON (dropped below).
-                if jr=='prop' and target_role=='body' and atlas:jr='body'
-                if jr != target_role:continue
+                if jr=='prop' and target_role in {'body','stocking','weapon','fx'} and atlas:jr=target_role
+                if target_role == 'stocking':
+                    if jr not in {'stocking', 'body'}:continue
+                elif jr != target_role:continue
                 ref=md.textures.get('_MainTex')
                 try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
                 except (ValueError,OSError):main=''
@@ -357,7 +379,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                     # from independent PMX atlas evidence. A deliberately textureless
                     # material is not a missing-reference candidate.
                     if '_MainTex' not in getattr(md, 'references', {}):continue
-                    overrides=_family(atlas,index) if role in {'body','hair','wing'} else {'_MainTex':atlas}
+                    overrides=_family(atlas,index) if role in {'body','hair','wing','stocking','weapon'} else {'_MainTex':atlas}
                 if not atlas and source_role not in {'eye_shadow'}:continue
                 merged={**md.textures,**overrides}
                 builtin_face_sdf = ''
@@ -372,7 +394,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                         math_face_sdf = True
                     else:
                         continue
-                elif any(not merged.get(prop) for prop in _required(role) if role!='eye_shadow'):
+                elif any(not merged.get(prop) for prop in _required(role, md) if role!='eye_shadow'):
                     continue
                 penalty = 0.02 if builtin_face_sdf else (0.05 if math_face_sdf else 0.0)
                 compatible.append((_state_score(md,mat,role)+penalty,md,overrides,math_face_sdf,builtin_face_sdf))
@@ -400,10 +422,10 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                     if main==atlas and (all(md.textures.get(p) for p in _required('face')) or resources.match_builtin_face_sdf(md) is not None or _face_can_use_math_sdf(md)):
                         compatible.append((_state_score(md,mat,role)+.12,md,{},False,''))
                 if compatible:row['warnings'].append('贴花使用同atlas的Face JSON参数（无独立Eyebrow JSON）')
-            if not compatible and atlas and role in {'body','hair'}:
+            if not compatible and atlas and role in {'body','hair','weapon'}:
                 for md in entries:
                     if _json_role(md) not in {'body','hair','wing'}:continue
-                    if any(not md.textures.get(prop) for prop in _required(role)):continue
+                    if any(not md.textures.get(prop) for prop in _required(role, md)):continue
                     ref=md.textures.get('_MainTex')
                     try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
                     except (ValueError,OSError):continue
@@ -537,6 +559,8 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         for row, mat in zip(result['rows'], mats):
             if not row.get('preserve_source_texture') or not row.get('stem'): continue
             proof = duplicate_proofs.get(mat.as_pointer()); blockers = []
+            if row.get('role') == 'fx':
+                blockers.append('fx role is preserved rather than auto-archived as MME duplicate')
             if proof is None: blockers.append('no globally unique exact duplicate proof; specialized inference is not proof')
             blockers.extend(_mme_morph_blockers(arm, mat))
             raster_evidence = []

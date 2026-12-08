@@ -95,7 +95,7 @@ class ZZZ_PT_mapping(bpy.types.Panel):
         if not row.keep_original:
             col.label(text='背面剔除')
             col.row(align=True).prop(row, 'cull', expand=True)
-            if row.role in ('body', 'wing'):
+            if row.role in ('body', 'wing', 'stocking', 'weapon', 'fx'):
                 col.label(text='透明材质')
                 col.row(align=True).prop(row, 'transparency', expand=True)
         for message in (row.warning_text.splitlines() if row.warning_text else ())[:2]:
@@ -117,7 +117,7 @@ def _draw_row_diagnostics(box, context, row):
         if parts:
             _wrapped(box, context, '贴图三态诊断: ' + ', '.join(parts), 'INFO', limit=2)
     sw = info.get('switches') or {}
-    flags = [lbl for key, lbl in (('emission', '自发光'), ('matcap', 'MatCap'), ('overlay', '叠层')) if sw.get(key)]
+    flags = [lbl for key, lbl in (('emission', '自发光'), ('matcap', 'MatCap'), ('overlay', '叠层'), ('additive', '加色FX')) if sw.get(key)]
     if flags:
         _wrapped(box, context, 'JSON特性: ' + ' / '.join(flags), 'SHADERFX', limit=2)
 

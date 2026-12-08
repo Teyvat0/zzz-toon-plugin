@@ -17,6 +17,7 @@ INPUTS = [
     ('Surface', 'Domain', I, 3, 1, 3),          # 1 face, 2 eye, 3 body
     ('Surface', 'Model Scale', F, 1.0, 0.1, 10),  # 1 = metres; scales contact-shadow / rim / head-sphere reach
     ('Surface', 'Multiply Mode', F, 0.0, 0, 1),  # 1: darken the backdrop (eye shadow overlay)
+    ('Surface', 'Additive Mode', F, 0.0, 0, 1),  # 1: additive transparent FX glow overlay
     ('Surface', 'Normal', V, (0, 0, 0), -1, 1),
     ('Surface', 'Normal Blend', F, 1.0, 0, 1),  # lightmap normal vs geometry normal
     ('Surface', 'Light Dir', V, (0.3, -0.6, 0.7), -1, 1),
@@ -82,6 +83,10 @@ INPUTS = [
     ('Grade', 'Exposure', F, 0.93, 0, 4),
     ('Emission', 'Emission Color', C, (0, 0, 0, 1), 0, 1),
     ('Emission', 'Emission Strength', F, 0.0, 0, 20),
+    ('Stocking', 'Stocking Amount', F, 0.0, 0, 1),
+    ('Stocking', 'Stocking Density', F, 0.65, 0, 1),
+    ('Stocking', 'Stocking Skin Color', C, (0.85, 0.64, 0.56, 1), 0, 1),
+    ('Stocking', 'Stocking Power', F, 2.2, 0.5, 6.0),
 ]
 
 DESCRIPTIONS = {
@@ -90,6 +95,7 @@ DESCRIPTIONS = {
     'Domain': '着色域：1=脸部(SDF)，2=眼睛/眉毛，3=身体/头发',
     'Model Scale': '模型尺度（1=标准米制），等比例缩放接触阴影、边缘光深度阈值与头部高光球半径',
     'Multiply Mode': '1=正片叠底叠加模式（用于无贴图眼影）',
+    'Additive Mode': '1=透明加色叠层模式（用于粒子与能量特效 FX）',
     'Normal': '切线空间转换后的世界法线；未连接(0,0,0)时使用几何法线',
     'Normal Blend': '法线贴图与模型几何法线的混合比例',
     'Light Dir': '世界空间主光方向（指向光源）',
@@ -118,6 +124,10 @@ DESCRIPTIONS = {
     'Emission Strength': '自发光强度（_Emission=1 时驱动，支持 HDR >1.0 配合 Bloom）',
     'Face Normal Mix': '脸部阴影模式混合：0=UV Face SDF 贴图（默认），1=UV 无关 3D 头部椭球平滑法线',
     'Face Ellipsoid Blend': '3D 脸部阴影模式下，理想头部椭球法线与模型原始网格法线的混合比例',
+    'Stocking Amount': '丝袜透肉模型启用强度（0=关闭，1=启用视角菲涅尔透肉）',
+    'Stocking Density': '丝袜织物厚度/密度（越大越不透肉，越接近纯织物颜色）',
+    'Stocking Skin Color': '丝袜透出的底层皮肤参考色（线性 RGB）',
+    'Stocking Power': '丝袜边缘菲涅尔透肉幂次（控制正面透肉与边缘加厚的过渡锐度）',
 }
 
 OUTPUTS = [('Shader', 'NodeSocketShader'), ('Color', C), ('Avatar', F), ('AOV Normal', C), ('AOV Rim', C), ('Hair Front', F)]

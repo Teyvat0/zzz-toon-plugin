@@ -28,6 +28,9 @@ ROLE_DOMAIN = {
     'body': 3,
     'hair': 3,
     'wing': 3,
+    'stocking': 3,
+    'weapon': 3,
+    'fx': 2,
     'eye': 2,
     'eyebrow': 2,
     'face_decal': 2,
@@ -36,12 +39,12 @@ ROLE_DOMAIN = {
     'eye_highlight': 2,
     'mouth': 2,
 }
-_BODY_ROLES = frozenset(('body', 'hair', 'wing'))
+_BODY_ROLES = frozenset(('body', 'hair', 'wing', 'stocking', 'weapon'))
 _EYE_AOV_ROLES = frozenset(('eye', 'eye_highlight'))
 _BROW_AOV_ROLES = frozenset(('eyebrow',))
 _OPAQUE_DOUBLE_ROLES = frozenset(('eye', 'mouth'))
-_BLEND_DOUBLE_ROLES = frozenset(('eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'))
-_NO_EDGE_ROLES = frozenset(('eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth'))
+_BLEND_DOUBLE_ROLES = frozenset(('eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'fx'))
+_NO_EDGE_ROLES = frozenset(('eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'))
 
 PRESETS = {
     'skin': {
@@ -194,6 +197,89 @@ PRESETS = {
         'MatCapAlpha': 0.0,
         'EmissionStrength': 2.0,
         'emissive_from_base': True,
+        'OutlinePalette': (0.22, 0.22, 0.29),
+    },
+    'stocking': {
+        'ShallowTint': (0.58, 0.48, 0.60, 1.0),
+        'DeepTint': (0.32, 0.25, 0.36, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.15,
+        'Softness': 0.035,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.60,
+        'TerminatorGlow': (1.0, 0.82, 0.76, 1.0),
+        'SpecMask': 0.28,
+        'Glossiness': 0.55,
+        'SpecSize': 0.52,
+        'SpecSoft': 0.10,
+        'Metal': 0.02,
+        'Chrome': 0.10,
+        'ChromeTint': 0.25,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.0,
+        'Saturation': 1.02,
+        'MatCapAlpha': 0.18,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'StockingAmount': 0.85,
+        'StockingDensity': 0.62,
+        'StockingSkinColor': (0.85, 0.64, 0.56, 1.0),
+        'StockingPower': 2.2,
+        'OutlinePalette': (0.20, 0.16, 0.24),
+    },
+    'weapon': {
+        'ShallowTint': (0.50, 0.52, 0.66, 1.0),
+        'DeepTint': (0.20, 0.22, 0.35, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.28,
+        'Softness': 0.018,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.45,
+        'TerminatorGlow': (1.0, 0.88, 0.80, 1.0),
+        'SpecMask': 0.92,
+        'Glossiness': 0.82,
+        'SpecSize': 0.65,
+        'SpecSoft': 0.05,
+        'Metal': 0.90,
+        'Chrome': 1.15,
+        'ChromeTint': 1.0,
+        'MetalDiffuseDarken': 0.94,
+        'HairSpec': 0.0,
+        'Saturation': 1.06,
+        'MatCapAlpha': 0.80,
+        'EmissionStrength': 0.0,
+        'emissive_from_base': False,
+        'OutlinePalette': (0.15, 0.17, 0.24),
+    },
+    'fx': {
+        'ShallowTint': (1.0, 1.0, 1.0, 1.0),
+        'DeepTint': (1.0, 1.0, 1.0, 1.0),
+        'SkinMask': 0.0,
+        'AlbedoPurify': 0.0,
+        'Softness': 0.030,
+        'LightEdge': 0.665,
+        'ShadowDepth': 0.33,
+        'GlowAmount': 0.0,
+        'TerminatorGlow': (1.0, 1.0, 1.0, 1.0),
+        'SpecMask': 0.0,
+        'Glossiness': 0.0,
+        'SpecSize': 0.6,
+        'SpecSoft': 0.1,
+        'Metal': 0.0,
+        'Chrome': 0.0,
+        'ChromeTint': 0.0,
+        'MetalDiffuseDarken': 0.96,
+        'HairSpec': 0.0,
+        'Saturation': 1.0,
+        'MatCapAlpha': 0.0,
+        'EmissionStrength': 1.35,
+        'emissive_from_base': True,
+        'AdditiveMode': 1.0,
+        'RimStrength': 0.0,
+        'RimAOVStrength': 0.0,
+        'ToneCurve': 0.0,
         'OutlinePalette': (0.22, 0.22, 0.29),
     },
 }
@@ -404,7 +490,7 @@ def _wire_procedural_hair_spec(tree, core, uv_socket):
     mr.inputs['From Max'].default_value = 0.82
     mr.inputs['To Min'].default_value = 0.0
     mr.inputs['To Max'].default_value = 0.10
-    tree.links.new(noise.outputs['Fac'], mr.inputs['Value'])
+    tree.links.new(noise.outputs[0], mr.inputs['Value'])
     tree.links.new(mr.outputs['Result'], core.inputs['Spec Mask'])
 
 
@@ -430,15 +516,18 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
     domain = ROLE_DOMAIN[role]
     transparent = _is_transparent(row) and role in _BODY_ROLES
 
-    # 决定哪些角色/槽位采信源贴图 Alpha（防止身体 rgb/脏 alpha 误透明，同时保透明件/眼/贴花/抠图发梢）
+    # 决定哪些角色/槽位采信源贴图 Alpha（防止身体 rgb/脏 alpha 误透明，同时保透明件/眼/贴花/抠图发梢/FX）
     use_source_alpha = bool(
-        role in {'eye', 'eyebrow', 'face_decal', 'eye_shadow_texture', 'eye_highlight', 'mouth'}
+        role in {'eye', 'eyebrow', 'face_decal', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
         or transparent
         or (role == 'hair' and bool(row.get('transparent_auto')))
     )
-    is_additive_slot = bool(row.get('role') in {'body', 'wing'} and (
-        '+' in str(row.get('name', '')) or (row.get('alpha_range') and row['alpha_range'][1] <= 0.45)
-    ))
+    is_additive_slot = bool(
+        (role == 'fx' and row.get('fx_additive', True))
+        or (row.get('role') in {'body', 'wing'} and (
+            '+' in str(row.get('name', '')) or (row.get('alpha_range') and row['alpha_range'][1] <= 0.45)
+        ))
+    )
 
     created = []
     try:
@@ -512,6 +601,19 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         core.inputs['Chrome Tint'].default_value = preset['ChromeTint']
         core.inputs['Metal Diffuse Darken'].default_value = preset['MetalDiffuseDarken']
         core.inputs['Saturation'].default_value = preset['Saturation']
+        if 'Stocking Amount' in core.inputs:
+            core.inputs['Stocking Amount'].default_value = float(preset.get('StockingAmount', 0.0))
+            core.inputs['Stocking Density'].default_value = float(preset.get('StockingDensity', 0.65))
+            core.inputs['Stocking Skin Color'].default_value = preset.get('StockingSkinColor', (0.85, 0.64, 0.56, 1.0))
+            core.inputs['Stocking Power'].default_value = float(preset.get('StockingPower', 2.2))
+        if role == 'fx':
+            if 'Additive Mode' in core.inputs:
+                core.inputs['Additive Mode'].default_value = 1.0 if is_additive_slot else 0.0
+            core.inputs['Rim Strength'].default_value = float(preset.get('RimStrength', 0.0))
+            core.inputs['Rim AOV Strength'].default_value = float(preset.get('RimAOVStrength', 0.0))
+            core.inputs['Tone Curve'].default_value = float(preset.get('ToneCurve', 0.0))
+            if float(preset.get('EmissionStrength', 0.0)) > 0.0:
+                core.inputs['Emission Strength'].default_value = float(preset['EmissionStrength'] if is_additive_slot else 0.85)
 
         face_mode_used = 'NONE'
         custom_sdf_path = str(row.get('face_sdf_path') or '').strip()
@@ -617,7 +719,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
                 else:
                     core.inputs['MatCap Mode'].default_value = 2.0
                     core.inputs['MatCap Alpha'].default_value = 0.65 if preset_name == 'metal' else 0.42
-            elif preset_name in {'metal', 'leather'}:
+            elif preset_name in {'metal', 'leather', 'weapon', 'stocking'}:
                 mc_img = studio_matcap_image(owner)
                 mc_node = tree.nodes.new('ShaderNodeTexImage')
                 mc_node.name = 'PMX_StudioMatCap'
@@ -649,7 +751,9 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             blend_mode = 'HASHED'
         backend.apply_surface_render_state(surface, blend_mode, cull_flag, screen_refraction=False)
         if hasattr(surface, 'use_transparent_shadow'):
-            surface.use_transparent_shadow = True
+            surface.use_transparent_shadow = (role != 'fx')
+        if role == 'fx' and hasattr(surface, 'shadow_method'):
+            surface.shadow_method = 'NONE'
 
         # 描边构造材质
         outline = bpy.data.materials.new(surface.name + '::Outline')

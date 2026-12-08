@@ -10,7 +10,8 @@ import bpy
 import bmesh
 from mathutils import Vector
 
-from ..core.queries import scene_compositor_tree
+from ..core import capabilities
+from ..core.queries import scene_compositor_tree, set_image_format
 from ..shader import backend as shader_backend
 from . import light_rig, lighting, renderer, stage_presets
 from .light_rig import sync_shadow_sun_target
@@ -98,11 +99,19 @@ def clear_stage(scene, owner=None, *, keep_collider=False):
 
     rb_col = scene.rigidbody_world.collection if getattr(scene, 'rigidbody_world', None) else None
     removed = 0
+    removed_shadow_sun = False
     for ob in candidates:
+        if ob.get('zzz_stage_role') == 'shadow_sun':
+            removed_shadow_sun = True
         if rb_col is not None and ob.name in rb_col.objects:
             rb_col.objects.unlink(ob)
         bpy.data.objects.remove(ob, do_unlink=True)
         removed += 1
+    if removed_shadow_sun:
+        main_sun = _current_sun(scene)
+        if main_sun is not None and 'zzz_prev_diffuse_factor' in main_sun:
+            main_sun.data.diffuse_factor = float(main_sun['zzz_prev_diffuse_factor'])
+            del main_sun['zzz_prev_diffuse_factor']
 
     if target_owner:
         _purge_orphan_stage_data(target_owner)
@@ -196,7 +205,7 @@ def _make_soft_disc_material(owner, name, color_rgb, radius):
     mix = n.new('ShaderNodeMixShader')
     l.new(tex.outputs['Object'], length.inputs[0])
     l.new(length.outputs['Value'], ramp.inputs['Value'])
-    l.new(ramp.outputs['Result'], mix.inputs['Fac'])
+    l.new(ramp.outputs['Result'], mix.inputs[0])
     l.new(trans.outputs['BSDF'], mix.inputs[1])
     l.new(diff.outputs['BSDF'], mix.inputs[2])
     l.new(mix.outputs['Shader'], out.inputs['Surface'])
@@ -356,6 +365,10 @@ def _build_shadow_sun(scene, col, owner, shadow_strength):
     sun_ob.hide_viewport = False
     sun_ob.hide_render = False
     if main_sun is not None:
+        if capabilities.probe().get('active_backend') == 'npr53':
+            if 'zzz_prev_diffuse_factor' not in main_sun:
+                main_sun['zzz_prev_diffuse_factor'] = float(getattr(main_sun.data, 'diffuse_factor', 1.0))
+            main_sun.data.diffuse_factor = 0.0
         sun_ob.rotation_euler = tuple(main_sun.rotation_euler)
         con = sun_ob.constraints.new('COPY_ROTATION')
         con.name = 'ZZZ_FollowMainSun'
@@ -708,15 +721,14 @@ def apply_render_preset(scene, preset_key, *, aspect_ratio=None, video_format='M
     shader_backend.configure_eevee(scene, fast_mode=fast)
 
     if preset['output_kind'] == 'VIDEO' and video_format == 'MP4':
-        r.image_settings.file_format = 'FFMPEG'
+        set_image_format(r.image_settings, 'FFMPEG')
         if hasattr(r, 'ffmpeg'):
             r.ffmpeg.format = 'MPEG4'
             r.ffmpeg.codec = 'H264'
             r.ffmpeg.constant_rate_factor = 'MEDIUM'
             r.ffmpeg.ffmpeg_preset = 'GOOD'
     else:
-        r.image_settings.file_format = 'PNG'
-        r.image_settings.color_mode = 'RGBA'
+        set_image_format(r.image_settings, 'PNG', 'RGBA')
 
     scene['zzz_render_preset'] = preset['id']
     return {

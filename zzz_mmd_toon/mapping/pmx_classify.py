@@ -17,14 +17,15 @@ except ImportError:
     np = None
 
 PMX_ROLES = (
-    'face', 'body', 'hair', 'wing', 'eye', 'eyebrow', 'face_decal',
+    'face', 'body', 'hair', 'wing', 'stocking', 'weapon', 'fx',
+    'eye', 'eyebrow', 'face_decal',
     'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth',
 )
-PMX_PRESETS = ('cloth', 'skin', 'leather', 'metal', 'hair', 'emissive')
+PMX_PRESETS = ('cloth', 'skin', 'leather', 'stocking', 'metal', 'weapon', 'hair', 'emissive', 'fx')
 FACE_SHADE_MODES = ('AUTO', 'SDF_AUTO', 'ELLIPSOID_3D', 'CUSTOM_SDF')
 NO_EDGE = frozenset({
     'eye', 'eyebrow', 'face_decal', 'eye_shadow',
-    'eye_shadow_texture', 'eye_highlight', 'mouth',
+    'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx',
 })
 
 
@@ -152,6 +153,27 @@ def classify_slot_name(
     if any_sub(('翅', '翼', 'wing', 'feather')):
         return 'wing'
 
+    # 9b. 特效 / 粒子 / 光效
+    if (
+        any_sub(('特效', '粒子', '光效', '光环', '火焰', '雷电', '魔法阵', 'vfx', 'effect', 'particle', 'aura', 'trail', 'spark', 'flame', 'beam', 'energy', 'laser', 'halo'))
+        or _has_word(t, ('fx', 'efx', 'vfx'))
+    ):
+        return 'fx'
+
+    # 9c. 武器 / 兵器
+    if (
+        any_sub(('武器', '兵器', '长剑', '大剑', '太刀', '长枪', '步枪', '手枪', '法杖', '盾牌', '弓箭', '镰刀', '匕首', 'weapon', 'sword', 'blade', 'rifle', 'pistol', 'spear', 'lance', 'staff', 'shield', 'dagger', 'scythe', 'katana'))
+        or _has_word(t, ('wpn', 'gun', 'bow', 'axe', 'hammer'))
+    ):
+        return 'weapon'
+
+    # 9d. 丝袜 / 长筒袜 / 连裤袜
+    if (
+        any_sub(('丝袜', '黑丝', '白丝', '渔网袜', '长筒袜', '连裤袜', '过膝袜', '短袜', '袜', 'タイツ', 'ストッキング', 'ニーソ', 'stocking', 'tights', 'pantyhose', 'fishnet', 'thighhigh', 'kneesock'))
+        or _has_word(t, ('sock', 'socks'))
+    ):
+        return 'stocking'
+
     # 10. 脸部（排除 平面/画面/表面/内面 等词汇里的“面”）
     t_face_clean = re.sub(r'[平画表内裏背正断侧]面', '', t)
     if any(tok in t_face_clean for tok in ('颜', '顔', '脸', '臉', 'face')) or _has_word(t_face_clean, ('面',)):
@@ -180,10 +202,12 @@ def infer_preset(
     """Infer one of 6 stylized material presets from slot metadata."""
     if role == 'hair':
         return 'hair'
+    if role == 'stocking':
+        return 'stocking'
+    if role == 'fx':
+        return 'fx'
     if role in {'face', 'mouth'}:
         return 'skin'
-    if role != 'body' and role != 'wing':
-        return 'cloth'
 
     parts = [_strip_ue_prefix(_text(x)) for x in (name_j, name_e, mat_name) if x]
     t = ' '.join(parts)
@@ -191,15 +215,32 @@ def infer_preset(
     toon_t = _text(toon_tex_name)
     raw_names = (name_j, name_e, mat_name)
 
+    if role == 'weapon':
+        if any(tok in t for tok in ('发光', '發光', '自发光', 'emissive', 'emission', 'glow', 'neon', 'energy')) or any(
+            _is_al_emissive(r) for r in raw_names
+        ):
+            return 'emissive'
+        return 'weapon'
+
+    if role != 'body' and role != 'wing':
+        return 'cloth'
+
     if any(tok in t for tok in ('发光', '發光', '自发光', 'emissive', 'emission', 'glow', 'neon', '神之眼', 'vision')) or any(
         _is_al_emissive(r) for r in raw_names
     ):
         return 'emissive'
 
-    # 皮革/丝袜优先于皮肤，防止“皮革/皮靴”被“皮”误判成皮肤
+    # 丝袜优先于皮革与皮肤
     if any(tok in t for tok in (
-        '皮革', '皮靴', '皮带', '皮衣', '皮裤', '革', '靴', '鞋', '丝袜', '长筒袜', '袜',
-        'shoe', 'boot', 'leather', 'stocking', 'tight', 'latex', 'vinyl', 'pvc', '漆皮',
+        '丝袜', '黑丝', '白丝', '渔网袜', '长筒袜', '连裤袜', '过膝袜', '短袜', '袜',
+        'タイツ', 'ストッキング', 'ニーソ', 'stocking', 'tights', 'pantyhose', 'fishnet', 'thighhigh', 'kneesock',
+    )) or _has_word(t, ('sock', 'socks')):
+        return 'stocking'
+
+    # 皮革优先于皮肤，防止“皮革/皮靴”被“皮”误判成皮肤
+    if any(tok in t for tok in (
+        '皮革', '皮靴', '皮带', '皮衣', '皮裤', '革', '靴', '鞋',
+        'shoe', 'boot', 'leather', 'latex', 'vinyl', 'pvc', '漆皮',
     )):
         return 'leather'
 
@@ -297,6 +338,10 @@ def _default_outline(role, *, is_additive_overlay=False, pmx_alpha=1.0):
         return 0.0
     if role == 'face':
         return 0.24
+    if role == 'weapon':
+        return 0.24
+    if role == 'stocking':
+        return 0.26
     return 0.34
 
 
@@ -405,7 +450,9 @@ def plan_pmx(materials, meshes, arm) -> dict:
             and ar is not None and ar[1] <= 0.45
         )
         transparent_auto = False
-        if role in {'body', 'wing'}:
+        if role == 'fx':
+            transparent_auto = True
+        elif role in {'body', 'wing', 'stocking', 'weapon'}:
             transparent_auto = bool(
                 item['pmx_alpha'] < 0.999 or has_name_alpha or tex_has_alpha or is_plus_overlay
             )
@@ -435,6 +482,12 @@ def plan_pmx(materials, meshes, arm) -> dict:
         if role == 'face':
             face_ptrs.add(item['mat'].as_pointer())
 
+        fx_additive = bool(
+            role == 'fx' and (
+                is_plus_overlay or item['sphere_type'] == '2'
+                or any(k in name_norm for k in ('add', 'glow', 'flame', 'spark', 'beam', 'energy', 'laser', '光', '焰', '雷', '电', '发光'))
+            )
+        )
         row = {
             'slot': item['slot'],
             'name': item['name'],
@@ -461,7 +514,13 @@ def plan_pmx(materials, meshes, arm) -> dict:
             'preserve_source_texture': True,
             'keep_original': False,
             'choices': [],
-            'switches': {'emission': preset == 'emissive', 'emissive': preset == 'emissive', 'matcap': preset in {'metal', 'leather'}},
+            'fx_additive': fx_additive,
+            'switches': {
+                'emission': preset == 'emissive' or role == 'fx',
+                'emissive': preset == 'emissive' or role == 'fx',
+                'matcap': preset in {'metal', 'leather', 'weapon', 'stocking'},
+                'additive': fx_additive,
+            },
             'unresolved_states': {},
             'alpha_range': ar,
         }

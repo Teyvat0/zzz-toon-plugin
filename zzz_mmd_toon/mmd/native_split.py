@@ -6,9 +6,10 @@ original indices, not rounded geometry or decoded/runtime normal caches. Freeze 
 NEW strict authored-data baseline only after every comparison and Morph migration.
 """
 import hashlib
+import re
 import struct
 import bpy
-from ..core import compat, validation
+from ..core import compat, queries, validation
 from . import mesh_ops
 
 try:
@@ -35,7 +36,7 @@ def _animation(data, own):
     if ad is None:return None
     def action(a):
         if a is None:return None
-        return (a.name_full,[(c.data_path,c.array_index,[(tuple(k.co),tuple(k.handle_left),tuple(k.handle_right),k.interpolation) for k in c.keyframe_points]) for c in a.fcurves])
+        return (re.sub(r'\.\d{3}$', '', a.name_full), [(c.data_path,c.array_index,[(tuple(k.co),tuple(k.handle_left),tuple(k.handle_right),k.interpolation) for k in c.keyframe_points]) for c in queries.action_fcurves(a)])
     drivers=[]
     for c in ad.drivers:
         drivers.append((c.data_path,c.array_index,c.mute,c.driver.type,c.driver.expression,
@@ -165,6 +166,23 @@ def _uv_meta(me):
     return meta
 
 
+def _custom_normal_reencode_ok(part_vecs, old_vecs, *, tol=2e-3):
+    """Verify re-encoded custom_normal INT16_2D preserves physical corner normals within quantization tol."""
+    if np is None:
+        return False, float('inf')
+    p = np.asarray(part_vecs, dtype=np.float32)
+    o = np.asarray(old_vecs, dtype=np.float32)
+    if p.shape != o.shape or p.ndim != 2 or p.shape[1] != 3:
+        return False, float('inf')
+    if len(p) == 0:
+        return True, 0.0
+    if not (np.isfinite(p).all() and np.isfinite(o).all()):
+        return False, float('inf')
+    err = np.linalg.norm(p - o, axis=1)
+    max_err = float(err.max())
+    return (max_err <= tol), max_err
+
+
 def _capture(ob,index,prefix):
     me=ob.data;own={'object':ob,'mesh':me,'keys':me.shape_keys}
     n_v,n_e,n_l,n_p=len(me.vertices),len(me.edges),len(me.loops),len(me.polygons)
@@ -182,12 +200,15 @@ def _capture(ob,index,prefix):
     f_sm=_mesh_vecs(me.polygons,'use_smooth',n_p,1,np.bool_)
     mat_ptrs=np.array([m.as_pointer() if m is not None else 0 for m in me.materials],dtype=np.int64)
     f_mat=mat_ptrs[f_mi] if n_p else np.empty(0,dtype=np.int64)
+    corner_normals = None
+    if n_l and me.attributes.get('custom_normal') is not None and hasattr(me, 'corner_normals'):
+        corner_normals = _mesh_vecs(me.corner_normals, 'vector', n_l, 3, '<f4')
     # Every UV FLOAT2 CORNER layer's values are already protected bit-exactly by _attributes().
     # Only record UV layer order when attributes lack them (should never happen in Blender 4.4).
     record={'name':ob.name,'own':own,'state':_object_state(ob,own),'shapes':_shape_meta(me),
             'co':co,'weights':weights,'shape_coords':shape_coords,
             'edges':edges,'c_v':c_v,'c_e':c_e,'f_ls':f_ls,'f_lt':f_lt,'f_mat':f_mat,'f_sm':f_sm,
-            'attributes':_attributes(me,prefix),'uv_names':[u.name for u in me.uv_layers],
+            'attributes':_attributes(me,prefix),'corner_normals':corner_normals,'uv_names':[u.name for u in me.uv_layers],
             'uv_meta':_uv_meta(me),
             'groups':[(g.name,bool(g.lock_weight)) for g in ob.vertex_groups],
             'uv_active':me.uv_layers.active_index,'uv_render':[u.name for u in me.uv_layers if u.active_render],
@@ -258,7 +279,7 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
         _STATE['operator_ran']=True
         _require(bpy.ops.mmd_tools.separate_by_materials(**kwargs)=={'FINISHED'},'原生operator未完成')
     new=list(rig.meshes());seen={i:{d:np.zeros(cnt,dtype=np.int32) for d,cnt in r['counts'].items()} for i,r in records.items()}
-    slot_by_material={m.as_pointer():i for i,m in enumerate(materials)};parts={};part_records=[];restored_attributes=[]
+    slot_by_material={m.as_pointer():i for i,m in enumerate(materials)};parts={};part_records=[];restored_attributes=[];reencoded_custom_normals=[]
     for ob in new:
         _require(prefix in ob,'原网格来源标记丢失: '+ob.name)
         origin=int(ob[prefix]);r=records[origin];me=ob.data
@@ -341,6 +362,15 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
                     ok=np.array_equal(values.view(np.uint32),old_values[d_ids].view(np.uint32))
                 else:
                     ok=np.array_equal(values,old_values[d_ids])
+                if not ok and name == 'custom_normal' and (domain, typ) == ('CORNER', 'INT16_2D') and r.get('corner_normals') is not None and hasattr(me, 'corner_normals'):
+                    part_cn = _mesh_vecs(me.corner_normals, 'vector', pn_l, 3, '<f4')
+                    ok, max_err = _custom_normal_reencode_ok(part_cn, r['corner_normals'][c_ids], tol=2e-3)
+                    if ok:
+                        reencoded_custom_normals.append({
+                            'object': ob.name,
+                            'reencoded_loops': int((values != old_values[d_ids]).any(axis=1).sum()),
+                            'max_vec_err': max_err,
+                        })
                 _require(ok,'作者属性字节值变化 '+name)
             else:
                 _require(all(v==old_values[i] for v,i in zip(values,d_ids.tolist())),'作者属性字节值变化 '+name)
@@ -395,6 +425,6 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
     report={'operator':'mmd_tools.separate_by_materials','clean_shape_keys':False,'semantic_equivalence':True,
             'comparison':'exact original POINT/EDGE/CORNER/FACE provenance, serialized attributes, all UV/weights/shapes; no decoded normal cache',
             'before_meshes':len(records),'after_meshes':len(parts),'original_faces':sum(r['counts']['FACE'] for r in records.values()),
-            'each_original_face_and_corner_once':True,'original_material_ids_preserved':True,'parts':part_records,'material_morph_migrations':migrations,'restored_authored_attribute_storage':restored_attributes,
+            'each_original_face_and_corner_once':True,'original_material_ids_preserved':True,'parts':part_records,'material_morph_migrations':migrations,'restored_authored_attribute_storage':restored_attributes,'reencoded_custom_normals':reencoded_custom_normals,
             'skeleton':bone_before,'mesh':validation.mesh_state(parts)}
     return parts,report

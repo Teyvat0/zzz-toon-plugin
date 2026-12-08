@@ -12,20 +12,20 @@
 
 > 本项目是同人性质的非官方项目，与米哈游无关。仓库不含任何角色模型、游戏贴图或游戏数据。
 
-当前版本 **0.7.0**（完成 `core / mapping / shader / mmd / scene / ui` 六大子包全面模块化重构、消除全部循环依赖、新增 `core/capabilities.py` 环境能力探测与 `shader/backend.py` 渲染后端抽象、放开 Goo Engine 4.4 硬性版本锁并支持 Blender 5.3.0 安全加载与映射扫描；Goo Engine 4.4 渲染效果与守卫零退化），下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+当前版本 **0.8.0**（接入 **Blender 5.3 原生 NPR 节点**与 5.3 合成器全链适配、保留 Goo Engine 4.4 双后端兼容，完成 **丝袜 / 武器 / 粒子与特效** 三大材质校准，同步升级独立着色器仓 `ZZZ_Toon v0.5.0`），下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
 
-## v0.7.0 更新亮点
+## v0.8.0 更新亮点
 
-- **全模块 6 子包架构重构与零循环依赖**：将原平铺在 `zzz_mmd_toon/` 根目录的 35 个模块拆分为 `core`、`mapping`、`shader`、`mmd`、`scene`、`ui` 六大职责子包（共 59 个受控模块），通过 `core/queries.py`、`core/ui_hooks.py`、`mapping/common.py`、`mmd/mesh_ops.py`、`scene/light_rig.py` 彻底消除全部循环导入；`build_release.py` 内置文件级 + 子包级 Tarjan SCC 循环依赖门禁。
-- **放开 Goo Engine 4.4 版本硬锁与环境能力矩阵**：移除硬编码版本阻断，在普通 Blender（含 Blender 5.3.0）下可正常安装、打开侧栏（在「高级与回退」展示环境能力矩阵）、执行资源与 PMX 扫描及映射编辑；同时引入 `shader/backend.py` 抽象层与 Blender 5.3 合成器兼容接口（`compositing_node_group`），为 `v0.8` 一步到位接入 5.3 原生 NPR 节点做好准备。
-- **Goo Engine 4.4 渲染零退化**：Goo 4.4 下继续启用 `Goo44Backend`，保留 `v0.6.0` 的双模式渲染、可选程序化舞台、16:9 多构图/景深、灯光氛围、60fps 倍帧、眼透与 3D LUT / 线性 HDR Bloom 效果。
+- **Blender 5.3 原生 NPR 渲染后端与全链合成器适配**：新增 `toon_build_npr53.py` 与 `NPR53Backend`（基于 5.3 EEVEE `LightEvaluation`、`ShadowRaycast`、`LightInfo` 与 `LightAccumulation` 的「基底层 + 逐灯增量」双路架构），同步完成 5.3 合成器全链适配（`compositing_node_group`、`ZZZ_EyeThrough`、`ZZZ_ScreenSpaceRim`、`ZZZ_MultiBloom` 与 3D LUT `ZZZ_ToneLUT`）。
+- **丝袜 / 武器 / 粒子与特效（FX）三大校准**：新增独立 `stocking`（视角菲涅尔透肉曲线、织物密度与微高光）、`weapon`（高对比金属与自发光刃口/能量槽，解除道具降权）、`fx`（加色与透明混合路径协同 HDR Bloom、自动关闭投影与描边）三大语义域与质感预设，双模式（游戏 JSON / 纯 PMX）全面支持。
+- **Goo Engine 4.4 零退化双后端共存**：`v0.8.0` 仍完整保留 `Goo44Backend` 兼容 Goo 4.4（按 `v1.0` 路线图再正式脱离 Goo）。
 
 ## 开发路线图（v0.7 → v1.0）
 
 主线目标：**通过 v0.7 到 v1.0 的迭代，将插件全面迁移至官方普通分支 Blender 5.3**，摆脱对 Goo Engine 的依赖以覆盖更广泛的创作者：
 
 - **v0.7｜全模块重构与版本锁解耦（已完成）**：全面模块化拆解着色器、材质映射、渲染管线、舞台与 UI，确立跨版本适配边界并放开 Goo Engine 4.4 硬性版本锁。
-- **v0.8｜接入 Blender 5.3 原生 NPR 节点与质感校准**：接入 Blender 5.3 原生 NPR 节点，将 `ZZZ_Toon` 核心着色器、描边与后期链完整适配至 5.3，同时借机系统校准并补齐**丝袜质感、武器材质与粒子/特效**表现。
+- **v0.8｜接入 Blender 5.3 原生 NPR 节点与质感校准（已完成）**：接入 Blender 5.3 原生 NPR 节点，将 `ZZZ_Toon` 核心着色器、描边与后期链完整适配至 5.3，同时系统校准并补齐**丝袜质感、武器材质与粒子/特效**表现。
 - **v0.9｜多人同场渲染支持**：解除“单工程单角色”限制，支持多角色同台独立配置、数据隔离与统一打光/合拍渲染。
 - **v1.0｜Blender 5.3 正式版完美适配**：完成全流程兼容、性能与回归验证闭环，正式脱离 Goo Engine 依赖，在官方普通分支 Blender 5.3 上开箱即用。
 
@@ -43,7 +43,7 @@
 
 ## 环境要求
 
-- 渲染执行当前仍依赖 **Goo Engine 4.4**（v0.7.0 已放开版本锁，普通 Blender 4.4 / 5.3 可正常安装、加载面板、扫描与编辑映射并查看能力矩阵；Blender 5.3 原生 NPR 渲染将在 v0.8 接入）。
+- 目标支持 **Blender 5.3 原生 NPR** 与 **Goo Engine 4.4** 双后端（其它版本可正常安装、加载面板、扫描与编辑映射并查看能力矩阵）。
 - 已启用的 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)。
 - 你有权使用的 PMX 模型；使用默认游戏资源模式时还需对应角色/外观的 `Materials` 与 `Textures` 目录。
 - 插件本身不带角色模型、游戏贴图、游戏 JSON，也不会替你安装 MMD Tools。
@@ -76,9 +76,9 @@
 
 ## 已知限制
 
-- 当前（v0.6.0）仍需 Goo Engine 4.4；脱离 Goo 迁移至普通 Blender 5.3 的计划见上方路线图。
+- 当前（v0.8.0）已支持 Blender 5.3 与 Goo 4.4 双后端，正式脱离 Goo 的收口定稿见上方路线图（v1.0）。
 - 一次只处理一个角色，暂不支持同场景多角色配置（计划于 v0.9 支持）。
-- 丝袜细节、部分武器/特殊特效与粒子尚未完整校准，计划于 v0.8 集中补齐。
+- 丝袜、武器与粒子/FX 已在 v0.8.0 完成接口与参数校准；实际端到端视觉微调持续随真实测试反馈迭代。
 - 主流程针对《绝区零》角色设计与验证；「纯 PMX 免资源」模式兼容原神、星铁、鸣潮及通用 MMD 模型，但不保证所有第三方改模效果完全一致。
 
 ## 仓库结构

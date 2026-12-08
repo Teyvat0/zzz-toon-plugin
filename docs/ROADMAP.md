@@ -120,11 +120,11 @@ zzz_mmd_toon/
 
 ### 3. 任务清单（Checklist）
 
-- [ ] 实现 `shader/backend_npr53.py`，完成 5.3 原生 NPR 节点构建与表面连线，同步升级独立仓库 `ZZZ_Toon` 至 `v0.5.0`。
-- [ ] 适配 Blender 5.3 合成器（`use_compositing` / 节点树 API、`ZZZ_EyeThrough`、`ZZZ_ScreenSpaceRim`、3D LUT、线性 HDR `ZZZ_MultiBloom`）。
-- [ ] 实现丝袜 `stocking` 材质模型与双模式识别规则。
-- [ ] 开放 `weapon` 与 `fx` 独立映射域，完成武器金属/能量与加色粒子/特效校准。
-- [ ] 更新 `render_policy` 标识（如 `mmd-npr53.v1`）与对应白名单热调属性。
+- [x] 实现 `shader/backend_npr53.py`，完成 5.3 原生 NPR 节点构建与表面连线，同步升级独立仓库 `ZZZ_Toon` 至 `v0.5.0`。
+- [x] 适配 Blender 5.3 合成器（`compositing_node_group` / 节点树 API、`ZZZ_EyeThrough`、`ZZZ_ScreenSpaceRim`、3D LUT、线性 HDR `ZZZ_MultiBloom`）。
+- [x] 实现丝袜 `stocking` 材质模型与双模式识别规则。
+- [x] 开放 `weapon` 与 `fx` 独立映射域，完成武器金属/能量与加色粒子/特效校准。
+- [x] 更新 `render_policy` 标识（`mmd-npr53.v1`）与对应白名单及版本号（`0.8.0`）。
 
 ### 4. 验收门禁（DoD）
 - 在 Blender 5.3 下，基准角色（伊芙琳、耀嘉音、维琳娜）三段明暗、脸部 SDF/椭球、眼透、描边与 Bloom 视觉对齐 `v0.6.0` 基线。

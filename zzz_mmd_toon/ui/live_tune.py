@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """实时微调读写回调与舞台/灯光/相机属性更新钩子。"""
 import bpy
-from ..core.queries import scene_compositor_tree
+from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
 from ..core.ui_hooks import _POPULATING
 from ..scene import compositor_post, lighting, stage, stage_presets
 from . import ui_text
@@ -83,7 +83,7 @@ def _outline_scale_sockets(scene):
                 if hasattr(mod.node_group, 'interface'):
                     ident = next((s.identifier for s in mod.node_group.interface.items_tree
                                   if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Global Scale'), None)
-                    if ident is not None and ident in mod:
+                    if ident is not None and gn_mod_has_input(mod, ident):
                         result.append((ob, mod, ident))
     return result
 
@@ -95,7 +95,7 @@ def _get_live_outline(self):
     if not items:
         return float(self.get('_live_outline_scale', 1.0))
     ob, mod, ident = items[0]
-    return float(mod[ident])
+    return float(gn_mod_get_input(mod, ident))
 
 
 def _set_live_outline(self, value):
@@ -111,7 +111,7 @@ def _set_live_outline(self, value):
         if sc is None:
             return
         for ob, mod, ident in _outline_scale_sockets(sc):
-            mod[ident] = val
+            gn_mod_set_input(mod, ident, val)
             ob.update_tag()
         if hasattr(sc, 'zzz_toon') and '_live_outline_scale' in sc.zzz_toon:
             del sc.zzz_toon['_live_outline_scale']

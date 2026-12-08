@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Goo 4.4 原生合成后期链：纯数学程序化 3D LUT（1024×32）与 3 级多尺度金字塔 Bloom。"""
+"""合成后期链（兼容 Goo 4.4 与 Blender 5.3）：纯数学程序化 3D LUT（1024×32）与 3 级多尺度金字塔 Bloom。"""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,7 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '2'
+VERSION = '3'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -184,8 +184,13 @@ def load_external_lut(filepath, owner):
     return im
 
 
-def _m(tree, op, a=None, b=None, c=None, clamp=False):
-    node = tree.nodes.new('CompositorNodeMath')
+def is_comp_v5():
+    """检测是否处于 Blender 5.x 合成器节点体系（CompositorNodeMath 已移除）。"""
+    return not hasattr(bpy.types, 'CompositorNodeMath')
+
+
+def math_node(tree, op, a=None, b=None, c=None, clamp=False):
+    node = tree.nodes.new('ShaderNodeMath' if is_comp_v5() else 'CompositorNodeMath')
     node.operation = op
     node.use_clamp = clamp
     for idx, val in enumerate((a, b, c)):
@@ -198,14 +203,25 @@ def _m(tree, op, a=None, b=None, c=None, clamp=False):
     return node.outputs[0]
 
 
-def _mix_rgb(tree, blend_type, fac, a, b):
-    node = tree.nodes.new('CompositorNodeMixRGB')
-    node.blend_type = blend_type
-    if isinstance(fac, (int, float)):
-        node.inputs[0].default_value = float(fac)
+def _m(tree, op, a=None, b=None, c=None, clamp=False):
+    return math_node(tree, op, a=a, b=b, c=c, clamp=clamp)
+
+
+def mix_rgb_node(tree, blend_type, fac, a, b):
+    if is_comp_v5():
+        node = tree.nodes.new('ShaderNodeMix')
+        node.data_type = 'RGBA'
+        node.blend_type = blend_type
+        fac_idx, a_idx, b_idx, out_idx = 0, 6, 7, 2
     else:
-        tree.links.new(fac, node.inputs[0])
-    for idx, val in ((1, a), (2, b)):
+        node = tree.nodes.new('CompositorNodeMixRGB')
+        node.blend_type = blend_type
+        fac_idx, a_idx, b_idx, out_idx = 0, 1, 2, 0
+    if isinstance(fac, (int, float)):
+        node.inputs[fac_idx].default_value = float(fac)
+    else:
+        tree.links.new(fac, node.inputs[fac_idx])
+    for idx, val in ((a_idx, a), (b_idx, b)):
         if isinstance(val, (int, float)):
             f = float(val)
             node.inputs[idx].default_value = (f, f, f, 1.0)
@@ -213,7 +229,80 @@ def _mix_rgb(tree, blend_type, fac, a, b):
             node.inputs[idx].default_value = val
         else:
             tree.links.new(val, node.inputs[idx])
-    return node.outputs[0]
+    return node.outputs[out_idx]
+
+
+def _mix_rgb(tree, blend_type, fac, a, b):
+    return mix_rgb_node(tree, blend_type, fac, a, b)
+
+
+def separate_xyz_node(tree):
+    return tree.nodes.new('ShaderNodeSeparateXYZ' if is_comp_v5() else 'CompositorNodeSeparateXYZ')
+
+
+def combine_xyz_node(tree):
+    return tree.nodes.new('ShaderNodeCombineXYZ' if is_comp_v5() else 'CompositorNodeCombineXYZ')
+
+
+def map_uv_node(tree, image_sock, uv_sock):
+    mp = tree.nodes.new('CompositorNodeMapUV')
+    if is_comp_v5():
+        if 'Interpolation' in mp.inputs:
+            mp.inputs['Interpolation'].default_value = 'Nearest'
+    else:
+        mp.filter_type = 'NEAREST'
+    tree.links.new(image_sock, mp.inputs['Image'])
+    tree.links.new(uv_sock, mp.inputs['UV'])
+    return mp.outputs[0]
+
+
+def scale_relative_node(tree, src_sock, scale_xy):
+    sc = tree.nodes.new('CompositorNodeScale')
+    if is_comp_v5():
+        if 'Type' in sc.inputs:
+            sc.inputs['Type'].default_value = 'Relative'
+    else:
+        sc.space = 'RELATIVE'
+    sc.inputs['X'].default_value = scale_xy
+    sc.inputs['Y'].default_value = scale_xy
+    tree.links.new(src_sock, sc.inputs[0])
+    return sc.outputs[0]
+
+
+def blur_relative_node(tree, src_sock, factor_xy):
+    blur = tree.nodes.new('CompositorNodeBlur')
+    if is_comp_v5():
+        if 'Type' in blur.inputs:
+            blur.inputs['Type'].default_value = 'Fast Gaussian'
+        rtp = tree.nodes.new('CompositorNodeRelativeToPixel')
+        rtp.data_type = 'VECTOR'
+        rtp.reference_dimension = 'PER_DIMENSION'
+        dv = rtp.inputs[0].default_value
+        vec_dim = len(dv) if hasattr(dv, '__len__') else 2
+        val = float(factor_xy) * 0.01
+        rtp.inputs[0].default_value = (val, val) if vec_dim == 2 else (val, val, 0.0)
+        tree.links.new(src_sock, rtp.inputs[2])
+        tree.links.new(rtp.outputs[1], blur.inputs['Size'])
+    else:
+        blur.filter_type = 'FAST_GAUSS'
+        blur.use_relative = True
+        blur.factor_x = factor_xy
+        blur.factor_y = factor_xy
+    tree.links.new(src_sock, blur.inputs[0])
+    return blur.outputs[0]
+
+
+def set_alpha_replace_node(tree, image_sock, alpha_sock, name='ZZZ_PreserveAlpha'):
+    set_alpha = tree.nodes.new('CompositorNodeSetAlpha')
+    set_alpha.name = name
+    if is_comp_v5():
+        if 'Type' in set_alpha.inputs:
+            set_alpha.inputs['Type'].default_value = 'Replace Alpha'
+    else:
+        set_alpha.mode = 'REPLACE_ALPHA'
+    tree.links.new(image_sock, set_alpha.inputs['Image'])
+    tree.links.new(alpha_sock, set_alpha.inputs['Alpha'])
+    return set_alpha
 
 
 def _find_or_reset_group(role, owner, version):
@@ -277,7 +366,7 @@ def build_lut_group(owner=None):
 
     # 曝光调整 + Log2 编码到 [0, 1]
     exposed = _mix_rgb(tree, 'MULTIPLY', 1.0, I['Image'], I['Exposure'])
-    sep = N.new('CompositorNodeSeparateXYZ')
+    sep = separate_xyz_node(tree)
     L.new(exposed, sep.inputs[0])
 
     min_lin = 2.0 ** LOG_MIN
@@ -314,15 +403,11 @@ def build_lut_group(owner=None):
     def _sample(rx_idx, bx_idx, v_sock):
         col = _m(tree, 'MULTIPLY_ADD', bx_idx, float(LUT_SIZE), _m(tree, 'ADD', rx_idx, 0.5))
         u = _m(tree, 'DIVIDE', col, float(LUT_WIDTH))
-        uv = N.new('CompositorNodeCombineXYZ')
+        uv = combine_xyz_node(tree)
         L.new(u, uv.inputs[0])
         L.new(v_sock, uv.inputs[1])
         uv.inputs[2].default_value = 1.0
-        mp = N.new('CompositorNodeMapUV')
-        mp.filter_type = 'NEAREST'
-        L.new(lut_src, mp.inputs['Image'])
-        L.new(uv.outputs[0], mp.inputs['UV'])
-        return mp.outputs[0]
+        return map_uv_node(tree, lut_src, uv.outputs[0])
 
     c000 = _sample(r0, b0, v0)
     c100 = _sample(r1, b0, v0)
@@ -350,29 +435,12 @@ def build_lut_group(owner=None):
 
 
 def _blur_level(tree, src, factor_xy, scale_factor=1.0):
-    N, L = tree.nodes, tree.links
     cur = src
     if abs(scale_factor - 1.0) > 1e-6:
-        down = N.new('CompositorNodeScale')
-        down.space = 'RELATIVE'
-        down.inputs['X'].default_value = scale_factor
-        down.inputs['Y'].default_value = scale_factor
-        L.new(cur, down.inputs[0])
-        cur = down.outputs[0]
-    blur = N.new('CompositorNodeBlur')
-    blur.filter_type = 'FAST_GAUSS'
-    blur.use_relative = True
-    blur.factor_x = factor_xy
-    blur.factor_y = factor_xy
-    L.new(cur, blur.inputs[0])
-    cur = blur.outputs[0]
+        cur = scale_relative_node(tree, cur, scale_factor)
+    cur = blur_relative_node(tree, cur, factor_xy)
     if abs(scale_factor - 1.0) > 1e-6:
-        up = N.new('CompositorNodeScale')
-        up.space = 'RELATIVE'
-        up.inputs['X'].default_value = 1.0 / scale_factor
-        up.inputs['Y'].default_value = 1.0 / scale_factor
-        L.new(cur, up.inputs[0])
-        cur = up.outputs[0]
+        cur = scale_relative_node(tree, cur, 1.0 / scale_factor)
     return cur
 
 
@@ -400,7 +468,7 @@ def build_bloom_group(owner=None):
     I = gin.outputs
 
     # 显式 HDR 亮度计算 + 二次软膝阈值提取
-    sep = N.new('CompositorNodeSeparateXYZ')
+    sep = separate_xyz_node(tree)
     L.new(I['Image'], sep.inputs[0])
     lum = _m(
         tree, 'ADD',

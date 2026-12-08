@@ -44,6 +44,8 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target = cols['Collection']
         if ob.name not in target.objects:
             target.objects.link(ob)
+        if role == 'fx' and not effect and hasattr(ob, 'visible_shadow'):
+            ob.visible_shadow = False
         if effect:
             ob['zzz_effect_policy']='MME_DUPLICATE_OFF'
             ob['zzz_effect_was_hide_render']=bool(ob.hide_render)

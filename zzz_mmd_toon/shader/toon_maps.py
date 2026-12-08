@@ -64,7 +64,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(gi_n.outputs['Bump Scale'], nm.inputs['Strength'])
     vn = g.n('ShaderNodeVectorTransform', vector_type='NORMAL',
              convert_from='WORLD', convert_to='CAMERA', label='View Space Normal')
-    g.L(nm.outputs[0], vn.inputs[0])
+    g.L(nm.outputs[0], vn.inputs['Vector'])
     # matcap lookup coordinate (radius .46: silhouette normals stay inside the image disc, no black edge ring)
     uv = g.vmath('MULTIPLY_ADD', vn.outputs[0], (0.46, 0.46, 0.0), (0.5, 0.5, 0.0), label='MatCap UV (r=0.46)')
 

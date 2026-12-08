@@ -7,8 +7,9 @@ from .mapping import resources
 from .mmd import game_bridge, normal_audit
 from .shader import materials, outline_geometry, pmx_materials
 
-NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth'}
-PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37)}
+NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
+PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37),
+            'stocking': (.20, .16, .24), 'weapon': (.15, .17, .24), 'fx': (.22, .22, .29)}
 
 
 def _palette(outline, color):

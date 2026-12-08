@@ -126,12 +126,17 @@ def _build_albedo_prep(suffix, reuse_existing):
             ('Nose Color', C, (0.22, 0.08, 0.07, 1.0)),
             ('Albedo Purify', F, 0.0),
             ('Skin Mask', F, 0.0),
+            ('Stocking Amount', F, 0.0),
+            ('Stocking Density', F, 0.65),
+            ('Stocking Skin Color', C, (0.85, 0.64, 0.56, 1.0)),
+            ('Stocking Power', F, 2.2),
         ],
         outputs=[('Base Color', C)],
     )
     g = G(ng)
     fr_nose = g.frame('01 · Nose Tip Line Gate', color=(0.18, 0.22, 0.28))
     fr_pur = g.frame('02 · Non-Skin Albedo Purify', color=(0.20, 0.24, 0.18))
+    fr_stock = g.frame('03 · Stocking Fresnel Sheer', color=(0.24, 0.18, 0.24))
     go = g.n('NodeGroupOutput')
 
     g.parent_frame = fr_nose
@@ -157,11 +162,32 @@ def _build_albedo_prep(suffix, reuse_existing):
     purify_fac = g.math('MULTIPLY', g.math('MULTIPLY', gi_p.outputs['Albedo Purify'],
                                            g.math('SUBTRACT', 1.0, gi_p.outputs['Skin Mask'], clamp=True)),
                         gi_p.outputs['Not Eye'], label='Non-Skin Purify Weight')
-    out_col = g.mix(purify_fac, base_nose, purify_gm.outputs[0], label='Final Base Color')
+    out_pur = g.mix(purify_fac, base_nose, purify_gm.outputs[0], label='Purified Base Color')
+
+    g.parent_frame = fr_stock
+    gi_s = g.sub_input(label='Stocking Inputs')
+    gv_s = g.n('ShaderNodeNewGeometry', label='View Normal & Incoming')
+    ndotv = g.math('ABSOLUTE', g.vmath('DOT_PRODUCT', gv_s.outputs['Normal'], gv_s.outputs['Incoming']).outputs['Value'],
+                   clamp=True, label='|N·V|')
+    sheer_curve = g.math('POWER', g.math('MAXIMUM', ndotv, 1e-4), gi_s.outputs['Stocking Power'], label='Sheer Power')
+    skin_bleed = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, gi_s.outputs['Stocking Density'], clamp=True),
+                        sheer_curve, clamp=True, label='Skin Bleed')
+    edge_factor = g.math('MULTIPLY_ADD', sheer_curve, 0.35, 0.65, label='Edge Darken Factor')
+    fabric_col = g.vmath('SCALE', out_pur, edge_factor, label='Darkened Fabric').outputs[0]
+    skin_lit = g.vmath('SCALE', gi_s.outputs['Stocking Skin Color'],
+                       g.math('MULTIPLY_ADD', sheer_curve, 0.15, 0.85), label='Lit Skin Underlay').outputs[0]
+    sheen = g.math('MULTIPLY',
+                   g.math('POWER', g.math('SUBTRACT', 1.0, ndotv, clamp=True), 3.0),
+                   g.math('MULTIPLY', 0.12, g.math('MULTIPLY_ADD', gi_s.outputs['Stocking Density'], -0.4, 1.0)),
+                   label='Fabric Sheen')
+    stocking_blend = g.mix(skin_bleed, fabric_col, skin_lit, label='Fabric / Skin Blend')
+    stocking_col = g.vmath('ADD', stocking_blend, g.vmath('SCALE', (1.0, 1.0, 1.0), sheen).outputs[0], label='Stocking + Sheen').outputs[0]
+    stocking_amt = g.math('MULTIPLY', gi_s.outputs['Stocking Amount'], gi_s.outputs['Not Eye'], clamp=True, label='Stocking Gate')
+    out_col = g.mix(stocking_amt, out_pur, stocking_col, label='Final Base Color')
     g.parent_frame = None
 
     g.L(out_col, go.inputs['Base Color'])
-    return _finalize_sub(ng, frame_order=[fr_nose, fr_pur])
+    return _finalize_sub(ng, frame_order=[fr_nose, fr_pur, fr_stock])
 
 
 def _build_contact_shadow(suffix, reuse_existing):
@@ -176,11 +202,11 @@ def _build_contact_shadow(suffix, reuse_existing):
 
     pos = g.n('ShaderNodeNewGeometry')
     vp = g.n('ShaderNodeVectorTransform', vector_type='POINT', convert_from='WORLD', convert_to='CAMERA', label='View Pos')
-    g.L(pos.outputs['Position'], vp.inputs[0])
+    g.L(pos.outputs['Position'], vp.inputs['Vector'])
     cd = g.n('ShaderNodeCameraData', label='Camera Depth')
 
     lv = g.n('ShaderNodeVectorTransform', vector_type='VECTOR', convert_from='WORLD', convert_to='CAMERA', label='Light in Cam')
-    g.L(gi.outputs['Light Dir'], lv.inputs[0])
+    g.L(gi.outputs['Light Dir'], lv.inputs['Vector'])
     sep = g.n('ShaderNodeSeparateXYZ')
     g.L(lv.outputs[0], sep.inputs[0])
     flat = g.n('ShaderNodeCombineXYZ', label='Screen Light Offset')
@@ -563,10 +589,10 @@ def _build_screen_rim(suffix, reuse_existing):
     gi_r = g.sub_input(label='Rim Inputs')
     pos = g.n('ShaderNodeNewGeometry')
     vpo = g.n('ShaderNodeVectorTransform', vector_type='POINT', convert_from='WORLD', convert_to='CAMERA', label='View Pos')
-    g.L(pos.outputs['Position'], vpo.inputs[0])
+    g.L(pos.outputs['Position'], vpo.inputs['Vector'])
     cd = g.n('ShaderNodeCameraData', label='Own Depth')
     vn = g.n('ShaderNodeVectorTransform', vector_type='NORMAL', convert_from='WORLD', convert_to='CAMERA', label='View Normal')
-    g.L(gi_r.outputs['Normal'], vn.inputs[0])
+    g.L(gi_r.outputs['Normal'], vn.inputs['Vector'])
     sep = g.n('ShaderNodeSeparateXYZ')
     g.L(vn.outputs[0], sep.inputs[0])
     flat = g.n('ShaderNodeCombineXYZ')
@@ -739,6 +765,7 @@ def _build_output_aov(suffix, reuse_existing):
             ('Out Color', C, WHITE),
             ('Alpha', F, 1.0),
             ('Multiply Mode', F, 0.0),
+            ('Additive Mode', F, 0.0),
             ('Light Dir', V, (0.3, -0.6, 0.7)),
             ('Head Center', V, (0.0, 0.0, 1.4)),
             ('Head Forward', V, (0.0, -1.0, 0.0)),
@@ -777,6 +804,17 @@ def _build_output_aov(suffix, reuse_existing):
     g.L(gi_s.outputs['Multiply Mode'], mm.inputs[0])
     g.L(ms.outputs[0], mm.inputs[1])
     g.L(mt.outputs[0], mm.inputs[2])
+    add_em = g.n('ShaderNodeEmission', label='Additive FX Emission')
+    g.L(gi_s.outputs['Out Color'], add_em.inputs['Color'])
+    g.L(gi_s.outputs['Alpha'], add_em.inputs['Strength'])
+    add_tr = g.n('ShaderNodeBsdfTransparent', label='Additive Transparent')
+    add_fx = g.n('ShaderNodeAddShader', label='Additive FX Shader')
+    g.L(add_tr.outputs[0], add_fx.inputs[0])
+    g.L(add_em.outputs[0], add_fx.inputs[1])
+    am_fx = g.n('ShaderNodeMixShader', label='Additive Mode Switch')
+    g.L(gi_s.outputs['Additive Mode'], am_fx.inputs[0])
+    g.L(mm.outputs[0], am_fx.inputs[1])
+    g.L(add_fx.outputs[0], am_fx.inputs[2])
 
     g.parent_frame = fr_aov
     gi_a = g.sub_input(label='AOV Inputs')
@@ -784,10 +822,11 @@ def _build_output_aov(suffix, reuse_existing):
     one = g.n('ShaderNodeValue', label='Avatar Mask (1.0)')
     one.outputs[0].default_value = 1.0
     vt = g.n('ShaderNodeVectorTransform', vector_type='VECTOR', convert_from='WORLD', convert_to='CAMERA', label='Camera Normal AOV')
-    g.L(geo.outputs['Normal'], vt.inputs[0])
+    g.L(geo.outputs['Normal'], vt.inputs['Vector'])
     toward = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', geo.outputs['Normal'], gi_a.outputs['Light Dir']).outputs['Value'], 0.0)
     toward = g.math('POWER', toward, 2.0, label='Lit Facing ^2')
-    gate_l = g.math('MULTIPLY', g.math('MULTIPLY', g.math('MULTIPLY', gi_a.outputs['S2'], gi_a.outputs['Not Eye']), toward),
+    not_add = g.math('SUBTRACT', 1.0, gi_a.outputs['Additive Mode'], clamp=True, label='Not Additive FX')
+    gate_l = g.math('MULTIPLY', g.math('MULTIPLY', g.math('MULTIPLY', g.math('MULTIPLY', gi_a.outputs['S2'], gi_a.outputs['Not Eye']), toward), not_add),
                     gi_a.outputs['Rim AOV Strength'], label='Rim AOV Gate')
     aov_rim = g.vmath('SCALE', gi_a.outputs['Rim Tint'], gate_l, label='AOV Rim').outputs[0]
     rel_hf = g.vmath('SUBTRACT', geo.outputs['Position'], gi_a.outputs['Head Center']).outputs[0]
@@ -795,7 +834,7 @@ def _build_output_aov(suffix, reuse_existing):
     hair_front = g.smooth(proj_hf, -0.02, 0.06, label='Hair Front Eye-Through Mask')
     g.parent_frame = None
 
-    g.L(mm.outputs[0], go.inputs['Shader'])
+    g.L(am_fx.outputs[0], go.inputs['Shader'])
     g.L(gi_s.outputs['Out Color'], go.inputs['Color'])
     g.L(one.outputs[0], go.inputs['Avatar'])
     g.L(vt.outputs[0], go.inputs['AOV Normal'])
@@ -852,7 +891,7 @@ def build(name=NAME, reuse_existing=True):
     wire_from_map(gi1.outputs, n_entry, ('Model Scale', 'Light Dir', 'Face Light Dir', 'Head Forward', 'Head Right', 'Domain'))
 
     n_albedo = grp('albedo', '02 · Nose Line & Albedo Purify', fr1)
-    wire_from_map(gi1.outputs, n_albedo, ('Base Color', 'Nose Line', 'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color', 'Albedo Purify', 'Skin Mask'))
+    wire_from_map(gi1.outputs, n_albedo, ('Base Color', 'Nose Line', 'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color', 'Albedo Purify', 'Skin Mask', 'Stocking Amount', 'Stocking Density', 'Stocking Skin Color', 'Stocking Power'))
     wire_from_map(n_entry.outputs, n_albedo, ('Head Forward', 'Head Right', 'Is Face', 'Not Eye'))
 
     n_contact = grp('contact', '03 · Screen Contact Shadow', fr1)
@@ -945,7 +984,7 @@ def build(name=NAME, reuse_existing=True):
 
     n_output = grp('output', '13 · Output BSDF & AOV', fr4)
     g.L(n_grade.outputs['Out Color'], n_output.inputs['Out Color'])
-    wire_from_map(gi4.outputs, n_output, ('Alpha', 'Multiply Mode', 'Head Center', 'Rim AOV Strength'))
+    wire_from_map(gi4.outputs, n_output, ('Alpha', 'Multiply Mode', 'Additive Mode', 'Head Center', 'Rim AOV Strength'))
     wire_from_map(n_entry.outputs, n_output, ('Light Dir', 'Head Forward', 'Safe Scale', 'Not Eye'))
     g.L(s2_mixed, n_output.inputs['S2'])
     g.L(n_rim.outputs['Rim Tint'], n_output.inputs['Rim Tint'])

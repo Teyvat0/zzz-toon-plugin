@@ -1,7 +1,7 @@
 """Build the renderer scene from code: camera, sun, head empties, layers, world, compositor."""
 import re
 import bpy
-from ..core import capabilities
+from ..core import capabilities, queries
 from ..shader import backend as shader_backend
 from . import light_head, renderer_rim
 
@@ -27,7 +27,7 @@ def _settings(scene):
     r, e = scene.render, scene.eevee
     r.resolution_x, r.resolution_y, r.resolution_percentage, r.fps = 1280, 960, 100, 30
     r.use_sequencer, r.use_compositing, r.film_transparent = False, True, False
-    r.image_settings.file_format, r.image_settings.color_mode = 'PNG', 'RGBA'
+    queries.set_image_format(r.image_settings, 'PNG', 'RGBA')
     scene.view_settings.view_transform = 'Standard'
     shader_backend.configure_eevee(scene, init_defaults=True)
     world = bpy.data.worlds.new('World'); world.use_nodes = True
@@ -39,8 +39,11 @@ def _settings(scene):
 def _objects(scene, controls):
     cam_data = bpy.data.cameras.new('Camera'); cam_data.clip_end = 100.
     sun_data = bpy.data.lights.new('Sun', 'SUN')
-    sun_data.energy, sun_data.angle, sun_data.use_shadow = 1., .00918, False
-    sun_data.specular_factor = sun_data.diffuse_factor = sun_data.transmission_factor = 0.
+    is_npr53 = capabilities.probe().get('active_backend') == 'npr53'
+    sun_data.energy, sun_data.angle = 1., .00918
+    sun_data.use_shadow = bool(is_npr53)
+    sun_data.diffuse_factor = 1.0 if is_npr53 else 0.0
+    sun_data.specular_factor = sun_data.transmission_factor = 0.
     keep = {'Camera': bpy.data.objects.new('Camera', cam_data), 'Sun': bpy.data.objects.new('Sun', sun_data)}
     keep['Camera'].location, keep['Camera'].rotation_euler = (0., -1.8, 1.33), (1.5708, 0., 0.)
     keep['Sun'].rotation_euler = (-0.0873, 0.9774, -0.7854)

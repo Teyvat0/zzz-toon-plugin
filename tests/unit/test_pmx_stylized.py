@@ -108,7 +108,12 @@ class PmxClassifyTests(unittest.TestCase):
         self.assertEqual(pmx_classify.classify_slot_name('表情', enabled_edge=False), 'face_decal')
         self.assertEqual(pmx_classify.infer_preset('外套铁', role='body', sphere_tex_name='mc1.png'), 'metal')
         self.assertEqual(pmx_classify.infer_preset('锁链', role='body'), 'metal')
-        self.assertEqual(pmx_classify.infer_preset('长筒袜', role='body'), 'leather')
+        self.assertEqual(pmx_classify.infer_preset('长筒袜', role='body'), 'stocking')
+        self.assertEqual(pmx_classify.classify_slot_name('黑丝'), 'stocking')
+        self.assertEqual(pmx_classify.classify_slot_name('武器剑'), 'weapon')
+        self.assertEqual(pmx_classify.infer_preset('武器剑', role='weapon'), 'weapon')
+        self.assertEqual(pmx_classify.classify_slot_name('粒子特效FX', enabled_edge=False), 'fx')
+        self.assertEqual(pmx_classify.infer_preset('粒子特效FX', role='fx'), 'fx')
         # 鸣潮 UE + 拼音
         self.assertEqual(pmx_classify.classify_slot_name('MI_Bangs'), 'hair')
         self.assertEqual(pmx_classify.classify_slot_name('mei', base_tex_name='T_YangyangFace_D.png', enabled_edge=False), 'eyebrow')

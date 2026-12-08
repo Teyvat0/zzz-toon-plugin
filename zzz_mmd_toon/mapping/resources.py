@@ -25,8 +25,8 @@ IMAGE_EXTS = frozenset({
 
 
 def preview_backface_culling(md, role):
-    """Audited Goo preview raster state; not Unity/game pass equivalence."""
-    if role in {'eye', 'mouth', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
+    """Audited Goo/5.3 preview raster state; not Unity/game pass equivalence."""
+    if role in {'eye', 'mouth', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'fx'}:
         return False
     cull, double = md.get('_Cull'), md.get('_DoubleSided')
     return (cull == 2) or not (double == 1 or cull == 0)
@@ -471,6 +471,8 @@ def summarize_switches(md) -> dict:
         "overlay": float(md.get("_UseOverlayTex", 0.0) or 0.0) > 0.5,
         "alpha_clip": float(md.get("_AlphaClip", 0.0) or 0.0) > 0.5,
         "double_sided": float(md.get("_DoubleSided", 0.0) or 0.0) > 0.5,
+        "additive": float(md.get("_DstBlend", 0.0) or 0.0) == 1.0,
+        "alpha_blend": float(md.get("_DstBlend", 0.0) or 0.0) == 10.0,
         "cull": md.get("_Cull"),
     }
 

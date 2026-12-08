@@ -16,6 +16,8 @@ from .queries import (
     current_face_light,
     current_light,
     eye_shadow_tint_input,
+    gn_mod_get_input,
+    gn_mod_has_input,
     head_bone,
     scene_compositor_tree,
     surface_blend_mode,
@@ -528,7 +530,7 @@ def graph_state(tree, seen=None):
         for prop in ('operation', 'blend_type', 'aov_name', 'attribute_name', 'attribute_type', 'uv_map',
                      'layer', 'interpolation', 'extension', 'projection', 'data_type', 'use_clamp',
                      'mute', 'is_active_output', 'domain', 'transform_space', 'input_type',
-                     'convert_from', 'convert_to', 'vector_type', 'clamp_type'):
+                     'convert_from', 'convert_to', 'vector_type', 'clamp_type', 'reference_dimension'):
             if hasattr(node, prop):
                 row[prop] = getattr(node, prop)
         if node.name in editable_img_nodes:
@@ -647,8 +649,8 @@ def shader_state_data(parts):
                 mod_editable = editable_inputs_spec(mod.node_group)
                 if mod_editable and hasattr(mod.node_group, 'interface'):
                     for item in mod.node_group.interface.items_tree:
-                        if getattr(item, 'in_out', '') == 'INPUT' and item.name in mod_editable and item.identifier in mod:
-                            _validate_editable_value(item.name, mod_editable[item.name], mod[item.identifier])
+                        if getattr(item, 'in_out', '') == 'INPUT' and item.name in mod_editable and gn_mod_has_input(mod, item.identifier):
+                            _validate_editable_value(item.name, mod_editable[item.name], gn_mod_get_input(mod, item.identifier))
                 rows.append((slot, 'GN', graph_state(mod.node_group), mod.show_viewport, mod.show_render))
     return rows
 
@@ -680,7 +682,7 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
     rlayers = [n for n in comp_tree.nodes if n.type == 'R_LAYERS']
     if not {'ViewLayer', 'Eye'}.issubset({n.layer for n in rlayers}) or any(n.scene != scene for n in rlayers):
         raise RuntimeError('合成器引用了其它场景或缺少眼层')
-    if not any(n.type == 'COMPOSITE' and n.inputs[0].is_linked for n in comp_tree.nodes):
+    if not any(n.type in {'COMPOSITE', 'GROUP_OUTPUT'} and n.inputs and n.inputs[0].is_linked for n in comp_tree.nodes):
         raise RuntimeError('合成器输出已断开')
     from .dependencies import compositor_images
     for cim in compositor_images(scene):

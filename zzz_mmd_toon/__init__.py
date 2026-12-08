@@ -3,12 +3,12 @@
 bl_info = {
     'name': '仿ZZZ渲染 · MMD',
     'author': 'Teyvat0',
-    'version': (0, 7, 0),
+    'version': (0, 8, 0),
     'blender': (4, 4, 0),
     'location': '3D View > Sidebar > 仿ZZZ渲染',
-    'description': '无角色白名单：游戏资源/纯PMX双模式，一键配置可选低面数舞台、16:9构图/景深、灯光氛围与MMD 60fps舞蹈倍帧',
+    'description': '无角色白名单：Blender 5.3 原生 NPR 与 Goo 4.4 双后端，游戏资源/纯PMX双模式，含丝袜/武器/特效校准、舞台构图与60fps倍帧',
     'category': 'Material',
-    'warning': 'Requires MMD Tools; Goo 4.4 backend active now, Blender 5.3 native NPR arrives in v0.8 (other versions can scan & edit mappings)',
+    'warning': 'Requires MMD Tools; supports Blender 5.3 native NPR & Goo 4.4 (other versions can scan & edit mappings)',
 }
 
 

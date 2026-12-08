@@ -21,12 +21,15 @@ _ADDON_PACKAGE = (__package__ or 'zzz_mmd_toon.ui').rpartition('.')[0] or 'zzz_m
 
 ROLE_ITEMS = [(x, label, '') for x, label in (
     ('UNASSIGNED', '默认身体'), ('face', '脸 / SDF'), ('body', '身体 / 衣物'), ('hair', '头发'), ('wing', '翅膀'),
+    ('stocking', '丝袜'), ('weapon', '武器'), ('fx', '特效 / 粒子'),
     ('eye', '眼白 / 虹膜'), ('eyebrow', '眉睫 / 线条'), ('face_decal', '脸部贴花（不透刘海）'),
     ('eye_shadow', '无贴图眼影'), ('eye_shadow_texture', '贴图眼影'), ('eye_highlight', '眼高光'), ('mouth', '口腔 / 牙齿'))]
 STATE_ITEMS = [(x, x, '') for x in ('AUTO', 'OPAQUE', 'BLEND', 'CLIP', 'HASHED')]
 PRESET_ITEMS = [(x, label, '') for x, label in (
-    ('cloth', '布料（默认）'), ('skin', '皮肤'), ('leather', '皮革 / 丝袜'),
-    ('metal', '金属（Chrome + MatCap）'), ('hair', '头发（发丝高光）'), ('emissive', '自发光（Bloom）'))]
+    ('cloth', '布料（默认）'), ('skin', '皮肤'), ('leather', '皮革 / 漆皮'),
+    ('stocking', '丝袜（菲涅尔透肉）'), ('metal', '金属（Chrome + MatCap）'),
+    ('weapon', '武器（高对比金属）'), ('hair', '头发（发丝高光）'),
+    ('emissive', '自发光（Bloom）'), ('fx', '特效 / 粒子（加色/透明）'))]
 FACE_SHADE_ITEMS = [
     ('AUTO', '自动（绝区零对称 UV 优先数学 SDF）', '若脸部 UV 以 0.5 中轴对称则自动生成自适应 SDF；否则用 3D 椭球平滑法线'),
     ('SDF_AUTO', '强制自适应数学 SDF', '基于当前模型鼻尖/UV 锚点生成 512×512 纯数学 Face SDF'),
@@ -48,7 +51,7 @@ class ZZZ_Preferences(bpy.types.AddonPreferences):
     def draw(self, context):
         self.layout.label(text='渲染场景、着色器、描边与合成器均由插件代码生成，无需另选 .blend。')
         self.layout.label(text='不含角色模型、骨骼、角色贴图或游戏资源 JSON。')
-        self.layout.label(text='需已启用 MMD Tools；当前激活 Goo 4.4 后端，Blender 5.3 原生 NPR 将在 v0.8 接入。')
+        self.layout.label(text='需已启用 MMD Tools；支持 Blender 5.3 原生 NPR 与 Goo 4.4 双后端。')
 
 
 
@@ -157,7 +160,7 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
                                 get=live_tune._get_lut_exposure, set=live_tune._set_lut_exposure,
                                 description='进入 3D LUT 调色前的角色线性曝光倍率：1.0 为默认，调大提亮画面与高光、调小压暗')
     bloom_enabled: BoolProperty(name='启用多级 Bloom', get=live_tune._get_bloom_enabled, set=live_tune._set_bloom_enabled,
-                                description='启用 Goo 4.4 原生 3 级多尺度金字塔 Bloom：让自发光饰品、灯环与强高光产生柔和外溢光晕（F12 渲染后调节实时刷新）')
+                                description='启用原生 3 级多尺度金字塔 Bloom（兼容 Blender 5.3 与 Goo 4.4）：让自发光饰品、灯环与强高光产生柔和外溢光晕（F12 渲染后调节实时刷新）')
     bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=1.0,
                                    get=live_tune._get_bloom_threshold, set=live_tune._set_bloom_threshold,
                                    description='触发 Bloom 泛光的最低线性亮度门槛：1.0 只对自发光/强高光生效，调低(如 0.5)会让更多亮部泛光')
@@ -294,7 +297,7 @@ def _populate_rows(settings, plan):
         row = settings.rows.add()
         row.slot, row.source_name = data['slot'], data['name']
         row.stem, row.role = data.get('stem') or '', data.get('role') or 'body'
-        row.pmx_preset = data.get('pmx_preset') or ('hair' if row.role == 'hair' else 'skin' if row.role == 'face' else 'cloth')
+        row.pmx_preset = data.get('pmx_preset') or ('hair' if row.role == 'hair' else 'skin' if row.role == 'face' else row.role if row.role in ('stocking', 'weapon', 'fx') else 'cloth')
         row.face_shade_mode = data.get('face_shade_mode') or 'AUTO'
         row.face_sdf_source = data.get('face_sdf_source') or 'AUTO'
         row.face_sdf_path = data.get('face_sdf_path') or ''

@@ -2,6 +2,7 @@
 """MMD 30fps -> 60fps safe motion scaling with camera hard-cut preservation and 30fps restore."""
 import json
 import bpy
+from ..core.queries import action_fcurves
 
 SCALED_FLAG = 'zzz_scaled_60fps'
 PIVOT_PROP = 'zzz_scale_pivot'
@@ -163,7 +164,7 @@ def _scale_blender_action(act, factor, *, pivot=1.0, is_camera=False):
         except Exception:
             backup_map = {}
 
-    fcurves = list(getattr(act, 'fcurves', ()))
+    fcurves = action_fcurves(act)
     new_backups = {}
     for fc_idx, fc in enumerate(fcurves):
         kps = list(fc.keyframe_points)

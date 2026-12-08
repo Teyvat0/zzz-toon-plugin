@@ -61,7 +61,7 @@ class ArchitectureTests(unittest.TestCase):
         import build_release
         paths, schema, policy = build_release.checked_sources()
         self.assertGreaterEqual(len(paths), 59)
-        self.assertEqual(policy, 'mmd-game.v5-stage-alpha')
+        self.assertEqual(policy, 'mmd-npr53.v1')
         self.assertEqual(schema, 'authored-mesh.v3-shape-attribute-uv-structure')
 
     def test_builtin_assets_resolve_from_mapping_subpackage(self):
@@ -278,7 +278,7 @@ class CapabilitiesMatrixTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             capabilities.require_render_backend(fake)
 
-    def test_blender_53_detects_npr_and_points_to_v08(self):
+    def test_blender_53_detects_and_activates_npr53(self):
         fake = _fake_bpy(
             (5, 3, 0), '5.3.0',
             goo_nodes=False, npr53_nodes=True,
@@ -288,13 +288,13 @@ class CapabilitiesMatrixTests(unittest.TestCase):
         self.assertTrue(rep['has_npr_nodes_53'])
         self.assertTrue(rep['has_surface_render_method'])
         self.assertFalse(rep['has_legacy_blend_method'])
-        self.assertIsNone(rep['active_backend'])
+        self.assertEqual(rep['active_backend'], 'npr53')
         self.assertTrue(rep['can_scan'])
+        self.assertTrue(rep['can_render'])
         diag = '\n'.join(capabilities.format_diagnostics(rep))
-        self.assertIn('v0.8', diag)
-        with self.assertRaises(RuntimeError) as ctx:
-            shader_backend.require_backend(rep, bpy_module=fake)
-        self.assertIn('v0.8', str(ctx.exception))
+        self.assertIn('npr53', diag)
+        backend = shader_backend.require_backend(rep, bpy_module=fake)
+        self.assertEqual(backend.name, 'npr53')
 
     def test_missing_mmd_tools_blocks_scan_and_render(self):
         fake = _fake_bpy((4, 4, 3), '4.4.3 Goo Engine', goo_nodes=True, mmd_tools=False)

@@ -143,6 +143,7 @@ def main():
     zzz_mmd_toon.register()
 
     pmx, resource = testenv.fixtures()[KIND]
+    resource = os.environ.get('ZZZ_RESOURCE_DIR') or resource   # e.g. a copy with an injected generic Face SDF
     out_dir = OUT.parent / (KIND + '_' + LABEL + '_work')
     out_dir.mkdir(parents=True, exist_ok=True)
     bpy.ops.object.select_all(action='SELECT')

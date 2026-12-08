@@ -114,8 +114,14 @@ def apply_saved(plan):
                     row['face_sdf_path'] = str(item['face_sdf_path'])
                 flag_changed = True
             if item.get('keep_original'):
+                stale_additive = str(row.get('name') or '').strip().endswith('+') and bool(row.get('stem'))
                 keep(row)
                 applied += 1
+                if stale_additive:
+                    note = ('槽 %s（%s）此前被手动设为「保留MMD原材质」；当前版本已能自动绑定加法叠层，'
+                            '若要恢复请在该行改回自动或重新选择 JSON。' % (slot, item.get('name')))
+                    plan.setdefault('warnings', []).append(note)
+                    row.setdefault('warnings', []).append(note)
             elif item.get('stem'):
                 if row.get('stem') != item['stem'] or row.get('keep_original'):
                     choose(row, item['stem'])

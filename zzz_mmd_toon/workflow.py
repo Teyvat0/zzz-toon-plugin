@@ -110,7 +110,9 @@ def scan(context, resource_dir='', *, mode='GAME_JSON'):
     plan.setdefault('errors', [])
     plan.setdefault('slot_errors', [])
     plan.setdefault('rows', [])
-    if mode == 'GAME_JSON' and plan['rows']:
+    # ZZZ_E2E_IGNORE_SAVED_MAPPING lets the automated E2E exercise the automatic
+    # resolver even on a machine that still has an old manual choice saved.
+    if mode == 'GAME_JSON' and plan['rows'] and os.environ.get('ZZZ_E2E_IGNORE_SAVED_MAPPING') != '1':
         user_mapping.apply_saved(plan)
     plan['warnings'].extend(normal_audit.audit(meshes, source, plan['rows']))
     if len(root.mmd_root.material_morphs):

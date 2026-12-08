@@ -121,12 +121,17 @@ python build_release.py
 
 ```bash
 cp tests/fixtures.example.json tests/fixtures.json
-export ZZZ_MMD_TOOLS_PARENT=/path/to/extensions/blender_org
-export ZZZ_GOO_EXE=/path/to/blender-5.3/blender   # 变量名沿用旧称，指向 Blender 5.3 即可
+export ZZZ_MMD_TOOLS_PARENT=/path/to/extensions/user_default   # 含 mmd_tools 的目录
+export ZZZ_E2E_IGNORE_SAVED_MAPPING=1   # 忽略机器上已保存的手动映射，按自动解析验收
 
-blender --factory-startup -b --python tests/blender/blender_universal.py -- evelyn
-blender --factory-startup -b --python tests/blender/blender_zip_install.py -- /绝对路径/发行.zip evelyn
+# v0.8+ 的 5.3 端到端：导入 PMX → 配置 → 真渲染 → 校验报告 / AOV / 节点端口
+blender --factory-startup -b --python tests/blender/blender_53_e2e.py -- astra
+
+# 版本对比特写（同一角色同一机位，仅替换插件版本；ZZZ_PLUGIN_ROOT 指向该版本源码树）
+blender --factory-startup -b --python tests/blender/render_version_closeup.py -- wanzhou v0.8.1 out.png
 ```
+
+`tests/blender/` 里其余脚本（`blender_universal.py`、`blender_zip_install.py` 等）是 **Goo Engine 4.4.3 时代**的集成套件，会硬性检查 `'Goo' in bpy.app.version_string`；在 5.3 上运行会直接失败，请改用上面的 `blender_53_e2e.py`。
 
 运行 Blender 测试时需加 `--factory-startup`，避免已安装插件与源码冲突。
 

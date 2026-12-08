@@ -21,7 +21,7 @@ def is_additive_overlay(name):
     return str(name or '').strip().endswith(ADDITIVE_OVERLAY_MARK)
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
-HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
+HAIR_SPEC, HAIR_SATURATION = 0.04, 1.00
 FACE_GLOW, FACE_TERMINATOR = 0.3, (1.0, 0.78, 0.70, 1.0)
 STOPS = (0.0, 0.2, 0.4, 0.6, 0.8)   # floor(clamp(R*5, 0, 4)) = 0..4 -> id = 4 - f
 

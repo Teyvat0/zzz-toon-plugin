@@ -314,6 +314,25 @@ def _texture(tree, md, key, colorspace, uv, diagnostics, paths, new_images, loca
     return node
 
 
+def _apply_highlight_gain(tree, core, role, diagnostics):
+    """Pin the MatCap highlight to a dimmer constant so the fabric stops looking wet.
+
+    The game mask drives MatCap Alpha up to full strength on every body/cloth slot; on
+    星见雅 that reads as an oily sheen.  Keep a faint highlight for body/cloth and none on
+    hair (hair sheen comes from Hair Spec instead)."""
+    socket = core.inputs.get('MatCap Alpha')
+    if socket is None:
+        return
+    value = 0.0 if role == 'hair' else 0.10
+    for link in list(socket.links):
+        tree.links.remove(link)
+    socket.default_value = value
+    diagnostics.setdefault('parameters', {})['ZZZ_Toon.MatCapAlpha'] = {
+        'source': 'dimmed highlight (body 0.10 / hair 0)',
+        'value': value,
+    }
+
+
 def _stocking_opaque_look(tree, core, diagnostics):
     """Game stockings are dark opaque fabric: texture albedo, cool dark palette, no sheer.
 
@@ -625,6 +644,8 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             transparent=(transparent or role == "fx"),
             additive=is_additive,
         )
+        if role in _BODY_ROLES:
+            _apply_highlight_gain(tree, core, role, diagnostics)
         if role == "stocking":
             _stocking_opaque_look(tree, core, diagnostics)
         diagnostics["transparent"] = transparent or role == "fx"

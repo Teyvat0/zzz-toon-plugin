@@ -167,6 +167,13 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         if live_tune._outline_scale_sockets(scene):
             box.prop(settings, 'live_outline_scale', text='实时描边倍率', slider=True)
 
+        box = layout.box()
+        box.label(text='画面白平衡（视口即时生效）', icon='COLOR')
+        _wrapped(box, context, '直接改色彩管理：曝光压高光，白平衡温度调高可去黄。视口 Rendered 与 F12 都生效。', 'INFO', limit=2)
+        box.prop(settings, 'view_exposure', text='曝光', slider=True)
+        box.prop(settings, 'view_temperature', text='白平衡温度', slider=True)
+        box.prop(settings, 'view_tint', text='白平衡色调', slider=True)
+
         lut = live_tune._comp_node(scene, 'ZZZ_ToneLUT')
         if lut is not None:
             box = layout.box()

@@ -119,6 +119,52 @@ def _set_live_outline(self, value):
     _defer('live_outline', _apply, delay=0.08)
 
 
+def _get_view_exposure(self):
+    scene = _owner_scene(self)
+    return float(scene.view_settings.exposure) if scene else 0.0
+
+
+def _set_view_exposure(self, value):
+    scene = _owner_scene(self)
+    if scene is None:
+        return
+    scene.view_settings.exposure = max(-3.0, min(3.0, float(value)))
+
+
+def _get_view_temperature(self):
+    scene = _owner_scene(self)
+    if scene is None:
+        return 6500.0
+    vs = scene.view_settings
+    return float(vs.white_balance_temperature) if vs.use_white_balance else 6500.0
+
+
+def _set_view_temperature(self, value):
+    scene = _owner_scene(self)
+    if scene is None:
+        return
+    vs = scene.view_settings
+    vs.use_white_balance = True
+    vs.white_balance_temperature = max(4500.0, min(10000.0, float(value)))
+
+
+def _get_view_tint(self):
+    scene = _owner_scene(self)
+    if scene is None:
+        return 0.0
+    vs = scene.view_settings
+    return float(vs.white_balance_tint) if vs.use_white_balance else 0.0
+
+
+def _set_view_tint(self, value):
+    scene = _owner_scene(self)
+    if scene is None:
+        return
+    vs = scene.view_settings
+    vs.use_white_balance = True
+    vs.white_balance_tint = max(-50.0, min(50.0, float(value)))
+
+
 def _get_lut_mode(self):
     node = _comp_node(_owner_scene(self), 'ZZZ_ToneLUT')
     if node is None or 'Mode' not in node.inputs:

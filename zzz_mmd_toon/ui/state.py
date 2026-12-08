@@ -156,6 +156,15 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     lut_strength: FloatProperty(name='LUT 强度', min=0.0, max=1.0, default=1.0, subtype='FACTOR',
                                 get=live_tune._get_lut_strength, set=live_tune._set_lut_strength,
                                 description='3D LUT 调色混合比例：0=关闭调色（原色），1=全量应用游戏风格调色（F12 渲染后调节实时刷新）')
+    view_exposure: FloatProperty(name='曝光', min=-3.0, max=3.0, default=0.0,
+                                 get=live_tune._get_view_exposure, set=live_tune._set_view_exposure,
+                                 description='色彩管理曝光：视口 Rendered 与 F12 即时生效，-0.2 左右可压掉过亮的高光')
+    view_temperature: FloatProperty(name='白平衡温度', min=4500.0, max=10000.0, default=6500.0,
+                                    get=live_tune._get_view_temperature, set=live_tune._set_view_temperature,
+                                    description='白平衡色温（K）：6500 为中性，调高偏冷（去黄），调低偏暖；视口即时生效')
+    view_tint: FloatProperty(name='白平衡色调', min=-50.0, max=50.0, default=0.0,
+                             get=live_tune._get_view_tint, set=live_tune._set_view_tint,
+                             description='白平衡绿-品红色调：0 为中性，正值偏品红，负值偏绿；视口即时生效')
     lut_exposure: FloatProperty(name='LUT 曝光', min=0.1, max=4.0, soft_min=0.5, soft_max=2.0, default=1.0,
                                 get=live_tune._get_lut_exposure, set=live_tune._set_lut_exposure,
                                 description='进入 3D LUT 调色前的角色线性曝光倍率：1.0 为默认，调大提亮画面与高光、调小压暗')

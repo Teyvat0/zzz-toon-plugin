@@ -314,6 +314,38 @@ def _texture(tree, md, key, colorspace, uv, diagnostics, paths, new_images, loca
     return node
 
 
+def _stocking_opaque_look(tree, core, diagnostics):
+    """Game stockings are dark opaque fabric: texture albedo, cool dark palette, no sheer.
+
+    The HoyoToon reference (Miyabi_LTS42) shades stockings as plain Domain-3 clothing:
+    game atlas albedo + a cool dark tint pair, no fresnel bleed, no matcap wash.
+    Our body palette (skin pink), Albedo Purify and the socks MatCap turned black tights
+    into skin tone, so pin those here.  Values follow the reference material.
+    """
+    tint = tree.nodes.get('ZZZ_BaseTint')
+    if tint is not None and 'Factor' in tint.inputs and not tint.inputs['Factor'].links:
+        tint.inputs['Factor'].default_value = 0.0
+        diagnostics.setdefault('parameters', {})['ZZZ_Toon.BaseTint'] = {
+            'source': 'stocking game look: texture albedo wins over material morph tint',
+            'value': 0.0,
+        }
+    palette = (
+        ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
+        ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
+    )
+    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.08)):
+        socket = core.inputs.get(name)
+        if socket is None:
+            continue
+        for link in list(socket.links):
+            tree.links.remove(link)
+        socket.default_value = value
+    diagnostics.setdefault('parameters', {})['ZZZ_Toon.Stocking'] = {
+        'source': 'stocking game look: opaque dark fabric (HoyoToon reference palette)',
+        'value': 'no sheer, purify 0, matcap 0.08',
+    }
+
+
 def _core_params(md, diagnostics):
     """JSON overrides for the ZZZ_Toon parameters (key = "_" + name), else the defaults."""
     p = dict(toon_surface.DEFAULTS)
@@ -593,6 +625,8 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             transparent=(transparent or role == "fx"),
             additive=is_additive,
         )
+        if role == "stocking":
+            _stocking_opaque_look(tree, core, diagnostics)
         diagnostics["transparent"] = transparent or role == "fx"
         diagnostics["additive"] = is_additive
         if is_additive:

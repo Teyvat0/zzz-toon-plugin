@@ -316,9 +316,10 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
         core.inputs['Hair Spec'].default_value = HAIR_SPEC
         core.inputs['Saturation'].default_value = HAIR_SATURATION
     if role == 'stocking' and dom == 3:
+        # 游戏丝袜是不透肉深色织物：默认关闭菲涅尔透肉；纯 PMX 预设自行开启。
         if 'Stocking Amount' in core.inputs:
-            core.inputs['Stocking Amount'].default_value = 0.85
-            core.inputs['Stocking Density'].default_value = 0.62
+            core.inputs['Stocking Amount'].default_value = 0.0
+            core.inputs['Stocking Density'].default_value = 0.85
             core.inputs['Stocking Power'].default_value = 2.2
     elif role == 'weapon' and dom == 3:
         core.inputs['Chrome'].default_value = 1.15

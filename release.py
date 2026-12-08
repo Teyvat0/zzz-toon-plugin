@@ -37,7 +37,7 @@ def rules(old, new):
         ('zzz_mmd_toon/__init__.py', r"'version': \(%d, %d, %d\)," % old, "'version': %s," % nt, 1),
         ('zzz_mmd_toon/blender_manifest.toml', r'^version = "%s"' % re.escape(o), 'version = "%s"' % n, 1),
         ('zzz_mmd_toon/workflow.py', r"^VERSION = '%s'" % re.escape(o), "VERSION = '%s'" % n, 1),
-        ('README.md', r'当前版本 %s，' % re.escape(o), '当前版本 %s，' % n, 1),
+        ('README.md', r'当前版本 \*\*%s\*\*（' % re.escape(o), '当前版本 **%s**（' % n, 1),
         ('docs/CONTRACT.md', r'\A# v%s ' % re.escape(o), '# v%s ' % n, 1),
         ('docs/快速开始.md', r'\A# 仿ZZZ渲染 · MMD %s｜' % re.escape(o), '# 仿ZZZ渲染 · MMD %s｜' % n, 1),
         ('zzz_mmd_toon/README.md', r'\A# 仿ZZZ渲染 · MMD %s（' % re.escape(o), '# 仿ZZZ渲染 · MMD %s（' % n, 1),
@@ -71,8 +71,8 @@ def bump(version):
     print('bumped %s -> %s in %d files' % ('.'.join(map(str, old)), version, len(texts)))
 
 
-MIRROR = ('zzz_mmd_toon/*.py', 'zzz_mmd_toon/README.md', 'zzz_mmd_toon/LICENSE', 'zzz_mmd_toon/blender_manifest.toml',
-          'docs/*.md', 'tests/**/*.py', 'tests/fixtures.example.json', '.github/workflows/*.yml',
+MIRROR = ('zzz_mmd_toon/*.py', 'zzz_mmd_toon/assets/**/*', 'zzz_mmd_toon/README.md', 'zzz_mmd_toon/LICENSE', 'zzz_mmd_toon/blender_manifest.toml',
+          'docs/*.md', 'docs/images/*', 'tests/**/*.py', 'tests/fixtures.example.json', '.github/workflows/*.yml',
           'build_release.py', 'release.py', 'README.md', 'LICENSE', '.gitignore', '.gitattributes')
 
 

@@ -17,7 +17,7 @@ All installation, reports, checkpoints, saved projects and renders stay in the
 unique user_scripts parent. Existing reports are not overwritten. The addon is
 installed/enabled with preferences operators, never loaded from its source tree.
 Native MMD Tools remains an independently installed test prerequisite. The test
-imports PMX through its normal user-side API; installed addon 0.5.0 must then run
+imports PMX through its normal user-side API; installed addon 0.6.0 must then run
 mmd_tools.separate_by_materials(clean_shape_keys=False) BEFORE shading, prove exact
 original-index provenance, and save the distinct 01 pre-shading checkpoint. New
 Object/Mesh IDs are expected: only the post-split authored mesh is a strict guard

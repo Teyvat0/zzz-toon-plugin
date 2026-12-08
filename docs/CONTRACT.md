@@ -19,7 +19,7 @@
 
 ## 可验证的 Goo 视觉策略
 - 新 `render_policy = mmd-npr53.v1` 与 mesh schema 分开验证；旧 0.2.1 ~ 0.7.0 配置不得自动重采样 shader 基线。必须从原 PMX / `00` 重新配置。
-- **v0.8.0 Blender 5.3 原生 NPR 与丝袜/武器/FX 合同**：支持 Blender 5.3 EEVEE 原生 NPR（`LightEvaluation` / `ShadowRaycast` / `LightInfo` / `LightAccumulation` + `compositing_node_group`）与 Goo 4.4 双后端自动分派；新增 `stocking`（视角菲涅尔透肉曲线）、`weapon`（高对比金属与刃口自发光）、`fx`（加色与透明混合路径协同 HDR Bloom、自动关闭投影与描边）三大独立域与预设。
+- **v0.8.0 Blender 5.3 原生 NPR 与丝袜/武器/FX 合同**：支持 Blender 5.3 EEVEE 原生 NPR（`LightEvaluation` / `ShadowRaycast` / `LightInfo` / `LightAccumulation` + `compositing_node_group`）与 Goo 4.4 旧后端自动分派（Goo 4.4 自 v0.8 起冻结、不再测试）；新增 `stocking`（视角菲涅尔透肉曲线）、`weapon`（高对比金属与刃口自发光）、`fx`（加色与透明混合路径协同 HDR Bloom、自动关闭投影与描边）三大独立域与预设。
 - **v0.6.0 舞台与透明通道合同**：合成器末尾通过 `CompositorNodeSetAlpha`（`ZZZ_PreserveAlpha`, `REPLACE_ALPHA`）从渲染层回传 Alpha 通道，使 `TRANSPARENT` 舞台仅靠切换 `scene.render.film_transparent = True` 即可输出纯净透明底 PNG，不破坏 `validation.scene_gate` 合成器拓扑哈希。所有程序化舞台地面/背景/展示台/独立投影灯与可选防穿透碰撞地板统一使用 `zzz_stage_owner` 与 `zzz_stage_role` 属性，收口于 `ZZZ_舞台_<owner[:8]>`（且对 `Eye` ViewLayer `exclude = True`），严禁携带 `zzz_owner`。
 - **v0.6.0 MMD 30→60fps 安全倍帧合同**：同步 ×2 缩放骨架、`ShapeKey`、根/材质 Morph 与可选相机/父级空物体 `Action`（含 1 帧硬切镜自动 `CONSTANT` 保护与可逆 30fps 还原），标记 `zzz_scaled_60fps` 防止二次误倍帧；若角色已构建物理则显式提示用户先 Clean Physics 再于 60fps 下重 Build。
 - **v0.6.0 公共脸部 SDF 兜底与自选支持**：插件 `assets/face_sdf/` 内置 4 张通用脸部 SDF 模板（`Female_Face_Lightmap` / `_02` / `_03`、`Male_Face_01_Lightmap`）。角色目录优先使用自身贴图；若 Face JSON 仅引用跨包公共资产而本地缺 `_LightTex`，自动按 `Name` / `m_PathID` 命中对应内置公共 SDF（未命中的未知特殊脸型回退自适应纯数学 Face SDF），且允许在「材质映射」中手动切换内置预设或指定本地自定义 SDF 文件。

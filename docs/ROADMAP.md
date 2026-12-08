@@ -1,5 +1,7 @@
 # 仿ZZZ渲染 · MMD 迭代路线图（v0.7 → v1.0）
 
+> **路线调整（2026-12）**：自 v0.8 起产品只面向 Blender 5.3，Goo Engine 4.4 不再维护；本文档中 Goo 相关条目仅作历史规划保留，Goo 用户请使用 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)。
+
 > 本文档是插件从 **v0.6.0（Goo Engine 4.4）** 演进至 **v1.0（官方普通分支 Blender 5.3）** 的工程总纲，基于当前 `zzz_mmd_toon/` 代码库（35 个模块、13,180 行）的真实耦合点与硬约束编写，供后续版本拆解任务与验收使用。
 
 ---

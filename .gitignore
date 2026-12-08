@@ -13,3 +13,6 @@ __pycache__/
 Thumbs.db
 .DS_Store
 tests/fixtures.json
+# 本地备份与运行期映射缓存（不进仓库）
+_local_backup_pre_sync/
+zzz_mapping.json

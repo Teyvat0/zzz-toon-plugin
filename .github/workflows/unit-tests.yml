@@ -1,7 +1,7 @@
 name: unit-tests
 
 # Pure-Python tests only. Blender/Goo integration tests under tests/blender need
-# Goo Engine 4.4.3 and MMD Tools and are run locally.
+# Blender 5.3 and MMD Tools and are run locally.
 on:
   push:
     branches: [main]

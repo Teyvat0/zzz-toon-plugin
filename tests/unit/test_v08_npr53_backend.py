@@ -212,7 +212,7 @@ class NPR53BackendUnitTests(unittest.TestCase):
             ast.literal_eval(n.value) for n in wf_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
         )
-        self.assertEqual(wf_ver, '0.8.1')
+        self.assertEqual(wf_ver, '0.8.2')
 
     def test_custom_normal_reencode_tolerance(self):
         import numpy as np

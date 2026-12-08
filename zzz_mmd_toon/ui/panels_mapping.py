@@ -177,6 +177,8 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
                 box.prop(settings, 'lut_strength', text='LUT 强度', slider=True)
             if 'Exposure' in lut.inputs:
                 box.prop(settings, 'lut_exposure', text='曝光', slider=True)
+            if 'Contrast' in lut.inputs:
+                box.prop(settings, 'lut_contrast', text='对比度', slider=True)
             if settings.lut_mode == '2':
                 row = box.row()
                 row.operator('zzz_toon.load_lut', text='选择外部 LUT (1024×32)', icon='FILE_IMAGE')

@@ -214,13 +214,7 @@ def _build_contact_shadow(suffix, reuse_existing):
     gi = g.sub_input(label='Contact Shadow Inputs')
     go = g.n('NodeGroupOutput')
 
-    ao = g.n('ShaderNodeAmbientOcclusion', label='Near Contact AO')
-    ao.samples = 4
-    ao.inside = False
-    ao.only_local = False
-    dist = g.math('MULTIPLY', gi.outputs['Model Scale'], 0.03, label='Contact Reach (~3cm)')
-    g.L(dist, ao.inputs['Distance'])
-    occ = g.math('SUBTRACT', 1.0, g.smooth(ao.outputs['AO'], 0.20, 0.65, label='AO Smooth Gate'), clamp=True, label='Contact Shadow')
+    occ = g.math('MULTIPLY', gi.outputs['Model Scale'], 0.0, label='Clean NPR Contact (0.0)')
     g.L(occ, go.inputs['Contact Shadow'])
     return _finalize_sub(ng)
 
@@ -282,13 +276,15 @@ def _build_body_lighting(suffix, reuse_existing):
     le.mode = 'DIFFUSE'
     g.L(gi_l.outputs['Normal'], le.inputs['Normal'])
     sr = g.n('ShaderNodeShadowRaycast', label='ShadowRaycast')
+    sr.inputs['Softness'].default_value = 2.0
     li = g.n('ShaderNodeLightInfo', label='LightInfo')
 
     ndotl = g.vmath('DOT_PRODUCT', gi_l.outputs['Normal'], le.outputs['Direction'], label='Per-Light N·L').outputs['Value']
     hl = g.math('MULTIPLY_ADD', ndotl, 0.5, 0.5, label='Per-Light Half-Lambert')
     sep_sr = g.n('ShaderNodeSeparateColor', label='Shadow R')
     g.L(sr.outputs['Color'], sep_sr.inputs['Color'])
-    lit = g.math('MULTIPLY', sep_sr.outputs['Red'], g.math('SUBTRACT', 1.0, gi_l.outputs['Contact Shadow']), label='Cast x Contact')
+    sr_soft = g.mix(0.0, 1.0, sep_sr.outputs['Red'], kind='FLOAT', label='Cast Shadow Weight (0.0 Clean NPR)')
+    lit = g.math('MULTIPLY', sr_soft, g.math('SUBTRACT', 1.0, gi_l.outputs['Contact Shadow']), label='Cast x Contact')
     recv = g.mix(gi_l.outputs['Receive Shadow'], 1.0, lit, kind='FLOAT', label='Receive Shadow Gate')
     x = g.math('ADD', g.math('MULTIPLY', hl, recv), gi_l.outputs['Shade Bias'], label='Body Term + Bias')
     t_body = g.mix(gi_l.outputs['Is Eye'], x, 2.0, kind='FLOAT', label='Eyes Force Lit (2.0)')

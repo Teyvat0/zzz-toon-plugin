@@ -207,6 +207,7 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     lut.name = compositor_post.LUT_GROUP
     lut.inputs['Strength'].default_value = 1.0
     lut.inputs['Exposure'].default_value = 1.0
+    lut.inputs['Contrast'].default_value = 1.12
     lut.inputs['Mode'].default_value = 1.0
     L.new(hdr_avatar, lut.inputs['Image'])
 

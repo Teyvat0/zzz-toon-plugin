@@ -240,6 +240,14 @@ def _set_lut_exposure(self, value):
     _set_comp_float(self, 'ZZZ_ToneLUT', 'Exposure', value, 0.1, 4.0)
 
 
+def _get_lut_contrast(self):
+    return _get_comp_float(self, 'ZZZ_ToneLUT', 'Contrast', 1.12, 0.5, 2.0)
+
+
+def _set_lut_contrast(self, value):
+    _set_comp_float(self, 'ZZZ_ToneLUT', 'Contrast', value, 0.5, 2.0)
+
+
 def _get_bloom_threshold(self):
     return _get_comp_float(self, 'ZZZ_MultiBloom', 'Threshold', 1.0, 0.0, 10.0)
 

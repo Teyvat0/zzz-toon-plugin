@@ -75,6 +75,22 @@ class NPR53Backend:
         return 'DITHERED'
 
     @staticmethod
+    def configure_sun_shadow(sun_data, *, angle=0.055):
+        """为 Blender 5.3 Sun 光源开启 PCF + 抖动抗锯齿阴影。"""
+        if sun_data is None:
+            return
+        if angle is not None and hasattr(sun_data, 'angle'):
+            sun_data.angle = float(angle)
+        for attr, val in (
+            ('shadow_filter_radius', 2.5),
+            ('shadow_maximum_resolution', 0.0005),
+            ('use_shadow_jitter', True),
+            ('shadow_jitter_overblur', 25.0),
+        ):
+            if hasattr(sun_data, attr):
+                setattr(sun_data, attr, val)
+
+    @staticmethod
     def configure_eevee(scene, *, fast_mode=False, init_defaults=False):
         """配置 Blender 5.3 EEVEE（仅操作 5.3 存在的属性）。"""
         e = scene.eevee
@@ -84,8 +100,21 @@ class NPR53Backend:
                     setattr(e, attr, True)
             if hasattr(e, 'fast_gi_quality'):
                 e.fast_gi_quality = 0.0
+            for attr, val in (
+                ('shadow_pool_size', '1024'),
+                ('shadow_ray_count', 2),
+                ('shadow_step_count', 12),
+                ('shadow_resolution_scale', 1.0),
+                ('use_shadow_jitter_viewport', True),
+            ):
+                if hasattr(e, attr):
+                    setattr(e, attr, val)
             return
         flag = not bool(fast_mode)
         for attr in _EEVEE53_FAST_TOGGLES:
             if hasattr(e, attr):
                 setattr(e, attr, flag)
+        if hasattr(e, 'shadow_ray_count'):
+            e.shadow_ray_count = 1 if fast_mode else 2
+        if hasattr(e, 'shadow_step_count'):
+            e.shadow_step_count = 8 if fast_mode else 12

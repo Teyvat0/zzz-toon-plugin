@@ -19,11 +19,12 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '3'
+VERSION = '4'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
     'Exposure': {'type': 'FLOAT', 'min': 0.1, 'max': 4.0},
+    'Contrast': {'type': 'FLOAT', 'min': 0.5, 'max': 2.0},
     'Mode': {'type': 'FLOAT', 'min': 0.0, 'max': 2.0},
 }, sort_keys=True)
 
@@ -341,6 +342,7 @@ def build_lut_group(owner=None):
         ('Image', 'NodeSocketColor', (0., 0., 0., 1.), None, None),
         ('Strength', 'NodeSocketFloat', 1.0, 0.0, 1.0),
         ('Exposure', 'NodeSocketFloat', 1.0, 0.1, 4.0),
+        ('Contrast', 'NodeSocketFloat', 1.12, 0.5, 2.0),
         ('Mode', 'NodeSocketFloat', 1.0, 0.0, 2.0),
     ):
         sock = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=kind)
@@ -430,7 +432,16 @@ def build_lut_group(owner=None):
     active = _m(tree, 'GREATER_THAN', I['Mode'], 0.5)
     eff_strength = _m(tree, 'MULTIPLY', I['Strength'], active, clamp=True)
     final = _mix_rgb(tree, 'MIX', eff_strength, I['Image'], lut_rgb)
-    L.new(final, gout.inputs['Image'])
+    c_sep = separate_xyz_node(tree)
+    L.new(final, c_sep.inputs[0])
+    c_comb = combine_xyz_node(tree)
+    for ch in range(3):
+        c_safe = _m(tree, 'MAXIMUM', c_sep.outputs[ch], 1e-5)
+        c_norm = _m(tree, 'DIVIDE', c_safe, 0.18)
+        c_pow = _m(tree, 'POWER', c_norm, I['Contrast'])
+        c_out = _m(tree, 'MULTIPLY', c_pow, 0.18)
+        L.new(c_out, c_comb.inputs[ch])
+    L.new(c_comb.outputs[0], gout.inputs['Image'])
     return tree
 
 

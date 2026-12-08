@@ -159,6 +159,9 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     lut_exposure: FloatProperty(name='LUT 曝光', min=0.1, max=4.0, soft_min=0.5, soft_max=2.0, default=1.0,
                                 get=live_tune._get_lut_exposure, set=live_tune._set_lut_exposure,
                                 description='进入 3D LUT 调色前的角色线性曝光倍率：1.0 为默认，调大提亮画面与高光、调小压暗')
+    lut_contrast: FloatProperty(name='输出对比度', min=0.5, max=2.0, soft_min=0.7, soft_max=1.6, default=1.12,
+                                get=live_tune._get_lut_contrast, set=live_tune._set_lut_contrast,
+                                description='角色渲染输出中灰枢轴对比度：1.0=原样，默认 1.12 增强暗部扎实感与通透度（F12 渲染后调节实时刷新）')
     bloom_enabled: BoolProperty(name='启用多级 Bloom', get=live_tune._get_bloom_enabled, set=live_tune._set_bloom_enabled,
                                 description='启用原生 3 级多尺度金字塔 Bloom（兼容 Blender 5.3 与 Goo 4.4）：让自发光饰品、灯环与强高光产生柔和外溢光晕（F12 渲染后调节实时刷新）')
     bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=1.0,

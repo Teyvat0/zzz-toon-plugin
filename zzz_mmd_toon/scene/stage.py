@@ -359,13 +359,17 @@ def _build_shadow_sun(scene, col, owner, shadow_strength):
     sun_data.angle = 0.18
     sun_data.energy = max(0.05, 1.8 * float(shadow_strength))
     sun_data.color = (1.0, 1.0, 1.0)
+    is_npr53 = capabilities.probe().get('active_backend') == 'npr53'
+    if is_npr53:
+        from ..shader import backend_npr53
+        backend_npr53.NPR53Backend.configure_sun_shadow(sun_data, angle=0.075)
     sun_ob = bpy.data.objects.new('ZZZ_StageShadowSun', sun_data)
     sun_ob['zzz_stage_owner'] = owner
     sun_ob['zzz_stage_role'] = 'shadow_sun'
     sun_ob.hide_viewport = False
     sun_ob.hide_render = False
     if main_sun is not None:
-        if capabilities.probe().get('active_backend') == 'npr53':
+        if is_npr53:
             if 'zzz_prev_diffuse_factor' not in main_sun:
                 main_sun['zzz_prev_diffuse_factor'] = float(getattr(main_sun.data, 'diffuse_factor', 1.0))
             main_sun.data.diffuse_factor = 0.0

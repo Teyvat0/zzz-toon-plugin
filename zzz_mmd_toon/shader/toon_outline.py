@@ -9,7 +9,7 @@ from .toon_lib import G, layout_group
 
 SHADER = 'ZZZ_Toon_Outline'
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'   # face bool, True on hull faces (read by the bridge's shell mask)
-WIDTH_K = 0.0007    # frame fraction per addon width unit: 0.34 -> 0.0015 of the long frame side
+WIDTH_K = 0.0011    # frame fraction per addon width unit: 0.34 -> 0.0015 of the long frame side
 WELD = 1e-5          # hull vertices closer than this are welded so the hull does not tear at split normals
 SMALL_ISLAND = 0.0055 # connected pieces smaller than (this x frame size)^2 get no hull (stitches, tiny buttons)
 DARK_K = 0.35        # the line is never brighter than DARK_K x the surface brightness (dark cloth keeps a darker line)

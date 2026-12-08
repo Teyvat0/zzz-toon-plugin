@@ -253,9 +253,12 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             group.links.new(geometry.outputs['Backfacing'], front.inputs[1])
             alpha = group.nodes.new('ShaderNodeMath'); alpha.name = 'ZZZ_ShellAlpha'; alpha.operation = 'MULTIPLY'
             group.links.new(effective_alpha, alpha.inputs[0]); group.links.new(front.outputs[0], alpha.inputs[1])
+            lp = group.nodes.new('ShaderNodeLightPath'); lp.name = 'ZZZ_ShellLightPath'
+            shadow_mask = group.nodes.new('ShaderNodeMath'); shadow_mask.name = 'ZZZ_ShellShadowMask'; shadow_mask.operation = 'MULTIPLY'
+            group.links.new(alpha.outputs[0], shadow_mask.inputs[0]); group.links.new(lp.outputs['Is Camera Ray'], shadow_mask.inputs[1])
             transparent = group.nodes.new('ShaderNodeBsdfTransparent'); transparent.name = 'ZZZ_ShellTransparent'
             shell = group.nodes.new('ShaderNodeMixShader'); shell.name = 'ZZZ_LiveAlphaOutline'
-            group.links.new(alpha.outputs[0], shell.inputs[0]); group.links.new(transparent.outputs[0], shell.inputs[1]); group.links.new(outline_shader, shell.inputs[2])
+            group.links.new(shadow_mask.outputs[0], shell.inputs[0]); group.links.new(transparent.outputs[0], shell.inputs[1]); group.links.new(outline_shader, shell.inputs[2])
             final = group.nodes.new('ShaderNodeMixShader'); final.name = 'ZZZ_OriginalOrShell'
             group.links.new(shell_factor, final.inputs[0]); group.links.new(surface_shader, final.inputs[1]); group.links.new(shell.outputs[0], final.inputs[2])
             group.links.new(final.outputs[0], output.inputs['Shader'])

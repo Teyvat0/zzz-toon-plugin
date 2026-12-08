@@ -301,6 +301,45 @@ class NPR53BackendUnitTests(unittest.TestCase):
                 if any(tok in line for tok in ('vt.inputs', 'vn.inputs', 'vp.inputs', 'lv.inputs', 'vpo.inputs'))
             ), msg=f'{name} still passes VectorTransform inputs[0] instead of inputs["Vector"]')
 
+    def test_npr53_shadow_antialiasing_defaults(self):
+        eevee = types.SimpleNamespace(
+            use_fast_gi=False, use_shadows=False, use_raytracing=False, use_volume_custom_range=False,
+            fast_gi_quality=1.0, shadow_pool_size='512', shadow_ray_count=1, shadow_step_count=6,
+            shadow_resolution_scale=0.5, use_shadow_jitter_viewport=False,
+        )
+        sc = types.SimpleNamespace(eevee=eevee)
+        b = backend_npr53.NPR53Backend()
+        b.configure_eevee(sc, init_defaults=True)
+        self.assertEqual(eevee.shadow_pool_size, '1024')
+        self.assertEqual(eevee.shadow_ray_count, 2)
+        self.assertEqual(eevee.shadow_step_count, 12)
+        self.assertEqual(eevee.shadow_resolution_scale, 1.0)
+        self.assertTrue(eevee.use_shadow_jitter_viewport)
+
+        b.configure_eevee(sc, fast_mode=True)
+        self.assertEqual((eevee.shadow_ray_count, eevee.shadow_step_count), (1, 8))
+        b.configure_eevee(sc, fast_mode=False)
+        self.assertEqual((eevee.shadow_ray_count, eevee.shadow_step_count), (2, 12))
+
+        sun = types.SimpleNamespace(
+            angle=0.009, shadow_filter_radius=1.0, shadow_maximum_resolution=0.001,
+            use_shadow_jitter=False, shadow_jitter_overblur=10.0,
+        )
+        b.configure_sun_shadow(sun, angle=0.055)
+        self.assertAlmostEqual(sun.angle, 0.055)
+        self.assertEqual(sun.shadow_filter_radius, 2.5)
+        self.assertEqual(sun.shadow_maximum_resolution, 0.0005)
+        self.assertTrue(sun.use_shadow_jitter)
+        self.assertEqual(sun.shadow_jitter_overblur, 25.0)
+
+    def test_contrast_lut_and_outline_width_defaults(self):
+        import json
+        from zzz_mmd_toon.shader import toon_outline
+        self.assertEqual(toon_outline.WIDTH_K, 0.0011)
+        editable = json.loads(compositor_post._EDITABLE_LUT)
+        self.assertIn('Contrast', editable)
+        self.assertEqual(editable['Contrast'], {'type': 'FLOAT', 'min': 0.5, 'max': 2.0})
+
 
 if __name__ == '__main__':
     unittest.main()

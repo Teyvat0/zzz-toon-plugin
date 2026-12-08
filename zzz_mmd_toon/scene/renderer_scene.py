@@ -44,6 +44,9 @@ def _objects(scene, controls):
     sun_data.use_shadow = bool(is_npr53)
     sun_data.diffuse_factor = 1.0 if is_npr53 else 0.0
     sun_data.specular_factor = sun_data.transmission_factor = 0.
+    if is_npr53:
+        from ..shader import backend_npr53
+        backend_npr53.NPR53Backend.configure_sun_shadow(sun_data, angle=0.055)
     keep = {'Camera': bpy.data.objects.new('Camera', cam_data), 'Sun': bpy.data.objects.new('Sun', sun_data)}
     keep['Camera'].location, keep['Camera'].rotation_euler = (0., -1.8, 1.33), (1.5708, 0., 0.)
     keep['Sun'].rotation_euler = (-0.0873, 0.9774, -0.7854)

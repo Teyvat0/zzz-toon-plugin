@@ -40,17 +40,36 @@ def _file_size(path):
     return None
 
 
+_DIGEST_CACHE = {}   # resolved path -> (size, mtime_ns, digest)
+
+
+def _digest_stamp(key):
+    try:
+        stat = os.stat(key)
+        return (stat.st_size, stat.st_mtime_ns)
+    except (OSError, AttributeError):
+        return None
+
+
 def _file_sha256(path, cache):
     """懒加载并缓存文件 SHA-256，用于 Tier-0 精确图集字节匹配。"""
     key = str(Path(path).resolve())
     if key in cache:
         return cache[key]
+    stamp = _digest_stamp(key)
+    if stamp is not None:
+        hit = _DIGEST_CACHE.get(key)
+        if hit is not None and hit[0] == stamp:
+            cache[key] = hit[1]
+            return hit[1]
     h = hashlib.sha256()
     with open(key, 'rb') as stream:
         for chunk in iter(lambda: stream.read(1048576), b''):
             h.update(chunk)
     digest = h.hexdigest()
     cache[key] = digest
+    if stamp is not None:
+        _DIGEST_CACHE[key] = (stamp, digest)
     return digest
 
 
@@ -88,6 +107,23 @@ def _exact_sha256_matches(source_path, size_buckets, hash_cache):
     return matches
 
 
+_THUMB_CACHE = {}   # (path, size, mtime_ns, pixel size) -> thumbnail
+
+
+def _thumbnail_key(im):
+    path = _image_path(im)
+    if not path:
+        return None
+    stamp = _digest_stamp(path)
+    if stamp is None:
+        return None
+    try:
+        size = tuple(int(v) for v in im.size)
+    except (TypeError, ValueError):
+        return None
+    return (path, stamp[0], stamp[1], size)
+
+
 def _thumbnail(im, cache):
     """Blender image copy is scaled, never the user's image or color space."""
     if im is None:
@@ -95,6 +131,10 @@ def _thumbnail(im, cache):
     key = im.as_pointer()
     if key in cache:
         return cache[key]
+    file_key = _thumbnail_key(im)
+    if file_key is not None and file_key in _THUMB_CACHE:
+        cache[key] = _THUMB_CACHE[file_key]
+        return _THUMB_CACHE[file_key]
     bpy = sys.modules.get('bpy')
     try:
         if not bpy or im.size[0] == 0:
@@ -113,6 +153,10 @@ def _thumbnail(im, cache):
         finally:
             bpy.data.images.remove(cp)
         cache[key] = result
+        if file_key is not None:
+            if len(_THUMB_CACHE) > 4096:
+                _THUMB_CACHE.clear()
+            _THUMB_CACHE[file_key] = result
         return result
     except (RuntimeError, ValueError, OSError):
         return None

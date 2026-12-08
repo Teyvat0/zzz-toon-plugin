@@ -147,6 +147,10 @@ def _material_geometry(meshes, *, binding_only=False, only_pointers=None):
     for object_index,ob in enumerate(meshes):
         me=ob.data
         pointers={m.as_pointer() for m in me.materials if m is not None}
+        if target_ptrs is not None and not (pointers & target_ptrs):
+            # Native separation leaves many parts without a requested material; reading
+            # their geometry would be pure overhead because nothing can be emitted.
+            continue
         for pointer in pointers:
             bymat.setdefault(pointer,{'triangles':Counter(),'blockers':[]})
         try:
@@ -195,10 +199,14 @@ def _material_geometry(meshes, *, binding_only=False, only_pointers=None):
                 else:
                     vertex_keys = []
                     for vi, v in enumerate(me.vertices):
-                        if not len(v.groups):
+                        members = v.groups
+                        if not len(members):
                             weights = ()
+                        elif len(members) == 1:
+                            single = members[0]
+                            weights = ((group_names[single.group], float(single.weight)),)
                         else:
-                            weights = tuple(sorted((group_names[g.group], float(g.weight)) for g in v.groups))
+                            weights = tuple(sorted((group_names[g.group], float(g.weight)) for g in members))
                             if not all(math.isfinite(w) and 0. <= w <= 1. for _, w in weights):
                                 raise ValueError('invalid vertex-group weight')
                         value = (co_rows[vi], weights, tuple(kr[vi] for kr in kb_rows))
@@ -311,10 +319,15 @@ def _duplicate_families(own, families, *, geometry_field='geometry'):
     """
     matches=[]
     if not own or own['blockers'] or not own['triangles']:return matches
+    own_total=sum(own['triangles'].values())
     for identity,entry in families.items():
         covered=Counter()
         for geometry in entry[geometry_field].values():
             if not geometry['blockers']:covered.update(geometry['triangles'])
+        # A multiset can only contain own when the donor total is at least as large;
+        # this rejects most families without building a Counter difference.
+        if sum(covered.values()) < own_total:
+            continue
         if not (own['triangles']-covered):
             matches.append((identity,entry))
     return matches

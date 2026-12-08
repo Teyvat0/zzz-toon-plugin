@@ -3,10 +3,11 @@
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import bpy
 from . import application
-from .core import dependencies, queries, transaction, ui_hooks, validation
+from .core import dependencies, queries, scan_cache, transaction, ui_hooks, validation
 from .mapping import auto_mapping, pmx_classify, resources, user_mapping
 from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
@@ -56,8 +57,50 @@ def _resource_path(value):
         return path
 
 
+_SCAN_CACHE = scan_cache.ScanCache()
+
+
+def _scan_cache_clear():
+    _SCAN_CACHE.clear()
+
+
+def _scan_cache_get(signature, *, now=None):
+    return _SCAN_CACHE.get(signature, now=now)
+
+
+def _scan_cache_put(signature, plan, *, now=None):
+    _SCAN_CACHE.put(signature, plan, now=now)
+
+
+def _mapping_stamp(resource_dir):
+    """Cheap identity of the saved per-slot mapping so a stale plan is never reused."""
+    try:
+        path = Path(resource_dir) / 'zzz_mapping.json'
+        stat = os.stat(path)
+        return (str(path), stat.st_size, stat.st_mtime_ns)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _scan_signature(context, resource_dir, mode):
+    """Identity of everything scan() reads from the scene; None when there is no selection."""
+    try:
+        _, _, root, arm, meshes = mmd_adapter.selected(context)
+    except (RuntimeError, AttributeError, ReferenceError, ValueError):
+        return None
+    return (mode, str(resource_dir or ''), root.name, arm.name,
+            tuple((ob.name, ob.data.as_pointer(),
+                   len(ob.data.vertices), len(ob.data.loops), len(ob.data.polygons),
+                   tuple(m.name if m is not None else '' for m in ob.data.materials)) for ob in meshes),
+            _mapping_stamp(resource_dir))
+
+
 def scan(context, resource_dir='', *, mode='GAME_JSON'):
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
+    signature = _scan_signature(context, resource_dir, mode)
+    cached = _scan_cache_get(signature)
+    if cached is not None:
+        return copy.deepcopy(cached)
     _, _, root, arm, meshes = mmd_adapter.selected(context)
     source = mmd_adapter.original_materials(meshes)
     dir_arg = '' if mode == 'PMX_STYLIZED' else _resource_path(resource_dir)
@@ -72,6 +115,7 @@ def scan(context, resource_dir='', *, mode='GAME_JSON'):
     plan['warnings'].extend(normal_audit.audit(meshes, source, plan['rows']))
     if len(root.mmd_root.material_morphs):
         plan['warnings'].append('保留原材质ID和原生Morph链；Diffuse/Alpha接入游戏着色，其他参数等效性不作保证。')
+    _scan_cache_put(signature, plan)
     return plan
 
 
@@ -458,6 +502,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         _progress(context,25,'按材质原生拆分网格')
         parts,prep=mmd_adapter.prepare_universal(context,rig,root,arm,meshes,owner)
         report['prepare']=prep
+        _scan_cache_clear()
         material_targets = validation.digest(validation.material_targets(root))
         # Save a distinct post-separation / pre-shading rollback point, never
         # replace the authoritative complete pre-operation file.

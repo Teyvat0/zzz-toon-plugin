@@ -39,6 +39,7 @@ MODULES = (
     'core/dependencies',
     'core/hashing',
     'core/queries',
+    'core/scan_cache',
     'core/transaction',
     'core/ui_hooks',
     'core/validation',
@@ -235,6 +236,16 @@ def checked_sources():
                 continue
             if any(n.split('.')[0] in ('profiles', 'generic_materials') for n in names):
                 raise RuntimeError('Obsolete runtime import in ' + str(path))
+
+    # Allow-list must be closed over the real source tree: a new module that is
+    # imported but not listed would otherwise ship as an unimportable add-on.
+    tracked = {m + '.py' for m in MODULES}
+    for path in SOURCE.rglob('*.py'):
+        rel = path.relative_to(SOURCE).as_posix()
+        if any(part == '__pycache__' for part in path.parts):
+            continue
+        if rel not in tracked:
+            raise RuntimeError('Runtime module missing from allow-list: ' + rel)
 
     file_cycles = _tarjan_sccs(file_edges)
     if file_cycles:

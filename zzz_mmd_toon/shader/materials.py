@@ -376,18 +376,28 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
             tree.links.remove(link)
         sm.default_value = 0.0
 
-    # 游戏头发底色偏冷（游戏截图发色 B-R ≈ 12），我们的 albedo 是中性灰，
-    # 暖光下就会发黄绿。这里按 _DetailColor 的方向做一次冷色乘算。
+    # 头发底色微调（通用）：用材质自己的 _DetailColor 色度，把 albedo 往游戏发色方向
+    # 轻推一档；没有 DetailColor 就不动。星见雅是冷蓝，金发/银发角色会自然得到偏暖的
+    # 结果，不会一刀切。
+    chroma = rgb('_DetailColor')
     socket = core.inputs.get('Base Color')
-    if socket is not None and socket.links:
-        source = socket.links[0].from_socket
-        tint = tree.nodes.new('ShaderNodeMixRGB')
-        tint.blend_type = 'MULTIPLY'
-        tint.inputs['Fac'].default_value = 1.0
-        tint.inputs['Color2'].default_value = (0.82, 0.96, 1.22, 1.0)
-        tint.label = 'Hair Cool Albedo Tint'
-        tree.links.new(source, tint.inputs['Color1'])
-        tree.links.new(tint.outputs['Color'], socket)
+    if chroma is not None and socket is not None and socket.links:
+        mean = (chroma[0] + chroma[1] + chroma[2]) / 3.0
+        if mean > 1e-4:
+            strength = 0.35
+            tinted = tuple(max(0.6, min(1.6, 1.0 + strength * (chroma[i] / mean - 1.0))) for i in range(3))
+            source = socket.links[0].from_socket
+            node = tree.nodes.new('ShaderNodeMixRGB')
+            node.blend_type = 'MULTIPLY'
+            node.inputs['Fac'].default_value = 1.0
+            node.inputs['Color2'].default_value = tinted + (1.0,)
+            node.label = 'Hair Chroma Tint'
+            tree.links.new(source, node.inputs['Color1'])
+            tree.links.new(node.outputs['Color'], socket)
+            diagnostics.setdefault('parameters', {})['ZZZ_Toon.HairTint'] = {
+                'source': 'hair _DetailColor chroma x0.35',
+                'value': [round(v, 3) for v in tinted],
+            }
 
     burst = 0.0
     for key in ('_MatCapAlphaBurst', '_MatCapAlphaBurst2', '_MatCapAlphaBurst3', '_MatCapAlphaBurst4', '_MatCapAlphaBurst5'):

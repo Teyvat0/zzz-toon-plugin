@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "zzz_mmd_toon"
-version = "0.8.1"
+version = "0.8.2"
 name = "仿ZZZ渲染 · MMD"
 tagline = "无角色白名单：Blender 5.3 原生 NPR，游戏资源/纯PMX双模式，含丝袜/武器/特效校准与60fps倍帧"
 maintainer = "Teyvat0"

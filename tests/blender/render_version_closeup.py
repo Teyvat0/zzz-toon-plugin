@@ -42,6 +42,7 @@ KIND = ARGS[0] if len(ARGS) > 0 else 'wanzhou'
 LABEL = ARGS[1] if len(ARGS) > 1 else 'dev'
 OUT = Path(ARGS[2]) if len(ARGS) > 2 else (ROOT / 'test_outputs' / 'version_compare' / (KIND + '_' + LABEL + '.png'))
 PLUGIN_ROOT = Path(os.environ.get('ZZZ_PLUGIN_ROOT') or ROOT).resolve()
+RENDER_SIZE = int(os.environ.get('ZZZ_RENDER_SIZE') or 720)
 
 
 def _set(settings, name, value):
@@ -112,7 +113,7 @@ def apply_closeup(scene):
         framing = _manual_closeup(scene)
         probe_head, _ = _head(scene)
         distance = (cam.location - probe_head).length if (cam is not None and probe_head is not None) else None
-    scene.render.resolution_x = scene.render.resolution_y = 720
+    scene.render.resolution_x = scene.render.resolution_y = RENDER_SIZE
     scene.render.resolution_percentage = 100
     for axis in ('pixel_aspect_x', 'pixel_aspect_y'):
         if hasattr(scene.render, axis):
@@ -156,7 +157,7 @@ def main():
     _set(settings, 'resource_dir', resource)
     _set(settings, 'output_dir', str(out_dir))
     _set(settings, 'samples', 8)
-    _set(settings, 'resolution', 900)
+    _set(settings, 'resolution', RENDER_SIZE)
     _set(settings, 'stage_preset', 'NONE')
     _set(settings, 'render_preset', 'PREVIEW')
 

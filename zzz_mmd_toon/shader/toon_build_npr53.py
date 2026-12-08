@@ -204,18 +204,26 @@ def _build_albedo_prep(suffix, reuse_existing):
 
 
 def _build_contact_shadow(suffix, reuse_existing):
-    """使用近距离 AmbientOcclusion 替代 Goo 屏幕深度差接触阴影。"""
+    """近场 AmbientOcclusion 接触阴影（替代 Goo 的屏幕深度差方案）。"""
     ng = _sub_tree(
         '_ZZZ53_03_ContactShadow', suffix, reuse_existing,
-        inputs=[('Model Scale', F, 1.0)],
+        inputs=[('Model Scale', F, 1.0), ('Contact Strength', F, 1.0)],
         outputs=[('Contact Shadow', F)],
     )
     g = G(ng)
     gi = g.sub_input(label='Contact Shadow Inputs')
     go = g.n('NodeGroupOutput')
 
-    occ = g.math('MULTIPLY', gi.outputs['Model Scale'], 0.0, label='Clean NPR Contact (0.0)')
-    g.L(occ, go.inputs['Contact Shadow'])
+    ao = g.n('ShaderNodeAmbientOcclusion', label='Near-field AO')
+    ao.inside = False
+    ao.only_local = True
+    ao.samples = 8
+    dist = g.math('MAXIMUM', g.math('MULTIPLY', gi.outputs['Model Scale'], 0.02, label='AO Reach (0.02 x Model Scale)'),
+                  1e-4, label='AO Distance')
+    g.L(dist, ao.inputs['Distance'])
+    occ = g.math('SUBTRACT', 1.0, ao.outputs['AO'], clamp=True, label='1 - AO')
+    contact = g.math('MULTIPLY', occ, gi.outputs['Contact Strength'], clamp=True, label='Contact Shadow')
+    g.L(contact, go.inputs['Contact Shadow'])
     return _finalize_sub(ng)
 
 
@@ -253,6 +261,7 @@ def _build_body_lighting(suffix, reuse_existing):
             ('Contact Shadow', F, 0.0),
             ('Receive Shadow', F, 1.0),
             ('Shade Bias', F, 0.0),
+            ('Shadow Softness', F, 2.0),
             ('Detail Dark', F, 0.15),
             ('Is Eye', F, 0.0),
         ],
@@ -276,7 +285,7 @@ def _build_body_lighting(suffix, reuse_existing):
     le.mode = 'DIFFUSE'
     g.L(gi_l.outputs['Normal'], le.inputs['Normal'])
     sr = g.n('ShaderNodeShadowRaycast', label='ShadowRaycast')
-    sr.inputs['Softness'].default_value = 2.0
+    g.L(gi_l.outputs['Shadow Softness'], sr.inputs['Softness'])
     li = g.n('ShaderNodeLightInfo', label='LightInfo')
 
     ndotl = g.vmath('DOT_PRODUCT', gi_l.outputs['Normal'], le.outputs['Direction'], label='Per-Light N·L').outputs['Value']
@@ -943,6 +952,7 @@ def build(name=NAME, reuse_existing=True):
 
     n_contact = grp('contact', '03 · AO Contact Shadow', fr1)
     g.L(n_entry.outputs['Safe Scale'], n_contact.inputs['Model Scale'])
+    g.L(gi1.outputs['Contact Strength'], n_contact.inputs['Contact Strength'])
 
     n_normal = grp('normal', '04 · Normal Blend', fr1)
     wire_from_map(gi1.outputs, n_normal, ('Normal', 'Normal Blend'))
@@ -956,7 +966,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_entry.outputs['Light Dir'], n_body_lit.inputs['Light Dir'])
     g.L(n_albedo.outputs['Base Color'], n_body_lit.inputs['Base Color'])
     g.L(n_contact.outputs['Contact Shadow'], n_body_lit.inputs['Contact Shadow'])
-    wire_from_map(gi2.outputs, n_body_lit, ('Receive Shadow', 'Shade Bias', 'Detail Dark'))
+    wire_from_map(gi2.outputs, n_body_lit, ('Receive Shadow', 'Shade Bias', 'Shadow Softness', 'Detail Dark'))
     g.L(n_entry.outputs['Is Eye'], n_body_lit.inputs['Is Eye'])
 
     n_face_sdf = grp('face_sdf', '06 · Face SDF Threshold', fr2)

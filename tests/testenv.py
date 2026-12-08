@@ -12,18 +12,35 @@ import os
 from pathlib import Path
 
 
+def _running_blender_version():
+    try:
+        import bpy
+        return '%d.%d' % (bpy.app.version[0], bpy.app.version[1])
+    except Exception:
+        return None
+
 def mmd_parent():
     candidates = []
     if os.environ.get('ZZZ_MMD_TOOLS_PARENT'):
         candidates.append(Path(os.environ['ZZZ_MMD_TOOLS_PARENT']))
+    # Prefer the extensions folder of the Blender actually running this test; a machine can
+    # have several installs (e.g. 4.4 for Goo and 5.3 for native NPR) side by side.
+    versions = []
+    running = _running_blender_version()
+    if running:
+        versions.append(running)
+    for fallback in ('5.3', '4.4', '4.2'):
+        if fallback not in versions:
+            versions.append(fallback)
     bases = []
     if os.environ.get('APPDATA'):
-        bases.append(Path(os.environ['APPDATA']) / 'Blender Foundation' / 'Blender' / '4.4' / 'extensions')
-    bases.append(Path.home() / '.config' / 'blender' / '4.4' / 'extensions')
+        bases.append(Path(os.environ['APPDATA']) / 'Blender Foundation' / 'Blender')
+    bases.append(Path.home() / '.config' / 'blender')
     # Extensions installed from the online repo land in blender_org, drag-and-drop/disk installs in user_default.
     for base in bases:
-        for repo in ('blender_org', 'user_default'):
-            candidates.append(base / repo)
+        for version in versions:
+            for repo in ('blender_org', 'user_default'):
+                candidates.append(base / version / 'extensions' / repo)
     for path in candidates:
         if (path / 'mmd_tools').is_dir():
             return path

@@ -24,6 +24,8 @@ INPUTS = [
     ('Surface', 'Albedo Purify', F, 0.0, 0, 1),
     ('Shade', 'Shade Bias', F, 0.0, -2, 2),
     ('Shade', 'AO', F, 1.0, 0, 1),
+    ('Shade', 'Contact Strength', F, 1.0, 0, 1),   # near-field AO contact shadow strength (0 = off)
+    ('Shade', 'Shadow Softness', F, 2.0, 0, 8),    # ShadowRaycast softness radius
     ('Shade', 'Receive Shadow', F, 1.0, 0, 1),
     ('Shade', 'Light Edge', F, 0.665, 0, 1),
     ('Shade', 'Softness', F, 0.03, 0.001, 0.5),
@@ -101,6 +103,8 @@ DESCRIPTIONS = {
     'Light Dir': '世界空间主光方向（指向光源）',
     'Shade Bias': '明暗偏移（由 LightTex.B 解码，范围 [-2, 2]）',
     'AO': '预留接口：当前着色曲线暂不将 AO 乘入明暗以保持已有渲染观感一致',
+    'Contact Strength': '近场 AO 接触阴影强度（0=关闭；越大暗部越实）',
+    'Shadow Softness': 'ShadowRaycast 投影软化半径（越大越柔，默认 2.0）',
     'Receive Shadow': '接收实时投影与屏幕空间接触阴影的强度',
     'Light Edge': '亮部与浅阴影分界阈值',
     'Softness': '身体阴影边缘过渡柔化度',

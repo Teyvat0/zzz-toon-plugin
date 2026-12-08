@@ -8,7 +8,7 @@ import bpy
 from .toon_lib import G
 from . import toon_build, toon_build_npr53, toon_maps
 
-VERSION = '10'
+VERSION = '11'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
@@ -63,7 +63,8 @@ def _default_core_builder():
         return toon_build, 'goo44'
     if all(hasattr(bpy.types, t) for t in toon_build_npr53.NPR53_REQUIRED_NODES):
         return toon_build_npr53, 'npr53'
-    return toon_build, 'goo44'
+    missing = [t for t in toon_build_npr53.NPR53_REQUIRED_NODES if not hasattr(bpy.types, t)]
+    raise RuntimeError('需要 Goo Engine 4.4 的 ShaderInfo 节点，或 Blender 5.3 原生 NPR 节点；当前缺少: ' + ', '.join(missing))
 
 
 def core_groups(owner, *, core_builder=None, backend_tag=None):

@@ -577,7 +577,7 @@ def execute(args, output, scripts, report, protected):
     addon = importlib.import_module(PACKAGE)
     workflow, validation, adapter, renderer, ui = (importlib.import_module(PACKAGE + '.' + name)
                                                  for name in ('workflow', 'core.validation', 'mmd.mmd_adapter', 'scene.renderer', 'ui'))
-    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 8, 0)
+    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 8, 1)
           and workflow.VERSION == '0.8.1', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
     default_bundle(report, addon, renderer, ui, installed, expected, 'first_enable')
     module_origins(report, installed, expected, 'first_enable')

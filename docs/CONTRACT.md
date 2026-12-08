@@ -4,7 +4,7 @@
 - 用户自行用 MMD Tools 导入 PMX，侧边栏**默认仍为「绝区零游戏资源」模式**（需选择对应角色的游戏 JSON / 贴图目录）；勾选「**纯 PMX 免资源**」后无需任何解包 JSON / DNMA 贴图，可直接对无解包资源的绝区零 PMX 及原神 / 星铁 / 鸣潮 / 通用 MMD 模型一键生成仿绝区零风格化渲染。
 - 两种模式共用同一套原生分材质（`native_split`）、原 Material ID / Diffuse & Alpha Morph 桥接（`game_bridge`）、屏幕等宽动态描边（`outline_geometry`）、前刘海眼/眉分离透出与 Goo 4.4 后期链（`ZZZ_EyeThrough` / 3D LUT / 屏幕 Rim / 3 级金字塔 MultiBloom）以及 `00/01/02` 完整文件回退和物理兼容。运行时代码依然**不包含**任何角色名白名单、专用 profile、模型路径或版权资产。
 - **有资源模式（`GAME_JSON`）边界零退化**：API 默认 `mode='GAME_JSON'`，资源目录缺失/无效仍整体阻断，单个材质槽证据不足保留 MMD 原材质（`keep_original`），`zzz_mapping.json` 手选机制不变。
-- **纯 PMX 免资源模式（`PMX_STYLIZED`）边界**：按材质名（中/日/英/UE `MI_`/鸣潮拼音）、贴图/`mmd_sphere_tex`/`mmd_toon_tex` 及该槽实际 UV 落区的源贴图 Alpha 分布自动识别语义域（含不写眼透 AOV 的 `face_decal` 贴花域）与 6 类质感预设（`cloth`/`skin`/`leather`/`metal`/`hair`/`emissive`）；脸部支持自适应纯数学 SDF（按当前模型鼻尖/UV 锚点实时合成 512×512 Non-Color 图像）、UV 无关 3D 头部椭球平滑法线（`ZZZ_Toon_Core.Face Normal Mix`）及可选自定义 SDF 外挂。该模式用于免资源快速风格化近似，不声称等同于对应游戏原 Shader 或游戏解包参数的逐项还原。
+- **纯 PMX 免资源模式（`PMX_STYLIZED`）边界**：按材质名（中/日/英/UE `MI_`/鸣潮拼音）、贴图/`mmd_sphere_tex`/`mmd_toon_tex` 及该槽实际 UV 落区的源贴图 Alpha 分布自动识别语义域（含不写眼透 AOV 的 `face_decal` 贴花域）与 9 类质感预设（`cloth`/`skin`/`leather`/`stocking`/`metal`/`weapon`/`hair`/`emissive`/`fx`）；脸部支持自适应纯数学 SDF（按当前模型鼻尖/UV 锚点实时合成 512×512 Non-Color 图像）、UV 无关 3D 头部椭球平滑法线（`ZZZ_Toon_Core.Face Normal Mix`）及可选自定义 SDF 外挂。该模式用于免资源快速风格化近似，不声称等同于对应游戏原 Shader 或游戏解包参数的逐项还原。
 
 ## 原生数据、Morph 与事务
 - **实际调用** `bpy.ops.mmd_tools.separate_by_materials(clean_shape_keys=False)`，在渲染场景创建与着色之前执行；环境预检可以在先。Object / Mesh 身份、名称、局部顶点 / 材质槽 / 面索引允许改变，不承诺“不拆网格”或原 Object / Mesh ID 不变。逐面原 Material 数据块与已初始化的原生 Material ID 保留，不按 MainTex 合并、不用新渲染 Material 重定向目标，不重绑 / 自动权重。
@@ -53,4 +53,4 @@
 - `transaction`：只读全文件原生 ID / Morph 预检在 `00` 前拒绝重复非负 ID、无指针数值目标与不一致；保存后比对 handler 改动。异常写出的文件旁记 `.INVALID_SAVE.json`、`trusted_checkpoint=False`，保留诊断但绝不宣称可信回退或自动回滚。
 - 不内嵌任何模板 .blend；角色资产由用户提供，本地集成不授予公开配布、商业分发或角色资产再分发权。原始和已交付版本不覆盖。
 - 验证仅用绝区零模型；伊芙琳、耀嘉音为用户指定无预设测试，维琳娜和旧角色为额外回归目标。**这是测试范围要求，不是已完成 / 全通过声明。** 实测记录必须区分静态检查、mock 单测、真实配置渲染、保存重开、Morph / VMD、连续物理、隔离 ZIP 安装；不把其中一项代替其它项，结论以实际记录为准。
-- 用户操作细节见[完整说明](<../zzz_mmd_toon/README.md>)与[快速开始](<快速开始.md>)；链接相对目录可移植，文档不以本机绝对路径或角色预设代替合同。
+- 用户操作细节见[完整说明](<../README.md>)与[快速开始](<快速开始.md>)；链接相对目录可移植，文档不以本机绝对路径或角色预设代替合同。

@@ -1,6 +1,6 @@
 # 仿ZZZ渲染 · MMD
 
-把 MMD Tools 导入的《绝区零》PMX 模型，在 **Blender 5.3 原生 NPR 管线**里一键配置成接近游戏的卡通渲染。
+用 MMD Tools 导入《绝区零》模型，点几下就得到接近游戏里的卡通渲染——不用自己连那几百个节点，也不用一个材质一个材质地调。
 
 ![仿ZZZ渲染 · MMD 效果封面](docs/images/banner.jpg)
 
@@ -8,103 +8,132 @@
 |:---:|:---:|:---:|
 | ![伊芙琳](docs/images/evelyn.jpg) | ![克拉蕾](docs/images/claret.jpg) | ![挽昼](docs/images/eldreda.jpg) |
 
-> 本项目是同人性质的非官方项目，与米哈游无关。仓库不含任何角色模型、游戏贴图或游戏数据。
+> 同人性质的非官方项目，与米哈游无关。仓库里不含任何角色模型、游戏贴图或游戏数据，这些需要你自己准备。
 
 当前版本 **0.8.1**，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
 
-## 路线说明
+## 这个插件是干什么的
 
-**本项目从 v0.8 起只面向 Blender 5.3（官方普通分支）。** Goo Engine 4.4 不再维护：旧后端代码暂时保留在仓库里，但不再开发、不再测试，也不保证可用；需要 Goo 的请使用 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)。
+MMD 模型导进 Blender 以后，材质是 MMD 自带的简单卡通材质，想变成绝区零那种「三段明暗 + 脸部阴影 + 发丝高光 + 描边」的效果，通常要手搭上百个节点、再逐个材质调参数。
 
-- **v0.7（已完成）**：全模块重构，拆成 6 个子包，放开版本锁。
-- **v0.8（已完成）**：接入 Blender 5.3 原生 NPR 节点，合成器全链适配，丝袜 / 武器 / 特效三类材质校准。
-- **v0.9（计划）**：多角色同场渲染。
-- **v1.0（计划）**：Blender 5.3 正式版收口，彻底移除 Goo 旧后端。
+插件替你做完这三件事：
 
-详细拆解见 [docs/ROADMAP.md](docs/ROADMAP.md)（该文档写于路线调整前，Goo 相关部分以本节为准）。
+1. **认材质**：读你提供的游戏材质 JSON 和贴图，把 MMD 材质自动对到绝区零的材质上；
+2. **搭场景**：用代码现场生成整套 Toon 着色器、描边、灯光、舞台和后期合成，不需要额外的 `.blend` 模板；
+3. **出图**：配完直接渲一张预览图；之后还可以在生成好的工程里继续调构图、灯光、LUT。
 
-## v0.8 更新亮点
+## 两种模式，先选一种
 
-- **5.3 原生 NPR 后端**：基于 `LightEvaluation`、`ShadowRaycast`、`LightInfo`、`LightAccumulation`，用「基底层 + 逐灯增量」两路组合出三段明暗。
-- **阴影更干净**：Sun 阴影开启过滤半径与抖动抗锯齿；角色自身投影默认关闭，避免头发和披风上出现杂乱块影；舞台地面的脚底投影保持柔和。描边壳只对相机光线可见，不再污染阴影。
-- **画面可调**：合成器输出新增「对比度」滑块，在侧边栏「角色 3D LUT 调色」里实时调节；默认描边比旧版粗约 1.5 倍。
-- **丝袜 / 武器 / 特效**：新增 `stocking`（视角菲涅尔透肉）、`weapon`（高对比金属与自发光）、`fx`（加色与透明混合，自动关闭投影与描边）三类材质预设。
-- **5.3 兼容修复**：适配 5.3 的 Slotted Actions、节点端口改名、渲染格式切换等变化，修复动作分离、60fps 倍帧与视频预设崩溃。
+| 模式 | 适合谁 | 需要准备什么 |
+|---|---|---|
+| **游戏资源**（默认） | 有解包资源的人 | 角色对应外观的 `Materials` 和 `Textures` |
+| **纯 PMX 免资源** | 只有 PMX 的人 | 一个 PMX 就行，靠材质名和贴图特征猜质感 |
 
-## 特性
-
-- **双模式（游戏资源 / 纯 PMX 免资源）**：默认按材质匹配游戏 JSON 与贴图，证据不足的槽在「材质映射」列表顶部标红并保留 MMD 原材质；没有解包资源时勾选「纯 PMX 免资源」，自动识别 6 类质感，并用数学 Face SDF / 3D 椭球做脸部光照（兼容绝区零、原神、星铁、鸣潮及通用 MMD 模型）。
-- **代码生成着色器与后期链**：三段明暗、脸部 SDF / 3D 椭球阴影、鼻尖线、MatCap 金属、头发高光、屏幕空间边缘光、前刘海眼 / 眉透出、3D LUT 与线性 HDR 多级 Bloom，全部由代码生成，不内嵌 `.blend` 模板。
-- **自带描边、透明材质与逐槽剔除**：背面壳描边随相机距离和焦距缩放；镜片 / 玻璃 / 薄纱支持半透明并自动关闭描边；每个槽可单独切换背面剔除。
-- **舞台、灯光与 60fps 倍帧**：5 套程序化舞台、4 种画幅、4 种自动构图与景深、5 套灯光氛围、3 档性能预设，以及可逆的 30→60fps 舞蹈倍帧工具。
-- **回退点与兼容预检**：配置前预检 MMD Tools 兼容性，调用原生「按材质分离」并核对顶点、权重、形态键、UV 与自定义法线；每个阶段写完整回退 `.blend`，原骨骼、动作入口与材质 Morph 保持可用。
-
-![面部 SDF、鼻线与屏幕空间边缘光细节](docs/images/closeup.jpg)
+游戏资源模式最准；纯 PMX 模式是「猜」，准头差一些（绝区零、原神、星铁、鸣潮、通用 MMD 模型都能用）。
 
 ## 环境要求
 
-- **Blender 5.3**（官方普通分支）。
-- 已启用的 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)。
-- 你有权使用的 PMX 模型；使用游戏资源模式时还需对应角色 / 外观的 `Materials` 与 `Textures` 目录。
-- 插件本身不带角色模型、游戏贴图、游戏 JSON，也不会替你安装 MMD Tools。
+- **Blender 5.3**（官方普通版；Goo Engine 4.4 已停止维护，需要 Goo 请用 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)）
+- 已启用的 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+- 一个你有权使用的 PMX 模型
+
+插件本身不带模型、贴图、游戏 JSON，也不会替你安装 MMD Tools。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases) 下载 `zzz_mmd_toon_*.zip`，不要解压。
-2. 在 Blender 5.3 打开 `编辑 → 偏好设置 → 插件 → 从磁盘安装`，选择该 ZIP，勾选启用「仿ZZZ渲染 · MMD」。
-3. 如果装过旧版，先卸载旧版再安装，避免两个版本冲突。
+1. 从 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases) 下载 `zzz_mmd_toon_*.zip`，**不要解压**。
+2. Blender 5.3 里打开「编辑 → 偏好设置 → 插件 → 从磁盘安装」，选中这个 ZIP，勾选启用「仿ZZZ渲染 · MMD」。
+3. 装过旧版的话，先卸载旧版再装，避免两个版本打架。
 
-## 使用
+## 第一次使用
 
-1. 用 MMD Tools 导入 PMX（常用导入比例 `0.08`），先保存一次 `.blend` 工程，切到对象模式并选中 MMD 根物体。
-2. 在 3D 视图按 `N` 打开侧栏，进入「仿ZZZ渲染」页签。
-3. 在「**1 角色资源设置**」选择角色的游戏 JSON 与贴图目录（或勾选「**纯 PMX 免资源**」），点「**2 扫描材质**」。
-4. 展开「材质映射」查看列表顶部标红的未映射槽：可手动选择 JSON、切换透明材质 / 背面剔除 / 脸部 SDF，或保留 MMD 原材质；在「**舞台与出图**」按需选择舞台、构图比例、灯光氛围与性能预设。
-5. 点「**3 一键配置并渲染**」（或在「高级与回退」里点「仅配置，不渲染」）。若仍有未映射槽，第一次点击只提示，再点一次才继续。
-6. 输出自动存放在 `.blend` 同目录的 `仿ZZZ渲染输出`（未保存工程则在系统临时目录），内含新工程、PNG 预览、配置验证报告和各阶段回退点。
+1. 用 MMD Tools 导入 PMX（常用比例 `0.08`），先保存一次 `.blend`。切到**物体模式**，选中模型最外层的 MMD 根物体（或者选中骨架也行）。
+2. 在 3D 视图里按 `N` 打开侧栏，切到「仿ZZZ渲染」页签。
+3. 在「**1 角色资源设置**」里选这个角色、这套外观的资源目录；没有资源就勾「**纯 PMX 免资源**」。然后点「**2 扫描材质**」。
+4. 看一下「材质映射」：**顶部红色的**是没认出来的槽，可以手动选 JSON，或者直接「保留 MMD 原材质」。舞台、画幅、灯光在「舞台与出图」里调。
+5. 点「**3 一键配置并渲染**」。如果还有红色槽，第一次点只会提醒你，再点一次才继续。
 
-配置完成后，舞台、构图、景深、主光方位 / 仰角、独立面部主光、目影透射颜色以及 3D LUT 的曝光 / 对比度均可实时调节；**眼透、3D LUT、多级 Bloom、屏幕边缘光**属于合成器后期，按 `F12` 渲染后查看，或出过一帧图后拖动滑块实时刷新。如需物理，请在确认材质后使用 **MMD Tools 自带的物理面板（Build / Clean）**；使用「MMD 舞蹈 60fps」倍帧前请先 Clean Physics，倍帧后再在 60fps 下 Rebuild 并烘焙缓存。
+输出在 `.blend` 同目录的「仿ZZZ渲染输出」文件夹里：新工程、预览 PNG、配置验证报告，以及 `00/01/02` 几个回退点。出了问题随时能回到配置前。
 
-更详细的说明见 [快速开始](docs/快速开始.md) 和 [插件说明](zzz_mmd_toon/README.md)。
+## 效果在哪儿看
+
+- **3D 视图**看到的是基础着色；**眼透、LUT、Bloom、屏幕边缘光**属于合成器后期，要按 `F12` 渲染才能看到。出过一帧以后，拖滑块会实时刷新。
+- 描边粗细用「描边倍率」；画面反差不够用「角色 3D LUT 调色」里的对比度。
+- 要用物理：用 **MMD Tools 自带的物理面板**（Build / Clean），插件不接管物理。
+- 想给舞蹈上 60fps 倍帧：先用插件里的「MMD 舞蹈 60fps」工具，倍帧前先 Clean Physics。
+
+## 版本对比
+
+同一个角色、同一台相机、同一套灯光，只换插件版本：
+
+**挽昼（艾尔妲）**
+
+![挽昼 8 版本对比](docs/images/versions_wanzhou.jpg)
+
+**星见雅**
+
+![星见雅 8 版本对比](docs/images/versions_miyabi.jpg)
+
+左边 6 格是 Goo Engine 4.4.3 时代（v0.2–v0.7），右边 2 格是 Blender 5.3（v0.8 起）。图里能看出「发丝高光、脸部明暗、描边」这些是随着版本一步步成型的；v0.6.0 与 v0.7.0 是同一张图（v0.7 只是重构）。
+
+## 0.8.1 修了什么
+
+- **接触阴影**：改用近场 AO，下巴、领口、发梢下面的暗部更接近游戏了。强度在「Shade」面板调，设 0 就回到旧效果。
+- **投影更软**：阴影软化做成了端口，默认 2.0。
+- **带 `+` 的加法叠层**：耀嘉音的 `髮+` 之前被当成普通头发渲染，导致发黑、挡部件；现在会自动识别成叠加发光层，不再挡脸。
+- **叠层绑定**：克拉蕾的 `袜-金属+` 之前找不到对应 JSON，会卡在配置步骤；现在会继承同名底槽的绑定，一次点击就能过。
+- **配置更快**：同一角色重复配置时复用扫描结果，实测 33.2 秒 → 17.5 秒。
 
 ## 常见问题
 
-- **某个材质渲染成纯黑**：多半是法线朝内。保留原材质的槽插件会自动改用几何法线并提示，也可在游戏资源模式下为它指定对应 JSON。
-- **头发或裙摆背面消失 / 多出一层**：在该槽的「背面剔除」里切换「开」或「关」。
-- **调眼透 / LUT / Bloom 在 3D 视口没变化**：这些属于合成器后期，3D 视口不支持，请按 `F12` 渲染查看，出过一帧后拖动滑块即可实时刷新。
-- **缺少角色 JSON / 贴图资源**：直接勾选顶部的「**纯 PMX 免资源**」一键渲染。
-- **觉得画面不够有对比度 / 描边太细**：对比度在「角色 3D LUT 调色」里调；描边粗细用「描边倍率」。
+**「扫描」报错 / 选错目录？**
+目录要选到角色那套外观，里面通常有 `Materials` 和 `Textures` 两个文件夹；也可以直接选 `Materials`，插件会自动用上一级。不要选 PMX 自带的 `tex` 文件夹，也不要把多个角色混在一个目录里。
+
+**点一键配置，提示还有未映射的槽？**
+红色槽可以「保留 MMD 原材质」，也可以手动给它选 JSON。选过一次会记在资源目录的 `zzz_mapping.json` 里，下次扫描自动沿用。
+
+**某个槽一块纯黑？**
+多半是法线朝内。保留原材质的槽插件会自动改用几何法线；如果还黑，就在那一行指定对应 JSON，或者先保留原材质。
+
+**头发或裙摆背面消失 / 多出一层？**
+在那一行的「背面剔除」里切开关。
+
+**耀嘉音头发发黑、发箍消失？**
+0.8.1 已修（`髮+` 现在走加法叠层）。如果你在旧版本里手动把「髮+」设成过「保留 MMD 原材质」，这个选择会被记住，回映射表把它改回自动就好。
+
+**调了滑块，3D 视图没变化？**
+眼透、LUT、Bloom、边缘光都是合成器后期，3D 视图不显示，按 `F12` 看；出过一帧后拖滑块会实时刷新。
+
+**描边太细 / 太粗？**
+用「高级与回退」里的描边倍率。第一次配置前调好；配置完再改需要从 `00` 回退点重做。
+
+**没有资源，能用吗？**
+勾「纯 PMX 免资源」一键出图，效果比游戏资源模式弱，但能看。
 
 ## 已知限制
 
-- 只支持 Blender 5.3；Goo Engine 4.4 已停止维护（见上方「路线说明」）。
-- 一次只处理一个角色，同场景多角色计划在 v0.9 支持。
-- **部分角色的头发在 5.3 下仍有透明度问题**：已在耀嘉音（`Scarlet Rock` 外观）上复现，头发整体偏黑、发箍与耳饰缺失，原因仍在排查，修复前遇到可先保留该槽的 MMD 原材质。
-- 丝袜、武器与粒子 / FX 已完成接口与参数校准，实际视觉仍会随测试反馈继续微调。
-- 主流程针对《绝区零》角色设计与验证；「纯 PMX 免资源」模式兼容原神、星铁、鸣潮及通用 MMD 模型，但不保证所有第三方改模效果一致。
+- 只支持 Blender 5.3，Goo Engine 4.4 不再维护。
+- 一次只能配一个角色；同场多角色在 v0.9 计划里。
+- 主流程按《绝区零》角色设计；纯 PMX 模式兼容其它游戏和通用模型，但不保证每个第三方改模都完美——认不出的槽会保留 MMD 原材质并标红，不会乱配。
+- 丝袜、武器、粒子 / FX 的接口已经做好并校准过，实际观感还会随反馈继续调。
+
+## 版本路线
+
+- **v0.8（已完成）**：切到 Blender 5.3 原生 NPR 管线，合成器全链适配，新增丝袜 / 武器 / FX 三类材质。
+- **v0.8.1（当前）**：接触阴影、投影软化、加法叠层修复、配置提速。
+- **v0.9（计划）**：多角色同场。
+- **v1.0（计划）**：Blender 5.3 正式版收口，彻底移除 Goo 旧后端代码。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `zzz_mmd_toon/` | 插件运行时代码与内置通用资产（4 脸部 SDF + 16 公共 MatCap） |
-| `build_release.py` | 打包脚本，按封闭白名单生成安装包与 manifest 到 `dist/` |
-| `release.py` | 版本号同步与 GitHub 发布辅助脚本 |
-| `docs/` | `CONTRACT.md` 设计约定，`ROADMAP.md` 迭代路线图，`快速开始.md` 使用说明 |
+| `zzz_mmd_toon/` | 插件运行时代码与内置资产（4 张通用脸部 SDF、16 张公共 MatCap） |
+| `build_release.py` | 打包脚本，按白名单生成安装包到 `dist/` |
+| `release.py` | 版本号同步与发布辅助 |
+| `docs/` | 设计约定、路线图、快速开始 |
 | `tests/unit/` | 纯 Python 单元测试 |
-| `tests/blender/` | 需要 Blender 的集成测试 |
-| `tests/tools/` | 辅助诊断与性能采样脚本 |
-
-## 实现概览
-
-| 部分 | 做法 |
-|---|---|
-| 着色 | `toon_build_npr53.py` 运行时构建 `ZZZ_Toon_Core`，`toon_surface.py` 接入材质；三个节点组由所有材质共享 |
-| 描边 | `outline_geometry.py` 生成壳，`toon_outline.py` 的 `WIDTH_K` 决定粗细，宽度由 `Frame Scale` 驱动 |
-| 边缘光与后期 | `ZZZ_Toon_Core` 写 `Rim` / `Eye` / `Eyebrow` / `Hair` AOV，`compositor_post.py` 与 `renderer_rim.py` 组合眼透、3D LUT、屏幕边缘光与多级 Bloom |
-| 光与头部朝向 | `light_head.py` 的 `ZZZ_LightHead` 将光向、光色与头部坐标系写成点属性供着色器读取 |
-| 舞台与倍帧 | `stage.py` / `stage_presets.py` 生成程序化舞台、构图相机与灯光氛围；`motion_60fps.py` 执行可逆 30→60fps 倍帧 |
-| 渲染场景 | `renderer*.py` 纯代码建立相机、Sun、头部空物体、World、双 ViewLayer 与合成器，不内嵌 `.blend` |
+| `tests/blender/` | 需要 Blender 的集成测试与版本对比渲染 |
 
 ## 开发与测试
 
@@ -112,37 +141,32 @@
 # 单元测试
 python -m unittest discover -s tests/unit -p "test_*.py"
 
-# 检查打包清单，然后构建 ZIP
+# 检查打包清单并生成安装包
 python build_release.py --check
 python build_release.py
 ```
 
-集成测试需要 Blender 5.3，并配置 `tests/fixtures.json`：
+Blender 端的集成测试需要先配好 `tests/fixtures.json`：
 
 ```bash
 cp tests/fixtures.example.json tests/fixtures.json
-export ZZZ_MMD_TOOLS_PARENT=/path/to/extensions/user_default   # 含 mmd_tools 的目录
-export ZZZ_E2E_IGNORE_SAVED_MAPPING=1   # 忽略机器上已保存的手动映射，按自动解析验收
+export ZZZ_MMD_TOOLS_PARENT=/path/to/extensions/user_default
+export ZZZ_E2E_IGNORE_SAVED_MAPPING=1
 
-# v0.8+ 的 5.3 端到端：导入 PMX → 配置 → 真渲染 → 校验报告 / AOV / 节点端口
+# 5.3 端到端：导入 PMX → 配置 → 真渲染 → 校验报告 / AOV / 节点端口
 blender --factory-startup -b --python tests/blender/blender_53_e2e.py -- astra
-
-# 版本对比特写（同一角色同一机位，仅替换插件版本；ZZZ_PLUGIN_ROOT 指向该版本源码树）
-blender --factory-startup -b --python tests/blender/render_version_closeup.py -- wanzhou v0.8.1 out.png
 ```
 
-`tests/blender/` 里其余脚本（`blender_universal.py`、`blender_zip_install.py` 等）是 **Goo Engine 4.4.3 时代**的集成套件，会硬性检查 `'Goo' in bpy.app.version_string`；在 5.3 上运行会直接失败，请改用上面的 `blender_53_e2e.py`。
-
-运行 Blender 测试时需加 `--factory-startup`，避免已安装插件与源码冲突。
+`tests/blender/` 里其余脚本是 Goo Engine 4.4.3 时代的套件（会检查 Goo 版本串），在 5.3 上跑不了，请用上面的 `blender_53_e2e.py`。
 
 ## 许可
 
-- 插件代码（`zzz_mmd_toon/`、`build_release.py`、`tests/`）以 **GPL-3.0-or-later** 发布，全文见 [LICENSE](LICENSE)。
-- Toon 着色器节点组（`ZZZ_Toon_Core`、`ZZZ_Toon_Maps`、`ZZZ_Toon_Outline`）另以 **CC BY 4.0** 发布，见 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。插件里的 `toon_*.py` 是其代码生成版本，随插件按 GPL 分发。
-- 「绝区零」及相关名称、角色和美术资源的权利归其权利人所有。
+- 插件代码（`zzz_mmd_toon/`、`build_release.py`、`tests/`）按 **GPL-3.0-or-later** 发布，全文见 [LICENSE](LICENSE)。
+- Toon 着色器节点组（`ZZZ_Toon_Core` / `ZZZ_Toon_Maps` / `ZZZ_Toon_Outline`）另以 **CC BY 4.0** 发布，见 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+- 「绝区零」及相关名称、角色、美术资源归其权利人所有。
 
 ## 开发方式
 
-本插件的代码、测试与文档由 [dsh（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 及 Antigravity（Gemini）驱动的 AI 编程代理完成，作者负责需求、方向与验收。
+代码、测试与文档由 [dsh（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 和 Antigravity（Gemini）驱动的 AI 编程代理协助完成，作者负责需求、方向与验收。
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

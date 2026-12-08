@@ -34,6 +34,8 @@
 - **v0.9｜多人同场渲染支持**：解除“单工程单角色”限制，支持多角色同台独立配置、数据隔离与统一打光/合拍渲染。
 - **v1.0｜Blender 5.3 正式版完美适配**：完成全流程兼容、性能与回归验证闭环，正式脱离 Goo Engine 依赖，在官方普通分支 Blender 5.3 上开箱即用。
 
+完整的架构解耦清单、Goo 节点替换方案与各版本验收标准见 [详细迭代路线图（docs/ROADMAP.md）](docs/ROADMAP.md)。
+
 ## 特性
 
 - **双模式支持（游戏资源 / 纯 PMX 免资源）**：默认按材质匹配游戏 JSON 与贴图，证据不足的槽在「材质映射」列表顶部标红并保留 MMD 原材质（手选结果保存于 `zzz_mapping.json`）；无解包资源时可勾选「纯 PMX 免资源」，自动识别 6 类质感与数学 Face SDF / 3D 椭球光照（兼容绝区零、原神、星铁、鸣潮及通用 MMD 模型）。
@@ -91,7 +93,7 @@
 | `zzz_mmd_toon/` | 插件运行时代码与内置通用资产（4 脸部 SDF + 16 公共 MatCap） |
 | `build_release.py` | 打包脚本，按封闭白名单生成安装包与 manifest 到 `dist/` |
 | `release.py` | 版本号同步与 GitHub 发布辅助脚本 |
-| `docs/` | `CONTRACT.md` 设计约定，`快速开始.md` 使用说明 |
+| `docs/` | `CONTRACT.md` 设计约定，`ROADMAP.md` v0.7–v1.0 迭代路线图，`快速开始.md` 使用说明 |
 | `tests/unit/` | 纯 Python 单元测试 |
 | `tests/blender/` | 需要 Goo Engine 的集成测试 |
 | `tests/tools/` | 辅助诊断与性能采样脚本 |

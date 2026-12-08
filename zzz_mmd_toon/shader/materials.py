@@ -314,107 +314,6 @@ def _texture(tree, md, key, colorspace, uv, diagnostics, paths, new_images, loca
     return node
 
 
-def _apply_hair_game_look(tree, core, md, diagnostics):
-    """Use the game's hair sheen parameters instead of a bare albedo.
-
-    ZZZ hair is three layers: dark albedo + blue Fresnel edge (_FresnelColor ~ (0,0.2,1.6))
-    + MatCap ribbon sheen (_MatCapAlphaBurst ~0.3). Our shader ignored all of them, so hair
-    stayed grey-brown no matter the light.  Feed them into Rim/Spec/MatCap/Hair Spec."""
-    def rgb(key):
-        value = md.get(key)
-        if value is None:
-            return None
-        try:
-            seq = tuple(float(v) for v in value)
-        except (TypeError, ValueError):
-            return None
-        if len(seq) < 3:
-            return None
-        return (seq[0], seq[1], seq[2], 1.0)
-    fresnel = rgb('_FresnelColor')
-    if fresnel is not None and 'Rim Color' in core.inputs:
-        socket = core.inputs['Rim Color']
-        for link in list(socket.links):
-            tree.links.remove(link)
-        socket.default_value = fresnel
-        diagnostics.setdefault('parameters', {})['ZZZ_Toon.RimColor'] = {
-            'source': 'hair _FresnelColor',
-            'value': list(fresnel[:3]),
-        }
-    if 'Rim Strength' in core.inputs:
-        rim = core.inputs['Rim Strength']
-        for link in list(rim.links):
-            tree.links.remove(link)
-        rim.default_value = 0.18
-        pure = core.inputs.get('Rim Pure')
-        if pure is not None:
-            for link in list(pure.links):
-                tree.links.remove(link)
-            pure.default_value = 0.0
-
-    if 'Rim Width' in core.inputs:
-        rw = core.inputs['Rim Width']
-        for link in list(rw.links):
-            tree.links.remove(link)
-        rw.default_value = 1.2
-
-    detail = rgb('_DetailColor')
-    if detail is not None and 'Spec Color' in core.inputs:
-        socket = core.inputs['Spec Color']
-        for link in list(socket.links):
-            tree.links.remove(link)
-        socket.default_value = detail
-    spec = md.get('_SpecIntensity')
-    if spec is not None and 'Hair Spec' in core.inputs:
-        try:
-            core.inputs['Hair Spec'].default_value = 0.0  # 游戏发丝高光在 Blender 里会变成硬紫边
-        except (TypeError, ValueError):
-            pass
-    if 'Spec Mask' in core.inputs:
-        sm = core.inputs['Spec Mask']
-        for link in list(sm.links):
-            tree.links.remove(link)
-        sm.default_value = 0.0
-
-    # 头发底色微调（通用）：用材质自己的 _DetailColor 色度，把 albedo 往游戏发色方向
-    # 轻推一档；没有 DetailColor 就不动。星见雅是冷蓝，金发/银发角色会自然得到偏暖的
-    # 结果，不会一刀切。
-    chroma = rgb('_DetailColor')
-    socket = core.inputs.get('Base Color')
-    if chroma is not None and socket is not None and socket.links:
-        mean = (chroma[0] + chroma[1] + chroma[2]) / 3.0
-        if mean > 1e-4:
-            strength = 0.18
-            tinted = tuple(max(0.6, min(1.6, 1.0 + strength * (chroma[i] / mean - 1.0))) for i in range(3))
-            source = socket.links[0].from_socket
-            node = tree.nodes.new('ShaderNodeMixRGB')
-            node.blend_type = 'MULTIPLY'
-            node.inputs['Fac'].default_value = 1.0
-            node.inputs['Color2'].default_value = tinted + (1.0,)
-            node.label = 'Hair Chroma Tint'
-            tree.links.new(source, node.inputs['Color1'])
-            tree.links.new(node.outputs['Color'], socket)
-            diagnostics.setdefault('parameters', {})['ZZZ_Toon.HairTint'] = {
-                'source': 'hair _DetailColor chroma x0.35',
-                'value': [round(v, 3) for v in tinted],
-            }
-
-    burst = 0.0
-    for key in ('_MatCapAlphaBurst', '_MatCapAlphaBurst2', '_MatCapAlphaBurst3', '_MatCapAlphaBurst4', '_MatCapAlphaBurst5'):
-        value = md.get(key)
-        try:
-            burst = max(burst, float(value))
-        except (TypeError, ValueError):
-            pass
-    if burst > 0.0 and 'MatCap Alpha' in core.inputs:
-        socket = core.inputs['MatCap Alpha']
-        for link in list(socket.links):
-            tree.links.remove(link)
-        # MatCap on hair shows as a hard purple band in Blender (the game masks it with the
-        # hair-spec ramp we do not have), so keep it off until a real hair spec pass.
-        socket.default_value = 0.0
-
-
 def _apply_highlight_gain(tree, core, role, diagnostics):
     """Pin the MatCap highlight to a dimmer constant so the fabric stops looking wet.
 
@@ -424,7 +323,7 @@ def _apply_highlight_gain(tree, core, role, diagnostics):
     socket = core.inputs.get('MatCap Alpha')
     if socket is None:
         return
-    value = 0.35 if role == 'hair' else 0.10
+    value = 0.0 if role == 'hair' else 0.10
     for link in list(socket.links):
         tree.links.remove(link)
     socket.default_value = value
@@ -747,8 +646,6 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         )
         if role in _BODY_ROLES:
             _apply_highlight_gain(tree, core, role, diagnostics)
-        if role == "hair":
-            _apply_hair_game_look(tree, core, md, diagnostics)
         if role == "stocking":
             _stocking_opaque_look(tree, core, diagnostics)
         diagnostics["transparent"] = transparent or role == "fx"

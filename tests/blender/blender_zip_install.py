@@ -577,8 +577,11 @@ def execute(args, output, scripts, report, protected):
     addon = importlib.import_module(PACKAGE)
     workflow, validation, adapter, renderer, ui = (importlib.import_module(PACKAGE + '.' + name)
                                                  for name in ('workflow', 'core.validation', 'mmd.mmd_adapter', 'scene.renderer', 'ui'))
-    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 8, 1)
-          and workflow.VERSION == '0.8.1', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
+    # Compare against the shipped version instead of a hard-coded tag, so this legacy
+    # Goo-era suite does not need editing on every release.
+    vendor_version = tuple(int(part) for part in workflow.VERSION.split('.'))
+    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == vendor_version,
+          {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
     default_bundle(report, addon, renderer, ui, installed, expected, 'first_enable')
     module_origins(report, installed, expected, 'first_enable')
     enable_native_mmd(report, protected, adapter)

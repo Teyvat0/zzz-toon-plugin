@@ -352,6 +352,12 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
                 tree.links.remove(link)
             pure.default_value = 0.0
 
+    if 'Rim Width' in core.inputs:
+        rw = core.inputs['Rim Width']
+        for link in list(rw.links):
+            tree.links.remove(link)
+        rw.default_value = 1.2
+
     detail = rgb('_DetailColor')
     if detail is not None and 'Spec Color' in core.inputs:
         socket = core.inputs['Spec Color']
@@ -369,6 +375,19 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
         for link in list(sm.links):
             tree.links.remove(link)
         sm.default_value = 0.0
+
+    # 游戏头发底色偏冷（游戏截图发色 B-R ≈ 12），我们的 albedo 是中性灰，
+    # 暖光下就会发黄绿。这里按 _DetailColor 的方向做一次冷色乘算。
+    socket = core.inputs.get('Base Color')
+    if socket is not None and socket.links:
+        source = socket.links[0].from_socket
+        tint = tree.nodes.new('ShaderNodeMixRGB')
+        tint.blend_type = 'MULTIPLY'
+        tint.inputs['Fac'].default_value = 1.0
+        tint.inputs['Color2'].default_value = (0.82, 0.96, 1.22, 1.0)
+        tint.label = 'Hair Cool Albedo Tint'
+        tree.links.new(source, tint.inputs['Color1'])
+        tree.links.new(tint.outputs['Color'], socket)
 
     burst = 0.0
     for key in ('_MatCapAlphaBurst', '_MatCapAlphaBurst2', '_MatCapAlphaBurst3', '_MatCapAlphaBurst4', '_MatCapAlphaBurst5'):

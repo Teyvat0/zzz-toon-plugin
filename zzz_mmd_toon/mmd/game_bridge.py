@@ -244,6 +244,16 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         else:
             _, outline_shader = _copy_graph(outline, owner, destination=group, prefix='ZZZ_Outline_')
             hull = group.nodes.get('ZZZ_Outline_OutlineShader')   # darken the line on dark materials (see toon_outline.DARK_K)
+            if hull is not None and role == 'hair':
+                # 游戏头发 _OutlineColor 是粉色 (1,0.505,0.505)，转换后描边发紫；
+                # 头发轮廓统一压成近黑冷色，避免紫边。
+                for _i in range(1, 6):
+                    _sock = hull.inputs.get('OutlineColor' + (str(_i) if _i > 1 else ''))
+                    if _sock is None:
+                        continue
+                    for _link in list(_sock.links):
+                        group.links.remove(_link)
+                    _sock.default_value = (0.10, 0.10, 0.13, 1.0)
             if hull is not None and 'Base Color' in hull.inputs:
                 group.links.new(base_tint.outputs[0], hull.inputs['Base Color'])
             # FlipFaces produces an inverted hull. Cull only the hull's backfaces;

@@ -9,6 +9,16 @@ from .toon_lib import G
 from . import toon_build, toon_build_npr53, toon_maps
 
 VERSION = '11'
+ADDITIVE_OVERLAY_MARK = '+'
+
+
+def is_additive_overlay(name):
+    """MMD/ZZZ rips mark additive overlay passes with a trailing '+' (e.g. 髮+).
+
+    Such a layer must not be shaded as an opaque surface: it would cover the hair
+    behind it and hide accessories. Those slots go through Additive Mode instead.
+    """
+    return str(name or '').strip().endswith(ADDITIVE_OVERLAY_MARK)
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.08, 1.15
@@ -321,13 +331,16 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
     elif role == 'fx':
         if tex.get('main') and not am.inputs[1].is_linked:
             g.L(tex['main'].outputs['Alpha'], am.inputs[1])
-        if 'Additive Mode' in core.inputs:
-            core.inputs['Additive Mode'].default_value = 1.0 if additive else 0.0
         core.inputs['Rim Strength'].default_value = 0.0
         core.inputs['Rim AOV Strength'].default_value = 0.0
         core.inputs['Tone Curve'].default_value = 0.0
         if float(p.get('Emission', 0.0)) <= 0.5:
             g.L(tint.outputs[0], core.inputs['Emission Color'])
             core.inputs['Emission Strength'].default_value = 1.35 if additive else 0.85
+    if additive:
+        # Additive overlay: fx slots and '+'-named MMD layers such as 髮+ add light instead of covering.
+        core.inputs['Additive Mode'].default_value = 1.0
+        core.inputs['Rim Strength'].default_value = 0.0
+        core.inputs['Rim AOV Strength'].default_value = 0.0
     if dom == 3:
         wire_caps(tree, core, maps, caps)

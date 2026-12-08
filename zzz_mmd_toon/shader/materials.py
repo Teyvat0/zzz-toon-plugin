@@ -586,7 +586,8 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             tex["eye_color"] = _texture(tree, md, "_EyeColorMap", "sRGB", uv, diagnostics,
                                         paths, new_images, (-1100, -250))
         transparent = bool(transparent) and role in _BODY_ROLES and role != "hair"
-        is_additive = (role == "fx" and float(md.get("_DstBlend", 0.0) or 0.0) == 1.0)
+        is_additive = ((role == "fx" and float(md.get("_DstBlend", 0.0) or 0.0) == 1.0)
+                       or toon_surface.is_additive_overlay(name))
         toon_surface.wire(
             tree, core, maps, role, tex, p, color, alpha, caps,
             transparent=(transparent or role == "fx"),
@@ -594,6 +595,18 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         )
         diagnostics["transparent"] = transparent or role == "fx"
         diagnostics["additive"] = is_additive
+        if is_additive:
+            # Additive overlay (e.g. 髮+ or fx): must not render as an opaque surface or cast shadow.
+            backend.apply_surface_render_state(surface, "BLEND", surface.use_backface_culling, screen_refraction=False)
+            if hasattr(surface, "use_transparent_shadow"):
+                surface.use_transparent_shadow = False
+            if hasattr(surface, "shadow_method"):
+                surface.shadow_method = "NONE"
+            if role != "fx":
+                diagnostics["limits"].append(
+                    "Additive overlay slot (trailing '+' in the PMX material name): rendered through "
+                    "Additive Mode with BLEND, no shadow, no painted-alpha opacity."
+                )
         if transparent:
             diagnostics["limits"].append(
                 "Transparent slot: opacity = live material Alpha x painted D.alpha "
@@ -650,7 +663,12 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         else:
             _set(outline_shader, "OtherDataTex", (1.0, 0.0, 0.0, 1.0), diagnostics,
                  "non-body fixed material id 0; no accidental Face SDF as M")
-        ot.links.new(outline_shader.outputs["Shader"], out.inputs["Surface"])
+        if is_additive:
+            # Additive overlay passes have no outline of their own; keep a transparent hull.
+            ot.nodes.new("ShaderNodeBsdfTransparent")
+            ot.links.new([n for n in ot.nodes if n.bl_idname == "ShaderNodeBsdfTransparent"][0].outputs[0], out.inputs["Surface"])
+        else:
+            ot.links.new(outline_shader.outputs["Shader"], out.inputs["Surface"])
         backend.apply_surface_render_state(outline, "OPAQUE", True, screen_refraction=False)
         diagnostics["outline_policy"] = {
             "independent_palette_applied": False,

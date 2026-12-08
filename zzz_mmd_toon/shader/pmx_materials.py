@@ -524,7 +524,8 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
     )
     is_additive_slot = bool(
         (role == 'fx' and row.get('fx_additive', True))
-        or (row.get('role') in {'body', 'wing'} and (
+        or toon_surface.is_additive_overlay(row.get('name', ''))
+        or (row.get('role') in {'body', 'wing', 'hair'} and (
             '+' in str(row.get('name', '')) or (row.get('alpha_range') and row['alpha_range'][1] <= 0.45)
         ))
     )
@@ -614,6 +615,10 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             core.inputs['Tone Curve'].default_value = float(preset.get('ToneCurve', 0.0))
             if float(preset.get('EmissionStrength', 0.0)) > 0.0:
                 core.inputs['Emission Strength'].default_value = float(preset['EmissionStrength'] if is_additive_slot else 0.85)
+        if is_additive_slot and role != 'fx':
+            core.inputs['Additive Mode'].default_value = 1.0
+            core.inputs['Rim Strength'].default_value = 0.0
+            core.inputs['Rim AOV Strength'].default_value = 0.0
 
         face_mode_used = 'NONE'
         custom_sdf_path = str(row.get('face_sdf_path') or '').strip()
@@ -745,14 +750,16 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         cull_flag = False if role in (_OPAQUE_DOUBLE_ROLES | _BLEND_DOUBLE_ROLES) else (not native_double)
         if role in _OPAQUE_DOUBLE_ROLES:
             blend_mode = 'OPAQUE'
+        elif is_additive_slot:
+            blend_mode = 'BLEND'
         elif role in _BLEND_DOUBLE_ROLES:
             blend_mode = 'BLEND'
         else:
             blend_mode = 'HASHED'
         backend.apply_surface_render_state(surface, blend_mode, cull_flag, screen_refraction=False)
         if hasattr(surface, 'use_transparent_shadow'):
-            surface.use_transparent_shadow = (role != 'fx')
-        if role == 'fx' and hasattr(surface, 'shadow_method'):
+            surface.use_transparent_shadow = (role != 'fx' and not is_additive_slot)
+        if (role == 'fx' or is_additive_slot) and hasattr(surface, 'shadow_method'):
             surface.shadow_method = 'NONE'
 
         # 描边构造材质
@@ -774,7 +781,12 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         pal_lin = (*_srgb_to_linear(preset['OutlinePalette']), 1.0)
         for i in range(1, 6):
             o_grp.inputs['OutlineColor' + (str(i) if i > 1 else '')].default_value = pal_lin
-        ot.links.new(o_grp.outputs['Shader'], o_out.inputs['Surface'])
+        if is_additive_slot:
+            # Additive overlay passes have no outline of their own; keep a transparent hull.
+            ot.nodes.new('ShaderNodeBsdfTransparent')
+            ot.links.new([n for n in ot.nodes if n.bl_idname == 'ShaderNodeBsdfTransparent'][0].outputs[0], o_out.inputs['Surface'])
+        else:
+            ot.links.new(o_grp.outputs['Shader'], o_out.inputs['Surface'])
         backend.apply_surface_render_state(outline, 'OPAQUE', True, screen_refraction=False)
 
         for mat in (surface, outline):

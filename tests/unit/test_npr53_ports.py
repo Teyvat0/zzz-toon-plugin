@@ -19,7 +19,7 @@ EXPECTED = {
     '_ZZZ53_07_ShadePalette': (5, 3),
     '_ZZZ53_08_ToonBands': (12, 2),
     '_ZZZ53_09_Specular': (19, 2),
-    '_ZZZ53_10_FresnelRim': (12, 2),
+    '_ZZZ53_10_FresnelRim': (13, 2),
     '_ZZZ53_12_GradeEmission': (9, 2),
     '_ZZZ53_13_OutputAOV': (17, 6),
 }
@@ -48,7 +48,7 @@ class PortContract(unittest.TestCase):
 
     def test_core_input_count_and_new_knobs(self):
         rows = _core_inputs()
-        self.assertEqual(len(rows), 77)
+        self.assertEqual(len(rows), 78)
         names = [name for _, name in rows]
         for knob in ('Contact Strength', 'Shadow Softness'):
             self.assertIn(knob, names)

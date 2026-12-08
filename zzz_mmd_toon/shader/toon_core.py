@@ -54,6 +54,7 @@ INPUTS = [
     ('Rim', 'Rim Strength', F, 0.18, 0, 2),
     ('Rim', 'Rim Width', F, 0.6, 0, 5),
     ('Rim', 'Rim Color', C, (1, 1, 1, 1), 0, 1),
+    ('Rim', 'Rim Pure', F, 0.0, 0, 1),   # 1 = rim colour is added as-is (hair fresnel), 0 = rim is multiplied by albedo
     ('Rim', 'Rim AOV Strength', F, 0.18, 0, 4),   # colour handed to the compositor's screen-space rim (soft, lit side only); 0 = off
     ('Face', 'Face SDF', F, 0.5, 0, 1),
     ('Face', 'Face SDF Mirror', F, 0.5, 0, 1),

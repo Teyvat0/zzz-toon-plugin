@@ -619,6 +619,7 @@ def _build_fresnel_rim(suffix, reuse_existing):
             ('Rim Strength', F, 0.18),
             ('Rim Width', F, 0.6),
             ('Rim Color', C, WHITE),
+            ('Rim Pure', F, 0.0),
         ],
         outputs=[('Shaded', C), ('Rim Tint', C)],
     )
@@ -638,7 +639,8 @@ def _build_fresnel_rim(suffix, reuse_existing):
 
     g.parent_frame = fr_mix
     gi_m = g.sub_input(label='Composite Inputs')
-    rimt = g.vmath('MULTIPLY', gi_m.outputs['Rim Color'], gi_m.outputs['Base Color'], label='Rim Tint = Rim x Albedo').outputs[0]
+    rim_mul = g.vmath('MULTIPLY', gi_m.outputs['Rim Color'], gi_m.outputs['Base Color'], label='Rim Tint = Rim x Albedo').outputs[0]
+    rimt = g.mix(gi_m.outputs['Rim Pure'], rim_mul, gi_m.outputs['Rim Color'], label='Rim Pure (hair fresnel)')
     rimc = g.vmath('MULTIPLY', rimt, g.math('MULTIPLY', rim_mask, gi_m.outputs['Rim Strength'])).outputs[0]
     has_mc = g.math('MULTIPLY', gi_m.outputs['MatCap Alpha'], 3.0, clamp=True, label='Has MatCap')
     darken_scale = g.math('MULTIPLY_ADD', has_mc, 0.65, 0.35, label='Metal Darken Scale')

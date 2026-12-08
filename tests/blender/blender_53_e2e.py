@@ -137,7 +137,7 @@ def main():
 
     core = bpy.data.node_groups.get('ZZZ_Toon_Core')
     check('core_group', core is not None)
-    check('core_inputs_77', len([i for i in core.interface.items_tree if i.item_type == 'SOCKET' and i.in_out == 'INPUT']) == 77)
+    check('core_inputs_78', len([i for i in core.interface.items_tree if i.item_type == 'SOCKET' and i.in_out == 'INPUT']) == 78)
     ao = [n for n in bpy.data.node_groups['_ZZZ53_03_ContactShadow'].nodes if n.bl_idname == 'ShaderNodeAmbientOcclusion'] if bpy.data.node_groups.get('_ZZZ53_03_ContactShadow') else []
     check('contact_ao_node', len(ao) == 1)
 

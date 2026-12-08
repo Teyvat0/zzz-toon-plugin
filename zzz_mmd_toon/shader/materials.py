@@ -345,7 +345,12 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
         rim = core.inputs['Rim Strength']
         for link in list(rim.links):
             tree.links.remove(link)
-        rim.default_value = 0.45
+        rim.default_value = 0.18
+        pure = core.inputs.get('Rim Pure')
+        if pure is not None:
+            for link in list(pure.links):
+                tree.links.remove(link)
+            pure.default_value = 0.0
 
     detail = rgb('_DetailColor')
     if detail is not None and 'Spec Color' in core.inputs:
@@ -356,9 +361,15 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
     spec = md.get('_SpecIntensity')
     if spec is not None and 'Hair Spec' in core.inputs:
         try:
-            core.inputs['Hair Spec'].default_value = max(0.0, min(1.0, float(spec) * 2.0))
+            core.inputs['Hair Spec'].default_value = 0.0  # 游戏发丝高光在 Blender 里会变成硬紫边
         except (TypeError, ValueError):
             pass
+    if 'Spec Mask' in core.inputs:
+        sm = core.inputs['Spec Mask']
+        for link in list(sm.links):
+            tree.links.remove(link)
+        sm.default_value = 0.0
+
     burst = 0.0
     for key in ('_MatCapAlphaBurst', '_MatCapAlphaBurst2', '_MatCapAlphaBurst3', '_MatCapAlphaBurst4', '_MatCapAlphaBurst5'):
         value = md.get(key)
@@ -370,7 +381,9 @@ def _apply_hair_game_look(tree, core, md, diagnostics):
         socket = core.inputs['MatCap Alpha']
         for link in list(socket.links):
             tree.links.remove(link)
-        socket.default_value = min(0.5, burst)
+        # MatCap on hair shows as a hard purple band in Blender (the game masks it with the
+        # hair-spec ramp we do not have), so keep it off until a real hair spec pass.
+        socket.default_value = 0.0
 
 
 def _apply_highlight_gain(tree, core, role, diagnostics):

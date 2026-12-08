@@ -94,7 +94,38 @@ def _manual_closeup(scene):
     return 'preset-equivalent-fallback'
 
 
+def apply_camera_json(scene, path):
+    """Apply a full camera world matrix dumped from the newest version's CLOSEUP preset.
+
+    Old versions compute their own framing (or none), so a fixed matrix is the only
+    way to compare identical crops across the Goo era and 5.3."""
+    import json as _json
+    from mathutils import Matrix
+    data = _json.loads(Path(path).read_text(encoding='utf-8'))
+    cam = scene.camera
+    if cam is None:
+        raise RuntimeError('configured scene has no camera')
+    rows = [data['matrix_world'][i * 4:(i + 1) * 4] for i in range(4)]
+    cam.matrix_world = Matrix(rows)
+    cam.data.lens = float(data.get('lens', 85.0))
+    if 'sensor_width' in data:
+        cam.data.sensor_width = float(data['sensor_width'])
+    if hasattr(cam.data, 'dof') and hasattr(cam.data.dof, 'use_dof'):
+        cam.data.dof.use_dof = False
+    scene.render.resolution_x = scene.render.resolution_y = RENDER_SIZE
+    scene.render.resolution_percentage = 100
+    for axis in ('pixel_aspect_x', 'pixel_aspect_y'):
+        if hasattr(scene.render, axis):
+            setattr(scene.render, axis, 1.0)
+    head, _ = _head(scene)
+    dist = (cam.matrix_world.translation - head).length if head is not None else None
+    return 'camera-json', dist
+
+
 def apply_closeup(scene):
+    camera_json = os.environ.get('ZZZ_CAMERA_JSON')
+    if camera_json and Path(camera_json).is_file():
+        return apply_camera_json(scene, camera_json)
     """Use the add-on's own 面部特写 preset (CLOSEUP) so versions stay comparable."""
     settings = scene.zzz_toon
     _set(settings, 'framing_preset', 'CLOSEUP')

@@ -352,10 +352,7 @@ def _stocking_opaque_look(tree, core, diagnostics):
         ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
         ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
     )
-    # Eff_Matcap_Socks 自带一条竖向高光带，屏幕上投影到腿上就是「一溜竖线」；
-    # 换成均匀的环境光泽，保留亮度、去掉条带（对所有角色的袜子一视同仁）。
-    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0),
-                                  ('MatCap', (0.39, 0.37, 0.35, 1.0)), ('MatCap Alpha', 0.12)):
+    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.08)):
         socket = core.inputs.get(name)
         if socket is None:
             continue
@@ -364,7 +361,7 @@ def _stocking_opaque_look(tree, core, diagnostics):
         socket.default_value = value
     diagnostics.setdefault('parameters', {})['ZZZ_Toon.Stocking'] = {
         'source': 'stocking game look: opaque dark fabric (HoyoToon reference palette)',
-        'value': 'no sheer, purify 0, uniform matcap 0.12',
+        'value': 'no sheer, purify 0, matcap 0.08',
     }
 
 

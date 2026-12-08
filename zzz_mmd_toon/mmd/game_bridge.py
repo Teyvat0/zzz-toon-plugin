@@ -253,7 +253,7 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
                         continue
                     for _link in list(_sock.links):
                         group.links.remove(_link)
-                    _sock.default_value = (0.10, 0.10, 0.13, 1.0)
+                    _sock.default_value = (0.09, 0.09, 0.09, 1.0)
             if hull is not None and 'Base Color' in hull.inputs:
                 group.links.new(base_tint.outputs[0], hull.inputs['Base Color'])
             # FlipFaces produces an inverted hull. Cull only the hull's backfaces;

@@ -712,7 +712,7 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             if role == 'hair':
                 # 游戏头发 _OutlineColor 是粉色 (1,0.505,0.505)，直接用在头
                 # 发上会得到紫/粉色描边；头发轮廓统一压成近黑的冷色。
-                value = (0.10, 0.10, 0.13, 1.0)
+                value = (0.09, 0.09, 0.09, 1.0)
             _set(outline_shader, socket, value,
                  diagnostics, "already-converted source color; NO second gamma conversion")
         if data_m is not None:

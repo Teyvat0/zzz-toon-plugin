@@ -265,6 +265,47 @@ def _apply_matcap_fallbacks(row, md, index):
             row.setdefault('switches', {})['matcap'] = True
 
 
+def _inherit_additive_overlay(rows):
+    """A '+'-suffixed MMD pass shares its base material's JSON identity.
+
+    Rips mark additive overlay passes with a trailing '+' (髮+, 袜-金属+). When the
+    base slot resolved and the overlay did not, inherit the base binding instead of
+    leaving the slot unmapped: the pass still renders through Additive Mode and keeps
+    its source D/Alpha. Evidence is the naming convention plus the same role, not a
+    geometry proof, so the row records that limit explicitly.
+    """
+    resolved = {}
+    for row in rows:
+        name = str(row.get('name') or '').strip()
+        if row.get('stem') and name:
+            resolved.setdefault(name, row)
+    for row in rows:
+        if row.get('stem'):
+            continue
+        name = str(row.get('name') or '').strip()
+        if not name.endswith('+'):
+            continue
+        donor = resolved.get(name[:-1])
+        if donor is None or donor.get('role') != row.get('role'):
+            continue
+        for key in ('stem', 'json_path', 'backend', 'resolution', 'unresolved', 'switches', 'confidence'):
+            if key in donor:
+                row[key] = donor[key]
+        row['texture_overrides'] = dict(donor.get('texture_overrides') or {})
+        row['preserve_source_texture'] = True
+        row['keep_original'] = False   # the overlay now has a binding; it is no longer an unmapped slot
+        unresolved = row.get('unresolved') or {}
+        row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in unresolved.values()))
+        row.pop('unresolved_reason', None)
+        row.setdefault('evidence', []).append(
+            '加法叠层（+）按同名底槽继承 JSON 身份：名称约定 + 同对象同角色；保留源 D/Alpha')
+        row.setdefault('warnings', []).append(
+            '该 + 叠层未做独立几何多重集证明；绑定来自同角色底槽的同名继承，渲染走 Additive Mode')
+        row['binding_evidence'] = {'schema': 'additive-overlay-name-inheritance.v1',
+                                   'donor_slot': donor.get('slot'), 'donor_stem': donor.get('stem')}
+    return rows
+
+
 def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     if mode == 'PMX_STYLIZED':
         from . import pmx_classify
@@ -630,4 +671,5 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     finally:
         for im in loaded:
             if bpy.data.images.get(im.name)==im:bpy.data.images.remove(im)
+    _inherit_additive_overlay(result['rows'])
     return result

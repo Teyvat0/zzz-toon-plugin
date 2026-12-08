@@ -79,11 +79,11 @@ zzz_mmd_toon/
 
 ### 2. 任务清单（Checklist）
 
-- [ ] **消除 3 组循环依赖**：抽离 `mapping/common.py`（解开 `auto_mapping ↔ pmx_classify`）、`scene/light_rig.py`（解开 `lighting ↔ stage`）、`mmd/mesh_ops.py`（解开 `mmd_adapter ↔ native_split`）。
-- [ ] **拆分巨型模块**：将 `ui.py`（1551L）按子面板拆入 `ui/`；将 `workflow.py`（589L）解耦为分阶段编排器；拆分 `auto_mapping.py` 的规则评分与几何叠层证明。
-- [ ] **引入 `core/capabilities.py` 能力探测**：替换 `renderer_scene.py:16`、`materials.py:79`、`toon_build.py:18`、`ui.py:947, 992` 的硬编码版本锁，输出结构化能力报告（`blender_version`、`has_goo_nodes`、`has_npr_nodes_53`、`has_mmd_tools`）。
-- [ ] **建立 `shader/backend.py` 抽象层**：把 `ShaderNodeShaderInfo` / `ShaderNodeScreenspaceInfo` 与 `Material.blend_method` 等 Goo/Legacy EEVEE 专属实现收口到 `shader/backend_goo44.py`。
-- [ ] **升级打包器 `build_release.py`**：支持递归扫描受控子包白名单，保持禁止外部绝对路径、禁止角色表、禁止旧模块回归检查不变。
+- [x] **消除 3 组循环依赖**：抽离 `mapping/common.py`（解开 `auto_mapping ↔ pmx_classify`）、`scene/light_rig.py`（解开 `lighting ↔ stage`）、`mmd/mesh_ops.py`（解开 `mmd_adapter ↔ native_split`）。
+- [x] **拆分巨型模块**：将 `ui.py`（1551L）按子面板拆入 `ui/`；将 `workflow.py`（589L）解耦为分阶段编排器；拆分 `auto_mapping.py` 的规则评分与几何叠层证明。
+- [x] **引入 `core/capabilities.py` 能力探测**：替换 `renderer_scene.py:16`、`materials.py:79`、`toon_build.py:18`、`ui.py:947, 992` 的硬编码版本锁，输出结构化能力报告（`blender_version`、`has_goo_nodes`、`has_npr_nodes_53`、`has_mmd_tools`）。
+- [x] **建立 `shader/backend.py` 抽象层**：把 `ShaderNodeShaderInfo` / `ShaderNodeScreenspaceInfo` 与 `Material.blend_method` 等 Goo/Legacy EEVEE 专属实现收口到 `shader/backend_goo44.py`。
+- [x] **升级打包器 `build_release.py`**：支持递归扫描受控子包白名单，保持禁止外部绝对路径、禁止角色表、禁止旧模块回归检查不变。
 
 ### 3. 验收门禁（DoD）
 - 内部依赖图零循环导入（静态 AST 检测通过）。

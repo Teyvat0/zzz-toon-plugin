@@ -10,7 +10,7 @@ import mmd_tools
 mmd_tools.register()
 bpy.ops.wm.open_mainfile(filepath=blend)
 from mmd_tools.core.model import Model, FnModel
-from zzz_mmd_toon import native_split, mmd_adapter
+from zzz_mmd_toon.mmd import mmd_adapter, native_split
 out = {'plugin_root': plugin_root, 'mmd_tools': getattr(mmd_tools, '__file__', '')}
 try:
     root = next(o for o in bpy.data.objects if o.mmd_type == 'ROOT')

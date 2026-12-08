@@ -1,6 +1,8 @@
 """Build the renderer scene from code: camera, sun, head empties, layers, world, compositor."""
 import re
 import bpy
+from ..core import capabilities
+from ..shader import backend as shader_backend
 from . import light_head, renderer_rim
 
 KEEP = ('Camera', 'Sun', 'HeadCenter', 'HeadForward', 'HeadRight')
@@ -13,9 +15,12 @@ def base(name):
 
 
 def preflight():
-    if bpy.app.version[:2] != (4, 4) or 'Goo' not in bpy.app.version_string:
-        raise RuntimeError('仿ZZZ渲染首版仅支持已验证的 Goo Engine 4.4；普通 Blender 不提供等效降级')
-    return {'version': bpy.app.version_string}
+    caps = capabilities.require_render_backend()
+    return {
+        'version': caps['version_string'],
+        'backend': caps['active_backend'],
+        'capabilities': caps,
+    }
 
 
 def _settings(scene):
@@ -24,11 +29,7 @@ def _settings(scene):
     r.use_sequencer, r.use_compositing, r.film_transparent = False, True, False
     r.image_settings.file_format, r.image_settings.color_mode = 'PNG', 'RGBA'
     scene.view_settings.view_transform = 'Standard'
-    for name in ('use_ssr', 'use_gtao', 'use_fast_gi', 'use_shadows', 'use_raytracing',
-                 'use_volume_custom_range'):
-        setattr(e, name, True)
-    e.use_bloom = False
-    e.fast_gi_quality = 0.
+    shader_backend.configure_eevee(scene, init_defaults=True)
     world = bpy.data.worlds.new('World'); world.use_nodes = True
     bg = next(n for n in world.node_tree.nodes if n.bl_idname == 'ShaderNodeBackground')
     bg.inputs[0].default_value = (0.050876, 0.050876, 0.050876, 1.); bg.inputs[1].default_value = 1.

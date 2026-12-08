@@ -22,12 +22,12 @@ if 'numpy' not in sys.modules:
         sys.modules['numpy'] = types.ModuleType('numpy')
         _ADDED_NUMPY_STUB = True
 
-from zzz_mmd_toon import normal_audit  # noqa: E402
+from zzz_mmd_toon.mmd import normal_audit  # noqa: E402
 
 if _ADDED_NUMPY_STUB:
     sys.modules.pop('numpy', None)
 
-from zzz_mmd_toon import validation  # noqa: E402
+from zzz_mmd_toon.core import validation  # noqa: E402
 
 
 class _FakeSocket:

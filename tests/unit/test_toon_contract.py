@@ -19,7 +19,7 @@ if 'bpy' not in sys.modules:
     bpy_stub.types = types.SimpleNamespace(NodeSocket=type('NodeSocket', (), {}))
     sys.modules['bpy'] = bpy_stub
 
-from zzz_mmd_toon import toon_core, toon_maps, toon_outline, toon_surface  # noqa: E402
+from zzz_mmd_toon.shader import toon_core, toon_maps, toon_outline, toon_surface  # noqa: E402
 
 
 class ToonContractTests(unittest.TestCase):
@@ -72,11 +72,11 @@ class ToonContractTests(unittest.TestCase):
         self.assertTrue(int(toon_surface.VERSION) >= 6)
         self.assertTrue(int(toon_outline.VERSION) >= 5)
         for mod_name in ('toon_lib.py', 'toon_core.py', 'toon_build.py', 'toon_maps.py', 'toon_outline.py', 'toon_surface.py'):
-            src = (ROOT / 'zzz_mmd_toon' / mod_name).read_text(encoding='utf-8')
+            src = (ROOT / 'zzz_mmd_toon' / 'shader' / mod_name).read_text(encoding='utf-8')
             compile(src, mod_name, 'exec')
 
     def test_materials_hair_aov_connects_hair_front_without_alpha_inversion(self):
-        src = (ROOT / 'zzz_mmd_toon' / 'materials.py').read_text(encoding='utf-8')
+        src = (ROOT / 'zzz_mmd_toon' / 'shader' / 'materials.py').read_text(encoding='utf-8')
         self.assertNotIn('Hair visibility = 1 - D.alpha', src)
         self.assertNotIn('Hair Front * (1 - D.alpha)', src)
         self.assertIn('_aov(tree, "Hair", source=core.outputs["Hair Front"]', src)

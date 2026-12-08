@@ -8,7 +8,8 @@ NEW strict authored-data baseline only after every comparison and Morph migratio
 import hashlib
 import struct
 import bpy
-from . import compat, mmd_adapter, validation
+from ..core import compat, validation
+from . import mesh_ops
 
 try:
     import numpy as np
@@ -212,7 +213,7 @@ def separate(context, rig, root, arm, meshes, materials, owner):
     """Check the installed MMD Tools first, then run the split; see _separate."""
     _STATE.update(operator_ran=False, mmd_tools='unknown')
     try:
-        module = mmd_adapter.native()[0]
+        module = mesh_ops.native()[0]
         _STATE['mmd_tools'] = compat.mmd_tools_version(module)
         # Fail before touching the scene when the installed operator lacks what we rely on.
         compat.separate_kwargs(bpy.ops.mmd_tools.separate_by_materials.get_rna_type().properties.keys())
@@ -386,8 +387,7 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
         migrations.append({'morph':name,'material':material.name,'mesh':candidates[0].data.name,'parts':len(candidates)})
     # Clear only native SDEF runtime caches (not keys, weights, drivers or bindings).
     import importlib
-    from .mmd_adapter import native
-    module,_=native();FnSDEF=importlib.import_module(module.__name__+'.core.sdef').FnSDEF
+    module, _ = mesh_ops.native(); FnSDEF = importlib.import_module(module.__name__ + '.core.sdef').FnSDEF
     FnSDEF.clear_cache()
     for ob in parts.values():
         for domain in records[int(ob[prefix])]['counts']:ob.data.attributes.remove(ob.data.attributes[prefix+'_'+domain])

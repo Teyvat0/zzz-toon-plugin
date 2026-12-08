@@ -28,10 +28,68 @@ def _source_version():
 
 
 VERSION = _source_version()
-MODULES = ('__init__', 'application', 'auto_mapping', 'compat', 'compositor_post', 'dependencies', 'game_bridge', 'light_head', 'lighting',
-           'materials', 'mmd_adapter', 'motion_60fps', 'normal_audit', 'native_split', 'outline_geometry', 'pmx_classify', 'pmx_materials', 'renderer',
-           'renderer_rim', 'renderer_scene', 'resources', 'stage', 'stage_presets', 'toon_build', 'toon_core', 'toon_lib', 'toon_maps', 'toon_outline',
-           'toon_surface', 'transaction', 'ui', 'ui_text', 'user_mapping', 'validation', 'workflow')
+MODULES = (
+    '__init__',
+    'application',
+    'workflow',
+    'core/__init__',
+    'core/capabilities',
+    'core/compat',
+    'core/constants',
+    'core/dependencies',
+    'core/hashing',
+    'core/queries',
+    'core/transaction',
+    'core/ui_hooks',
+    'core/validation',
+    'mapping/__init__',
+    'mapping/auto_mapping',
+    'mapping/common',
+    'mapping/overlay_proof',
+    'mapping/pmx_classify',
+    'mapping/resources',
+    'mapping/user_mapping',
+    'shader/__init__',
+    'shader/backend',
+    'shader/backend_goo44',
+    'shader/backend_npr53',
+    'shader/materials',
+    'shader/outline_geometry',
+    'shader/pmx_materials',
+    'shader/toon_build',
+    'shader/toon_core',
+    'shader/toon_lib',
+    'shader/toon_maps',
+    'shader/toon_outline',
+    'shader/toon_surface',
+    'mmd/__init__',
+    'mmd/game_bridge',
+    'mmd/mesh_ops',
+    'mmd/mmd_adapter',
+    'mmd/motion_60fps',
+    'mmd/native_split',
+    'mmd/normal_audit',
+    'scene/__init__',
+    'scene/compositor_post',
+    'scene/light_head',
+    'scene/light_rig',
+    'scene/lighting',
+    'scene/renderer',
+    'scene/renderer_rim',
+    'scene/renderer_scene',
+    'scene/stage',
+    'scene/stage_presets',
+    'ui/__init__',
+    'ui/live_tune',
+    'ui/operators_main',
+    'ui/operators_stage',
+    'ui/panels_main',
+    'ui/panels_mapping',
+    'ui/panels_stage',
+    'ui/state',
+    'ui/ui_text',
+)
+MODULE_SET = frozenset(MODULES)
 BUILTIN_ASSETS = (
     'assets/face_sdf/Female_Face_Lightmap.png',
     'assets/face_sdf/Female_Face_Lightmap_02.png',
@@ -49,7 +107,7 @@ BUILTIN_ASSETS = (
     'assets/matcap/Eff_MatCap_091.png',
     'assets/matcap/Eff_Matcap_047.png',
     'assets/matcap/Eff_MatCap_027.png',
-    'assets/matcap/Eff_Matcap_092.png',
+    'assets/matcap/Eff_MatCap_092.png',
     'assets/matcap/Eff_Matcap_Evelyn_WhiskeyGlass_1.png',
     'assets/matcap/Eff_Matcap_Socks.png',
     'assets/matcap/Eff_MatCap_025.png',
@@ -60,6 +118,70 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _resolve_relative_import(cur_mod, level, mod_str, alias_name=None):
+    parts = cur_mod.split('/')[:-1]
+    if level < 1 or level - 1 > len(parts):
+        return None
+    if level > 1:
+        parts = parts[:len(parts) - (level - 1)]
+    if mod_str:
+        parts = parts + mod_str.split('.')
+    cand = '/'.join(parts)
+    if alias_name:
+        sub = f'{cand}/{alias_name}' if cand else alias_name
+        if sub in MODULE_SET:
+            return sub
+        if f'{sub}/__init__' in MODULE_SET:
+            return f'{sub}/__init__'
+    if cand in MODULE_SET:
+        return cand
+    if f'{cand}/__init__' in MODULE_SET:
+        return f'{cand}/__init__'
+    return None
+
+
+def _tarjan_sccs(graph):
+    idx = [0]
+    stack = []
+    onstack = set()
+    indices = {}
+    low = {}
+    sccs = []
+
+    def strongconnect(node):
+        indices[node] = low[node] = idx[0]
+        idx[0] += 1
+        stack.append(node)
+        onstack.add(node)
+        for nxt in sorted(graph.get(node, ())):
+            if nxt not in indices:
+                strongconnect(nxt)
+                low[node] = min(low[node], low[nxt])
+            elif nxt in onstack:
+                low[node] = min(low[node], indices[nxt])
+        if low[node] == indices[node]:
+            comp = []
+            while True:
+                w = stack.pop()
+                onstack.remove(w)
+                comp.append(w)
+                if w == node:
+                    break
+            if len(comp) > 1:
+                sccs.append(sorted(comp))
+
+    for key in sorted(graph):
+        if key not in indices:
+            strongconnect(key)
+    return sccs
+
+
+def _pkg_layer(mod_name):
+    if mod_name == '__init__':
+        return 'entry'
+    return mod_name.split('/')[0] if '/' in mod_name else 'root'
+
+
 def checked_sources():
     paths = [SOURCE / (m + '.py') for m in MODULES]
     paths += [SOURCE / rel for rel in BUILTIN_ASSETS]
@@ -68,13 +190,16 @@ def checked_sources():
         if not path.is_file():
             raise RuntimeError('Required release input missing: ' + str(path))
     trees = {}
-    for path in paths:
-        if path.suffix != '.py':
-            continue
+    file_edges = {m: set() for m in MODULES}
+    pkg_edges = {}
+    for m in MODULES:
+        path = SOURCE / (m + '.py')
         text = path.read_text(encoding='utf-8')
         tree = ast.parse(text, filename=str(path))
         compile(tree, str(path), 'exec')
-        trees[path.stem] = tree
+        trees[m] = tree
+        pkg = _pkg_layer(m)
+        pkg_edges.setdefault(pkg, set())
         if re.search(r'[A-Z]:[\\/]', text):
             raise RuntimeError('Machine path in runtime ' + str(path))
         if any(name in text for name in ('MAT_Remielle', 'MAT_Zhenzhen', 'MAT_Evelyn', 'MAT_Astra', 'MAT_Velina',
@@ -86,25 +211,51 @@ def checked_sources():
             elif isinstance(node, ast.ImportFrom):
                 names = [node.module or ''] + [n.name for n in node.names]
                 if node.level:
-                    local = ([node.module.split('.')[0]] if node.module else [n.name for n in node.names])
-                    if node.level != 1 or any(n not in MODULES for n in local):
-                        raise RuntimeError('Runtime allow-list is not closed: ' + str(path) + ' / ' + str(local))
+                    if node.module:
+                        target = _resolve_relative_import(m, node.level, node.module)
+                        if target is None:
+                            raise RuntimeError(f'Runtime allow-list is not closed: {path} / {node.level}{node.module}')
+                        if target != m:
+                            file_edges[m].add(target)
+                            tp = _pkg_layer(target)
+                            if tp != pkg:
+                                pkg_edges[pkg].add(tp)
+                    else:
+                        for alias in node.names:
+                            target = _resolve_relative_import(m, node.level, '', alias.name)
+                            if target is None:
+                                raise RuntimeError(f'Runtime allow-list is not closed: {path} / {alias.name}')
+                            if target != m:
+                                file_edges[m].add(target)
+                                tp = _pkg_layer(target)
+                                if tp != pkg:
+                                    pkg_edges[pkg].add(tp)
             else:
                 continue
             if any(n.split('.')[0] in ('profiles', 'generic_materials') for n in names):
                 raise RuntimeError('Obsolete runtime import in ' + str(path))
+
+    file_cycles = _tarjan_sccs(file_edges)
+    if file_cycles:
+        raise RuntimeError('Circular module dependencies detected: ' + str(file_cycles))
+    pkg_cycles = _tarjan_sccs(pkg_edges)
+    if pkg_cycles:
+        raise RuntimeError('Circular package dependencies detected: ' + str(pkg_cycles))
+
     def assignment(tree, key):
         values = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
                   and any(isinstance(t, ast.Name) and t.id == key for t in n.targets)]
         if len(values) != 1:
             raise RuntimeError('Missing/ambiguous version: ' + key)
         return values[0]
+
     if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != '.'.join(map(str, VERSION)):
         raise RuntimeError('Release version disagrees with runtime')
-    policy = assignment(trees['game_bridge'], 'RENDER_POLICY')
+    policy = assignment(trees['core/constants'], 'RENDER_POLICY')
     if policy != 'mmd-game.v5-stage-alpha':
         raise RuntimeError('Unexpected renderer policy: ' + str(policy))
-    return paths, assignment(trees['validation'], 'MESH_GUARD_SCHEMA'), policy
+    schema = assignment(trees['core/constants'], 'MESH_GUARD_SCHEMA')
+    return paths, schema, policy
 
 
 def main():
@@ -117,7 +268,7 @@ def main():
     paths, schema, render_policy = checked_sources()
     if args.check:
         print(json.dumps({'status': 'pass_build_preflight', 'modules': len(MODULES), 'mesh_guard_schema': schema,
-                          'render_policy': render_policy}))
+                          'render_policy': render_policy, 'cyclic_dependencies': 0}))
         return
     DIST.mkdir(parents=True, exist_ok=True)
     basename = 'zzz_mmd_toon_v%s_%s' % ('.'.join(map(str, VERSION)), args.label)

@@ -20,7 +20,8 @@ try:
     sys.path.insert(0,str(testenv.mmd_parent()))
     import mmd_tools;mmd_tools.register()
     from mmd_tools.core.model import Model
-    from zzz_mmd_toon import native_split,validation
+    from zzz_mmd_toon.core import validation
+    from zzz_mmd_toon.mmd import native_split
     for ob in list(bpy.data.objects):bpy.data.objects.remove(ob,do_unlink=True)
     rig=Model.create('Synthetic_Author',add_root_bone=True);root=rig.rootObject();arm=rig.armature()
     me=bpy.data.meshes.new('Synthetic_Source');me.from_pydata([(0,0,0),(1,0,0),(0,1,0),(1,1,.2)],[],[(0,1,2),(1,3,2)])

@@ -475,11 +475,20 @@ def summarize_switches(md) -> dict:
     }
 
 
-def _builtin_face_sdf_dir() -> Path:
+def _builtin_assets_dir() -> Path:
     file_path = globals().get("__file__")
     if file_path:
-        return Path(os.path.abspath(file_path)).parent / "assets" / "face_sdf"
-    return Path(os.path.abspath(".")) / "zzz_mmd_toon" / "assets" / "face_sdf"
+        here = Path(os.path.abspath(file_path)).parent
+        for base in (here, here.parent):
+            candidate = base / "assets"
+            if candidate.is_dir():
+                return candidate
+        return here.parent / "assets"
+    return Path(os.path.abspath(".")) / "zzz_mmd_toon" / "assets"
+
+
+def _builtin_face_sdf_dir() -> Path:
+    return _builtin_assets_dir() / "face_sdf"
 
 
 BUILTIN_FACE_SDF_DIR = _builtin_face_sdf_dir()
@@ -564,10 +573,7 @@ def match_builtin_face_sdf(md) -> tuple[str, str] | None:
 
 
 def _builtin_matcap_dir() -> Path:
-    file_path = globals().get("__file__")
-    if file_path:
-        return Path(os.path.abspath(file_path)).parent / "assets" / "matcap"
-    return Path(os.path.abspath(".")) / "zzz_mmd_toon" / "assets" / "matcap"
+    return _builtin_assets_dir() / "matcap"
 
 
 BUILTIN_MATCAP_FILES = (

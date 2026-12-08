@@ -219,79 +219,8 @@ def infer_preset(
     return 'cloth'
 
 
-def detect_face_uv_anchor(meshes, face_mat_pointers):
-    """Inspect active UV bounds & nose-tip UV anchor of face polygons.
-
-    ZZZ models share U~0.5 midline symmetry across characters while male vs female
-    bodies shift the vertical V layout (nose_v ~ 0.30 vs ~0.52). Returns None if
-    numpy is unavailable or no valid face triangles exist.
-    """
-    if np is None or not meshes or not face_mat_pointers:
-        return None
-    pts = []
-    uvs = []
-    for ob in meshes:
-        mesh = getattr(ob, 'data', None)
-        if mesh is None or not getattr(mesh, 'polygons', None):
-            continue
-        uv_layer = mesh.uv_layers.active if getattr(mesh, 'uv_layers', None) else None
-        if uv_layer is None and getattr(mesh, 'uv_layers', None) and len(mesh.uv_layers):
-            uv_layer = mesh.uv_layers[0]
-        if uv_layer is None:
-            continue
-        mats = mesh.materials
-        wanted_idx = {
-            idx for idx, m in enumerate(mats)
-            if m is not None and m.as_pointer() in face_mat_pointers
-        }
-        if not wanted_idx:
-            continue
-        for poly in mesh.polygons:
-            if poly.material_index not in wanted_idx:
-                continue
-            for li in poly.loop_indices:
-                vi = mesh.loops[li].vertex_index
-                co = ob.matrix_world @ mesh.vertices[vi].co if hasattr(ob, 'matrix_world') else mesh.vertices[vi].co
-                uv = uv_layer.data[li].uv
-                pts.append((float(co[0]), float(co[1]), float(co[2])))
-                uvs.append((float(uv[0]), float(uv[1])))
-    if len(pts) < 12:
-        return None
-    p = np.asarray(pts, dtype=np.float64)
-    u = np.asarray(uvs, dtype=np.float64)
-    u_min, u_max = float(u[:, 0].min()), float(u[:, 0].max())
-    v_min, v_max = float(u[:, 1].min()), float(u[:, 1].max())
-    cx = 0.5 * (float(p[:, 0].min()) + float(p[:, 0].max()))
-    x_span = max(float(p[:, 0].max() - p[:, 0].min()), 1e-4)
-    center_band = np.abs(p[:, 0] - cx) <= 0.22 * x_span
-    cand = np.where(center_band)[0]
-    if not len(cand):
-        cand = np.arange(len(p))
-    # Blender MMD faces -Y forward; pick minimum-Y vertex within the facial mid-column as nose tip.
-    nose_idx = int(cand[np.argmin(p[cand, 1])])
-    nose_u = float(u[nose_idx, 0])
-    nose_v = float(u[nose_idx, 1])
-
-    mid_mask = np.abs(p[:, 0] - cx) <= 0.08 * x_span
-    mid_u = float(np.median(u[mid_mask, 0])) if mid_mask.any() else nose_u
-    u_span = u_max - u_min
-    v_span = v_max - v_min
-    symmetric = (
-        abs(mid_u - 0.5) <= 0.06
-        and abs(nose_u - 0.5) <= 0.06
-        and u_span >= 0.45
-        and v_span >= 0.35
-    )
-    return {
-        'symmetric': bool(symmetric),
-        'u_min': round(u_min, 4),
-        'u_max': round(u_max, 4),
-        'v_min': round(v_min, 4),
-        'v_max': round(v_max, 4),
-        'nose_u': round(nose_u, 4),
-        'nose_v': round(nose_v, 4),
-        'mid_u': round(mid_u, 4),
-    }
+from . import common
+from .common import detect_face_uv_anchor
 
 
 def _slot_uv_transparent(meshes, mat_ptr, base_img, max_samples=480):
@@ -373,8 +302,6 @@ def _default_outline(role, *, is_additive_overlay=False, pmx_alpha=1.0):
 
 def plan_pmx(materials, meshes, arm) -> dict:
     """Build a zero-resource stylized plan for any imported PMX character."""
-    from . import auto_mapping
-
     mats = list(materials)
     meshes = list(meshes or ())
     warnings = []
@@ -410,7 +337,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
         base_tex_name = _tex_basename(mat, 'mmd_base_tex')
         sphere_tex_name = _tex_basename(mat, 'mmd_sphere_tex')
         toon_tex_name = _tex_basename(mat, 'mmd_toon_tex')
-        base_img = auto_mapping._base_image(mat)
+        base_img = common._base_image(mat)
 
         role = classify_slot_name(
             name_j, name_e, mat.name,
@@ -419,7 +346,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
             enabled_edge=enabled_edge,
         )
         if role == 'eye_shadow':
-            thumb = auto_mapping._thumbnail(base_img, thumb_cache)
+            thumb = common._thumbnail(base_img, thumb_cache)
             if thumb is None or (max(thumb[1]) - min(thumb[1])) < 0.015:
                 role = 'eye_shadow'
             else:
@@ -428,7 +355,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
         ptr = base_img.as_pointer() if hasattr(base_img, 'as_pointer') else id(base_img)
         if base_img is not None:
             if ptr not in alpha_cache:
-                alpha_cache[ptr] = auto_mapping._alpha_range(base_img)
+                alpha_cache[ptr] = common._alpha_range(base_img)
             alpha_range = alpha_cache[ptr]
         else:
             alpha_range = None

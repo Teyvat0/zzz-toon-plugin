@@ -2,7 +2,10 @@
 """Build/prehash all detached shaders before committing to any original material."""
 from pathlib import Path
 import bpy
-from . import materials, pmx_materials, resources, validation, game_bridge, outline_geometry, normal_audit
+from .core import validation
+from .mapping import resources
+from .mmd import game_bridge, normal_audit
+from .shader import materials, outline_geometry, pmx_materials
 
 NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth'}
 PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37)}

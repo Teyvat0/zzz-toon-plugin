@@ -80,7 +80,7 @@ def enable_addons():
     addon = importlib.import_module('zzz_mmd_toon')
     if not hasattr(bpy.types.Scene, 'zzz_toon'):
         addon.register()
-    from zzz_mmd_toon import mmd_adapter
+    from zzz_mmd_toon.mmd import mmd_adapter
     try:
         mmd_adapter.native()
     except RuntimeError:
@@ -97,7 +97,7 @@ def enable_addons():
         if not hasattr(bpy.types.PoseBone, 'mmd_bone'):
             native.register()
         mmd_adapter.native()
-    return importlib.import_module('zzz_mmd_toon.workflow'), importlib.import_module('zzz_mmd_toon.validation'), mmd_adapter
+    return importlib.import_module('zzz_mmd_toon.workflow'), importlib.import_module('zzz_mmd_toon.core.validation'), mmd_adapter
 
 
 def configured_model(adapter, root_name=None):
@@ -550,7 +550,7 @@ def run(report, args, output):
         original_ids = identities(parts)
         guard_baseline = {key: data[key] for key in ('skeleton', 'mesh', 'shader', 'material_targets')}
         report['original_inventory'] = baseline
-        shell_attribute = importlib.import_module('zzz_mmd_toon.outline_geometry').SHELL_ATTRIBUTE
+        shell_attribute = importlib.import_module('zzz_mmd_toon.shader.outline_geometry').SHELL_ATTRIBUTE
         run_vmd(report, output, module, rig, root, arm, meshes, parts, workflow, validation, adapter, shell_attribute)
         check(report, 'vmd_preserved_all_authored_native_data', authored(validation, parts, root, arm, rig) == baseline)
         check(report, 'vmd_preserved_original_mesh_material_identity_no_split', identities(parts) == original_ids and

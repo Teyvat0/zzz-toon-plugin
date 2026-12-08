@@ -5,7 +5,7 @@ import bpy
 import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1])); import testenv
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from zzz_mmd_toon import auto_mapping,mmd_adapter
+from zzz_mmd_toon.mapping import auto_mapping;from zzz_mmd_toon.mmd import mmd_adapter
 sys.path.insert(0,str(testenv.mmd_parent()))
 import mmd_tools;mmd_tools.register()
 kind=sys.argv[sys.argv.index('--')+1]

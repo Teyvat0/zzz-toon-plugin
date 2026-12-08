@@ -1,0 +1,346 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""插件偏好设置、材质映射行数据与场景设置 PropertyGroup。"""
+import json
+import bpy
+from bpy.props import (
+    BoolProperty,
+    CollectionProperty,
+    EnumProperty,
+    FloatProperty,
+    FloatVectorProperty,
+    IntProperty,
+    PointerProperty,
+    StringProperty,
+)
+from ..core.ui_hooks import _POPULATING
+from ..mapping import resources, user_mapping
+from ..scene import stage_presets
+from . import live_tune
+
+_ADDON_PACKAGE = (__package__ or 'zzz_mmd_toon.ui').rpartition('.')[0] or 'zzz_mmd_toon'
+
+ROLE_ITEMS = [(x, label, '') for x, label in (
+    ('UNASSIGNED', '默认身体'), ('face', '脸 / SDF'), ('body', '身体 / 衣物'), ('hair', '头发'), ('wing', '翅膀'),
+    ('eye', '眼白 / 虹膜'), ('eyebrow', '眉睫 / 线条'), ('face_decal', '脸部贴花（不透刘海）'),
+    ('eye_shadow', '无贴图眼影'), ('eye_shadow_texture', '贴图眼影'), ('eye_highlight', '眼高光'), ('mouth', '口腔 / 牙齿'))]
+STATE_ITEMS = [(x, x, '') for x in ('AUTO', 'OPAQUE', 'BLEND', 'CLIP', 'HASHED')]
+PRESET_ITEMS = [(x, label, '') for x, label in (
+    ('cloth', '布料（默认）'), ('skin', '皮肤'), ('leather', '皮革 / 丝袜'),
+    ('metal', '金属（Chrome + MatCap）'), ('hair', '头发（发丝高光）'), ('emissive', '自发光（Bloom）'))]
+FACE_SHADE_ITEMS = [
+    ('AUTO', '自动（绝区零对称 UV 优先数学 SDF）', '若脸部 UV 以 0.5 中轴对称则自动生成自适应 SDF；否则用 3D 椭球平滑法线'),
+    ('SDF_AUTO', '强制自适应数学 SDF', '基于当前模型鼻尖/UV 锚点生成 512×512 纯数学 Face SDF'),
+    ('ELLIPSOID_3D', '3D 头部椭球平滑法线', 'UV 无关平滑脸部阴影，适配原神/星铁/鸣潮/非对称 UV 模型'),
+    ('CUSTOM_SDF', '自定义外部 SDF 贴图', '手动指定 FaceLightmap（Non-Color）贴图文件'),
+]
+
+
+def clear_scan(self, context):
+    self.rows.clear()
+    self.scan_directory = ''
+    self.profile_label = ''
+    self.status = '材质目录已改变，请扫描，或直接点击一键配置并渲染。'
+    self.status_kind = 'info'
+
+
+class ZZZ_Preferences(bpy.types.AddonPreferences):
+    bl_idname = _ADDON_PACKAGE
+    def draw(self, context):
+        self.layout.label(text='渲染场景、着色器、描边与合成器均由插件代码生成，无需另选 .blend。')
+        self.layout.label(text='不含角色模型、骨骼、角色贴图或游戏资源 JSON。')
+        self.layout.label(text='需已启用 MMD Tools；当前激活 Goo 4.4 后端，Blender 5.3 原生 NPR 将在 v0.8 接入。')
+
+
+
+
+def _save_cull(self, context):
+    if _POPULATING[0]:
+        return
+    settings = context.scene.zzz_toon
+    raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
+    if settings.no_resource_mode or not raw_dir:
+        return
+    try:
+        names = {r.slot: r.source_name for r in settings.rows}
+        target_dir = bpy.path.abspath(raw_dir)
+        user_mapping.save(target_dir, mapping(settings), names)
+    except Exception as exc:
+        settings.status, settings.status_kind = '背面剔除/透明材质已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
+
+
+def _toggle_keep_original(self, context):
+    if _POPULATING[0]:
+        return
+    settings = getattr(context.scene, 'zzz_toon', None)
+    if settings and settings.no_resource_mode:
+        self.backend = 'MMD_ORIGINAL' if self.keep_original else 'PMX_STYLIZED'
+
+
+class ZZZ_MappingRow(bpy.types.PropertyGroup):
+    slot: IntProperty()
+    source_name: StringProperty()
+    stem: StringProperty(name='JSON stem', description='精确 JSON 文件名（不含扩展名），不可用共享主贴图代替语义')
+    role: EnumProperty(name='域', items=ROLE_ITEMS)
+    pmx_preset: EnumProperty(name='质感预设', items=PRESET_ITEMS, default='cloth')
+    face_shade_mode: EnumProperty(name='脸部阴影', items=FACE_SHADE_ITEMS, default='AUTO')
+    face_sdf_source: EnumProperty(name='脸部 SDF', items=resources.BUILTIN_FACE_SDF_ITEMS, default='AUTO', update=_save_cull,
+        description='默认优先角色目录贴图；缺失时自动匹配 4 张内置通用 SDF 或数学自适应兜底，特殊脸型可手选或指定本地贴图')
+    face_sdf_path: StringProperty(name='自定义 SDF', subtype='FILE_PATH', default='', update=_save_cull)
+    state: EnumProperty(name='状态', items=STATE_ITEMS, default='AUTO')
+    alpha: FloatProperty(name='Alpha', min=0., max=1., default=1.)
+    outline: FloatProperty(name='描边宽度', min=0., max=5., default=0.)
+    palette_json: StringProperty(default='null')
+    archive: BoolProperty(default=False)
+    backend: EnumProperty(name='着色来源', items=[
+        ('GAME_JSON', '游戏JSON与贴图', '按原材质槽独立关联JSON、域和状态'),
+        ('PMX_STYLIZED', '纯PMX仿绝区零', '无需游戏JSON/贴图，按PMX原贴图与质感预设构建'),
+        ('MMD_ORIGINAL', '保留MMD原材质', '该槽没有足够证据或由用户决定保留，不套用游戏着色'),
+    ], default='GAME_JSON')
+    user_selected: BoolProperty(default=False)
+    cull: EnumProperty(name='背面剔除', items=[('AUTO','自动','按游戏材质的 _Cull/_DoubleSided 决定'),
+        ('ON','开','强制开启：隐藏背面；头发、披风等双面薄片会出现缺失'),('OFF','关','强制关闭：双面显示；会露出法线朝内的内层')], default='AUTO', update=_save_cull)
+    transparency: EnumProperty(name='透明材质', items=[('AUTO','自动','材质名含镜片/玻璃/薄纱，或PMX Alpha<1 时按透明处理'),
+        ('ON','透明','强制透明/半透明：不透明度 = 材质Alpha × 贴图Alpha；该槽不生成描边'),('OFF','不透明','忽略贴图Alpha，按普通身体材质')],
+        default='AUTO', update=_save_cull)
+    transparent_auto: BoolProperty(default=False)
+    keep_original: BoolProperty(name='保留MMD原材质', default=False, update=_toggle_keep_original,
+        description='该槽不套用游戏着色，保持PMX原材质；不会参与描边')
+    reversed_normals: BoolProperty(default=False)
+    warning_text: StringProperty(default='')
+    evidence_json: StringProperty(default='{}')
+
+
+_CHOICE_EMPTY = [('', '无', '')]  # Blender C++ 层会长期持有动态 Enum 字符串裸指针，必须持久化复用避免 UAF 崩溃
+_CHOICE_NONE = [('', '无可选JSON', '')]
+_CHOICE_CACHE = {}
+
+
+def _choice_items(self, context):
+    scene = getattr(context, 'scene', None) or getattr(self, 'id_data', None)
+    settings = getattr(scene, 'zzz_toon', None) if scene is not None else self
+    if settings is None or not 0 <= settings.row_index < len(settings.rows):
+        return _CHOICE_EMPTY
+    raw = settings.rows[settings.row_index].evidence_json or '{}'
+    cached = _CHOICE_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    choices = json.loads(raw).get('choices') or []
+    items = [(
+        c['stem'],
+        c['stem'] + ('（域不同）' if not c.get('same_role') else '（内置公共SDF）' if c.get('builtin_face_sdf') else '（缺SDF·数学兜底）' if c.get('math_face_sdf') else ''),
+        '',
+    ) for c in choices[:80]] or _CHOICE_NONE
+    if len(_CHOICE_CACHE) >= 256:
+        _CHOICE_CACHE.pop(next(iter(_CHOICE_CACHE)))
+    _CHOICE_CACHE[raw] = items
+    return items
+
+
+class ZZZ_Settings(bpy.types.PropertyGroup):
+    main_light: PointerProperty(name='主光', type=bpy.types.Object, poll=live_tune._is_sun, update=live_tune._set_main_light,
+                                description='选一盏已有的日光灯作主光：方向、颜色、强度驱动着色；留空为内置 Sun')
+    face_light: PointerProperty(name='面部主光', type=bpy.types.Object, poll=live_tune._is_sun, update=live_tune._set_face_light,
+                                description='可选独立面部日光灯（仅驱动脸部阴影/高光方向；留空则跟随主光）')
+    live_outline_scale: FloatProperty(name='实时描边倍率', min=.05, max=5., default=1.,
+                                      get=live_tune._get_live_outline, set=live_tune._set_live_outline,
+                                      description='配置后实时调整所有分部描边几何节点 Global Scale（无需重新配置）')
+    lut_mode: EnumProperty(name='3D LUT 模式',
+                           items=[('0', '关闭', '禁用角色 3D LUT 调色，输出原始着色器颜色'),
+                                  ('1', '内置仿游戏 LUT', '使用纯数学实时生成的 1024×32 浮点 EXR 调色表，还原绝区零电影感对比与高光'),
+                                  ('2', '外部自定义 LUT', '使用手动加载的 1024×32 (.dds / .exr / .png) 调色表')],
+                           get=live_tune._get_lut_mode, set=live_tune._set_lut_mode,
+                           description='控制角色 3D LUT 调色表模式：模拟绝区零电影感色彩与高光过渡（仅作用于角色；F12 渲染后调节实时刷新）')
+    lut_strength: FloatProperty(name='LUT 强度', min=0.0, max=1.0, default=1.0, subtype='FACTOR',
+                                get=live_tune._get_lut_strength, set=live_tune._set_lut_strength,
+                                description='3D LUT 调色混合比例：0=关闭调色（原色），1=全量应用游戏风格调色（F12 渲染后调节实时刷新）')
+    lut_exposure: FloatProperty(name='LUT 曝光', min=0.1, max=4.0, soft_min=0.5, soft_max=2.0, default=1.0,
+                                get=live_tune._get_lut_exposure, set=live_tune._set_lut_exposure,
+                                description='进入 3D LUT 调色前的角色线性曝光倍率：1.0 为默认，调大提亮画面与高光、调小压暗')
+    bloom_enabled: BoolProperty(name='启用多级 Bloom', get=live_tune._get_bloom_enabled, set=live_tune._set_bloom_enabled,
+                                description='启用 Goo 4.4 原生 3 级多尺度金字塔 Bloom：让自发光饰品、灯环与强高光产生柔和外溢光晕（F12 渲染后调节实时刷新）')
+    bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=1.0,
+                                   get=live_tune._get_bloom_threshold, set=live_tune._set_bloom_threshold,
+                                   description='触发 Bloom 泛光的最低线性亮度门槛：1.0 只对自发光/强高光生效，调低(如 0.5)会让更多亮部泛光')
+    bloom_intensity: FloatProperty(name='Bloom 强度', min=0.0, max=3.0, soft_max=1.5, default=0.28,
+                                   get=live_tune._get_bloom_intensity, set=live_tune._set_bloom_intensity,
+                                   description='多级金字塔 Bloom 光晕叠加浓度：0=无光晕，默认 0.28 温和通透，建议范围 0.15~0.80')
+    rim_brightness: FloatProperty(name='屏幕边缘光强度', min=0.0, max=10.0, soft_max=3.0, default=1.0,
+                                  get=live_tune._get_rim_brightness, set=live_tune._set_rim_brightness,
+                                  description='屏幕空间深度边缘光亮度：沿受光一侧轮廓勾勒亮边，0=关闭，1.0=默认，逆光/夜景可调高至 1.5~2.0（F12 渲染后调节实时刷新）')
+    eye_opacity: FloatProperty(name='眼睛透刘海', min=0.0, max=1.0, default=0.30, subtype='FACTOR',
+                               get=live_tune._get_eye_opacity, set=live_tune._set_eye_opacity,
+                               description='前刘海区域眼睛（虹膜/高光）的透出程度；0=不透，1=全透；默认 0.30；需 F12 渲染后查看')
+    brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.20, subtype='FACTOR',
+                                get=live_tune._get_brow_opacity, set=live_tune._set_brow_opacity,
+                                description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；默认 0.20；需 F12 渲染后查看')
+    no_resource_mode: BoolProperty(
+        name='纯 PMX 免资源（无需 JSON / 贴图目录）',
+        default=False,
+        update=clear_scan,
+        description='默认关闭（使用游戏 JSON/贴图目录）；勾选后可对无解包资源的绝区零及原神/星铁/鸣潮/通用 PMX 直接一键渲染',
+    )
+    resource_dir: StringProperty(name='必需：对应角色JSON与贴图目录', subtype='DIR_PATH', update=clear_scan,
+        description='选择对应角色含Materials/Textures的资源目录；同一算法跨角色关联，不使用角色白名单；未解析项明确报告')
+    output_dir: StringProperty(name='输出文件夹', subtype='DIR_PATH')   # not shown: empty = next to the .blend (temp if unsaved)
+    rows: CollectionProperty(type=ZZZ_MappingRow)
+    row_index: IntProperty(default=0)
+    choice: EnumProperty(name='候选JSON', items=_choice_items)
+    scan_directory: StringProperty()
+    profile_label: StringProperty()
+    status: StringProperty(default='先用 MMD Tools 自行导入 PMX，并选中 MMD 根节点。')
+    status_kind: StringProperty(default='info')   # info / warn / error / done: picks the status icon
+    checkpoint_path: StringProperty(name='文件回退点', subtype='FILE_PATH')
+    outline_scale: FloatProperty(name='描边倍率', min=.05, max=5., default=1.,
+        description='所有材质槽描边宽度的总乘数，和每个槽自己的「描边宽度」相乘；1 为默认，首次配置前设置')
+    samples: IntProperty(name='采样', min=1, max=1024, default=32)         # not shown: export settings are the user's own
+    resolution: IntProperty(name='高度像素', min=128, max=4096, default=960)   # not shown: preview render height
+    unmapped_ack: BoolProperty(default=False)  # first click warns about unmapped slots, second click renders anyway
+    stage_preset: EnumProperty(
+        name='舞台', items=stage_presets.STAGE_PRESET_ITEMS, default=stage_presets.DEFAULT_STAGE_PRESET,
+        update=live_tune._on_stage_preset_change,
+        description='一键生成或切换低面数舞台地面与背景（默认无舞台，可随时自选）',
+    )
+    stage_color: FloatVectorProperty(
+        name='舞台主色', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.20, 0.21, 0.24),
+        update=live_tune._on_stage_look_change,
+        description='实时调整影棚/地面/展示台表面底色',
+    )
+    stage_accent_color: FloatVectorProperty(
+        name='光环点缀色', subtype='COLOR', size=3, min=0.0, max=1.0, default=(0.82, 1.0, 0.12),
+        update=live_tune._on_stage_look_change,
+        description='仿绝区零展示圆台外圈发光灯环颜色',
+    )
+    stage_shadow_strength: FloatProperty(
+        name='地面阴影浓度', min=0.0, max=1.0, default=0.50, subtype='FACTOR',
+        update=live_tune._on_stage_look_change,
+        description='单独调节地面/影棚上的角色投影深浅，不影响角色自身卡通明暗',
+    )
+    floor_collider: BoolProperty(
+        name='刚体防穿透地板（可选）', default=False, update=live_tune._on_floor_collider_change,
+        description='在角色脚底生成隐形 PASSIVE 刚体碰撞平面，防止烘焙舞蹈物理时裙摆/长发穿入地板',
+    )
+    aspect_ratio: EnumProperty(
+        name='画面比例', items=stage_presets.ASPECT_RATIO_ITEMS, default=stage_presets.DEFAULT_ASPECT_RATIO,
+        update=live_tune._on_camera_framing_change,
+        description='默认 16:9 横屏，可随时切换竖屏 9:16、4:3 或 1:1 方形',
+    )
+    framing_preset: EnumProperty(
+        name='相机构图', items=stage_presets.FRAMING_PRESET_ITEMS, default=stage_presets.DEFAULT_FRAMING_PRESET,
+        update=live_tune._on_camera_framing_change,
+        description='自动居中并匹配角色高度，防止上下切边',
+    )
+    camera_lens: FloatProperty(
+        name='焦距 (mm)', min=18.0, max=200.0, default=50.0,
+        update=live_tune._on_camera_lens_change,
+        description='相机镜头焦距：35mm 广角 / 50mm 标准 / 85mm 特写人像',
+    )
+    dof_enabled: BoolProperty(
+        name='头部自动景深 (DoF)', default=False, update=live_tune._on_camera_dof_change,
+        description='启用相机景深并将对焦点绑定到角色 HeadCenter（特写模式强烈推荐）',
+    )
+    dof_fstop: FloatProperty(
+        name='光圈 F-Stop', min=0.7, max=16.0, default=2.8,
+        update=live_tune._on_camera_dof_change,
+        description='景深虚化程度；数值越小背景越柔和',
+    )
+    vmd_camera_yield: BoolProperty(
+        name='保留 VMD 相机（自动让位）', default=False,
+        description='若已导入舞蹈 VMD 镜头动画，启用后一键构图不再覆盖 VMD 相机位置与旋转',
+    )
+    light_preset: EnumProperty(
+        name='灯光氛围', items=stage_presets.LIGHT_PRESET_ITEMS, default=stage_presets.DEFAULT_LIGHT_PRESET,
+        update=live_tune._on_light_preset_change,
+        description='一键切换主光角度、色温与合成器边缘光/Bloom 氛围',
+    )
+    sun_azimuth: FloatProperty(
+        name='主光方位角 (°)', min=-180.0, max=180.0, default=-38.0,
+        get=live_tune._get_sun_azimuth, set=live_tune._set_sun_azimuth,
+        description='水平绕角色旋转主光方向（0° 正前，90° 右侧，±180° 逆光）',
+    )
+    sun_elevation: FloatProperty(
+        name='主光仰角 (°)', min=-15.0, max=85.0, default=34.0,
+        get=live_tune._get_sun_elevation, set=live_tune._set_sun_elevation,
+        description='主光高度俯仰角；地面投影太阳灯同步联动转向',
+    )
+    render_preset: EnumProperty(
+        name='出图与性能档', items=stage_presets.RENDER_PRESET_ITEMS, default=stage_presets.DEFAULT_RENDER_PRESET,
+        update=live_tune._on_render_preset_change,
+        description='快速预览(720p) / 高清静帧(1080p) / 60fps舞蹈(1080p轻量化)',
+    )
+    video_format: EnumProperty(
+        name='视频输出格式', items=stage_presets.VIDEO_FORMAT_ITEMS, default=stage_presets.DEFAULT_VIDEO_FORMAT,
+        update=live_tune._on_render_preset_change,
+        description='选择 60fps 舞蹈档的导出格式（MP4 直出 或 PNG 无损序列帧）',
+    )
+    motion_include_camera: BoolProperty(
+        name='同步倍帧相机动作（含 1 帧硬切保护）', default=True,
+        description='30->60fps 时一并处理绑定到相机/父级空物体的 VMD 动作，并保护 1 帧瞬间切镜不产生中间飞镜',
+    )
+
+
+def populate(settings, plan):
+    _POPULATING[0] = True
+    try:
+        _populate_rows(settings, plan)
+    finally:
+        _POPULATING[0] = False
+
+
+def _populate_rows(settings, plan):
+    settings.rows.clear()
+    settings.unmapped_ack = False
+    mode = plan.get('mode', 'GAME_JSON')
+    for data in plan['rows']:
+        row = settings.rows.add()
+        row.slot, row.source_name = data['slot'], data['name']
+        row.stem, row.role = data.get('stem') or '', data.get('role') or 'body'
+        row.pmx_preset = data.get('pmx_preset') or ('hair' if row.role == 'hair' else 'skin' if row.role == 'face' else 'cloth')
+        row.face_shade_mode = data.get('face_shade_mode') or 'AUTO'
+        row.face_sdf_source = data.get('face_sdf_source') or 'AUTO'
+        row.face_sdf_path = data.get('face_sdf_path') or ''
+        row.state, row.alpha, row.outline = data.get('state','AUTO'), data.get('alpha',1.), data.get('outline',.34)
+        row.palette_json, row.archive = json.dumps(data.get('palette')), data.get('effect_policy')=='MME_DUPLICATE_OFF'
+        row.keep_original = bool(data.get('keep_original'))
+        row.cull = data.get('cull') if data.get('cull') in ('AUTO','ON','OFF') else 'AUTO'
+        row.transparency = data.get('transparency') if data.get('transparency') in ('AUTO','ON','OFF') else 'AUTO'
+        row.transparent_auto = bool(data.get('transparent_auto'))
+        row.user_selected = bool(data.get('user_selected'))
+        row.backend = 'MMD_ORIGINAL' if row.keep_original else ('PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON')
+        row.reversed_normals = bool(data.get('reversed_normals'))
+        row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
+        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range','math_face_sdf','builtin_face_sdf')},ensure_ascii=False)
+    settings.scan_directory = plan.get('resource_dir','')
+    kept = sum(bool(r.get('keep_original')) for r in plan['rows'])
+    if mode == 'PMX_STYLIZED':
+        settings.profile_label = '纯 PMX 免资源 · %d / %d 个材质槽已自动分类' % (len(plan['rows']) - kept, len(plan['rows']))
+        settings.status = '纯 PMX 扫描完成：已按材质语义、贴图与 UV 自动分类，可直接一键渲染。'
+        settings.status_kind = 'done'
+    else:
+        settings.profile_label = '通用关联 · 无角色白名单 · %d / %d 个材质槽已关联，%d 个保留MMD原材质' % (sum(bool(r.get('stem')) for r in plan['rows']),len(plan['rows']),kept)
+        settings.status = '扫描完成：游戏JSON、材质域和状态按原槽保留。'
+        settings.status_kind = 'done'
+    slot_errors = set(plan.get('slot_errors', []))
+    fatal = [e for e in plan.get('errors', []) if e not in slot_errors]
+    if fatal:
+        settings.status = '资源未就绪（不会报告渲染成功）：\n'+'\n'.join(fatal[:6])
+        settings.status_kind = 'error'
+    elif kept and mode != 'PMX_STYLIZED':
+        settings.status = '%d 个材质槽没有足够证据，将保留MMD原材质；可在“材质映射”中为它们手动选JSON。' % kept
+        settings.status_kind = 'warn'
+    if plan.get('warnings'):
+        settings.status += '\n' + '\n'.join(str(x) for x in plan['warnings'][:5])
+
+
+def pending(row):
+    """A slot nobody mapped (neither automatically nor by the user)."""
+    return bool(row.keep_original and not row.user_selected)
+
+
+def mapping(settings):
+    return [{'slot': r.slot, 'name': r.source_name, 'role': 'body' if r.role == 'UNASSIGNED' else r.role,
+             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode,
+             'face_sdf_source': r.face_sdf_source, 'face_sdf_path': r.face_sdf_path,
+             'backend':r.backend, 'alpha': r.alpha, 'state': r.state, 'outline': r.outline, 'cull': r.cull,
+             'transparency': r.transparency, 'transparent_auto': r.transparent_auto,
+             'palette': json.loads(r.palette_json), 'archive':False, **json.loads(r.evidence_json or '{}'),
+             'stem': r.stem, 'keep_original': bool(r.keep_original), 'user_selected': bool(r.user_selected)} for r in settings.rows]

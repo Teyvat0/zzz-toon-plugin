@@ -8,8 +8,14 @@ import json
 import re
 import bpy
 
-KEY, DEFAULT_KEY, FACE_KEY = 'zzz_main_light', 'zzz_default_light', 'zzz_face_light'
-CHANNELS = {'color.r', 'color.g', 'color.b', 'energy'}
+from ..core.constants import (
+    LIGHT_CHANNELS as CHANNELS,
+    LIGHT_DEFAULT_KEY as DEFAULT_KEY,
+    LIGHT_FACE_KEY as FACE_KEY,
+    LIGHT_KEY as KEY,
+)
+from ..core.queries import _valid_sun, current_face_light as current_face, current_light as current
+from . import light_rig
 
 
 def group_for(scene):
@@ -32,24 +38,7 @@ def group_for(scene):
     return None
 
 
-def _valid_sun(ob):
-    if ob is None:
-        return None
-    try:
-        if ob.type == 'LIGHT' and getattr(ob, 'data', None) is not None and ob.data.type == 'SUN':
-            if not hasattr(bpy, 'data') or ob.name in bpy.data.objects:
-                return ob
-    except ReferenceError:
-        return None
-    return None
-
-
-def current(gn, fallback):
-    return _valid_sun(gn.get(KEY)) or _valid_sun(fallback) or fallback
-
-
-def current_face(gn, fallback):
-    return _valid_sun(gn.get(FACE_KEY)) or current(gn, fallback)
+# _valid_sun, current, current_face re-exported from ..core.queries
 
 
 def _objects(tree, seen=None):
@@ -91,11 +80,10 @@ def set_main_light(gn, light):
     gn[KEY] = light
     gn.update_tag()
     try:
-        from . import stage
         owner = gn.get('zzz_owner')
         for sc in bpy.data.scenes:
             if not owner or sc.get('zzz_owner') == owner:
-                stage.sync_shadow_sun_target(sc, light)
+                light_rig.sync_shadow_sun_target(sc, light)
     except Exception:
         pass
     return light

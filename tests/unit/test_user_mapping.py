@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 pkg = types.ModuleType('zzz_mmd_toon')
 pkg.__path__ = [str(ROOT / 'zzz_mmd_toon')]
 sys.modules.setdefault('zzz_mmd_toon', pkg)
-from zzz_mmd_toon import user_mapping  # noqa: E402
+from zzz_mmd_toon.mapping import user_mapping  # noqa: E402
 
 
 def row(slot, name, stem='', keep=False):

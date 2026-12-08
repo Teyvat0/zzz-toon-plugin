@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """File-level rollback. Never pretend split topology can be object-reverted."""
 import json
 import re
@@ -5,7 +6,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 import bpy
-from .validation import artifact
+from .hashing import artifact
 
 
 def new_run(output_dir):

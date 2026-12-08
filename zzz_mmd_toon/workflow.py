@@ -5,9 +5,14 @@ import json
 import math
 from pathlib import Path
 import bpy
-from . import mmd_adapter, renderer, transaction, validation, resources, materials, auto_mapping, pmx_classify, game_bridge, outline_geometry, dependencies, user_mapping, normal_audit, stage_presets, stage
+from . import application
+from .core import dependencies, queries, transaction, ui_hooks, validation
+from .mapping import auto_mapping, pmx_classify, resources, user_mapping
+from .mmd import game_bridge, mmd_adapter, normal_audit
+from .scene import renderer, stage, stage_presets
+from .shader import materials, outline_geometry
 
-VERSION = '0.6.0'
+VERSION = '0.7.0'
 ROLE_SET = {'face','body','hair','wing','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -337,9 +342,8 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
                 stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
                 stage_options=None):
     if not hasattr(scene,'zzz_toon'):return
-    from . import ui
     settings=scene.zzz_toon
-    ui._POPULATING[0] = True
+    ui_hooks.set_populating(True)
     try:
         settings.no_resource_mode = (mode == 'PMX_STYLIZED')
         settings.resource_dir,settings.output_dir=directory,str(output)
@@ -363,8 +367,8 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
                 if key in stage_options and stage_options[key] is not None and hasattr(settings, key):
                     setattr(settings, key, stage_options[key])
     finally:
-        ui._POPULATING[0] = False
-    ui.populate(settings,{'rows':rows,'resource_dir':directory,'mode':mode,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
+        ui_hooks.set_populating(False)
+    ui_hooks.populate(settings,{'rows':rows,'resource_dir':directory,'mode':mode,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
     settings.checkpoint_path=root.get('zzz_checkpoint','')
     settings.status=('纯 PMX 免资源配置完成；原骨架、网格、材质ID与Morph入口保留。'
                      if mode == 'PMX_STYLIZED'
@@ -391,7 +395,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         if mapping is not None and _mapping_digest(mapping)!=_mapping_digest(data['mapping']):
             raise RuntimeError('配置已改变，请文件回退后重新配置')
         if eye_opacity is not None or brow_opacity is not None:
-            comp_tree = context.scene.node_tree if (context.scene.use_nodes and context.scene.node_tree) else None
+            comp_tree = queries.scene_compositor_tree(context.scene)
             et_node = comp_tree.nodes.get('ZZZ_EyeThrough') if comp_tree else None
             if et_node is not None:
                 if eye_opacity is not None and 'EyeOpacity' in et_node.inputs:
@@ -504,7 +508,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
               'resource_hashes':used_hashes,'retained_images':report['retained_images'],'outline_scale':float(outline_scale),'mapping':rows,
               'skeleton':prep['skeleton'],'mesh':prep['mesh'],'shader':validation.shader_state(parts),
                'material_targets':material_targets,
-              'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(scene.node_tree)),
+              'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(queries.scene_compositor_tree(scene))),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
         _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options)

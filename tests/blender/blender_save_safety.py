@@ -24,7 +24,7 @@ try:
     import mmd_tools;mmd_tools.register()
     from mmd_tools.handlers import MMDHanders
     from mmd_tools.core.material import FnMaterial
-    from zzz_mmd_toon import transaction,workflow
+    from zzz_mmd_toon import workflow;from zzz_mmd_toon.core import transaction
     check('actual_native_handler_registered',MMDHanders.save_pre_handler in bpy.app.handlers.save_pre)
     for obj in list(bpy.data.objects):bpy.data.objects.remove(obj,do_unlink=True)
     for material in list(bpy.data.materials):bpy.data.materials.remove(material)

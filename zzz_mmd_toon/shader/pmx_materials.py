@@ -20,7 +20,7 @@ try:
 except ImportError:
     bpy = None
 
-from . import toon_outline, toon_surface
+from . import backend, toon_outline, toon_surface
 
 
 ROLE_DOMAIN = {
@@ -638,18 +638,16 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         elif role in _BROW_AOV_ROLES:
             _aov(tree, 'Eyebrow', value=1.0, location=(500, -450))
 
-        # Goo preview 混合与单双面状态（忠实继承 PMX 原生双面设定）
+        # 混合与单双面状态（忠实继承 PMX 原生双面设定）
         native_double = bool(getattr(getattr(source, 'mmd_material', None), 'is_double_sided', False))
-        surface.use_backface_culling = False if role in (_OPAQUE_DOUBLE_ROLES | _BLEND_DOUBLE_ROLES) else (not native_double)
+        cull_flag = False if role in (_OPAQUE_DOUBLE_ROLES | _BLEND_DOUBLE_ROLES) else (not native_double)
         if role in _OPAQUE_DOUBLE_ROLES:
-            surface.blend_method = 'OPAQUE'
+            blend_mode = 'OPAQUE'
         elif role in _BLEND_DOUBLE_ROLES:
-            surface.blend_method = 'BLEND'
-        elif transparent:
-            surface.blend_method = 'HASHED'
+            blend_mode = 'BLEND'
         else:
-            surface.blend_method = 'HASHED'
-        surface.use_screen_refraction = False
+            blend_mode = 'HASHED'
+        backend.apply_surface_render_state(surface, blend_mode, cull_flag, screen_refraction=False)
         if hasattr(surface, 'use_transparent_shadow'):
             surface.use_transparent_shadow = True
 
@@ -673,9 +671,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         for i in range(1, 6):
             o_grp.inputs['OutlineColor' + (str(i) if i > 1 else '')].default_value = pal_lin
         ot.links.new(o_grp.outputs['Shader'], o_out.inputs['Surface'])
-        outline.use_backface_culling = True
-        outline.blend_method = 'OPAQUE'
-        outline.use_screen_refraction = False
+        backend.apply_surface_render_state(outline, 'OPAQUE', True, screen_refraction=False)
 
         for mat in (surface, outline):
             mat['zzz_owned'] = True

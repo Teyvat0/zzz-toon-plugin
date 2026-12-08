@@ -23,7 +23,8 @@ if 'bpy' not in sys.modules:
     bpy_stub.types = types.SimpleNamespace(NodeSocket=type('NodeSocket', (), {}))
     sys.modules['bpy'] = bpy_stub
 
-from zzz_mmd_toon import auto_mapping, pmx_classify, pmx_materials  # noqa: E402
+from zzz_mmd_toon.mapping import auto_mapping, pmx_classify  # noqa: E402
+from zzz_mmd_toon.shader import pmx_materials  # noqa: E402
 
 
 def _fake_mat(name_j, *, name_e='', alpha=1.0, edge=True, sphere_type='0',

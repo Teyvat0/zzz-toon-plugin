@@ -20,7 +20,8 @@ from pathlib import Path
 
 import bpy
 
-from . import resources, toon_outline, toon_surface
+from ..mapping import resources
+from . import backend, pmx_materials, toon_outline, toon_surface
 
 
 BACKEND_VERSION = "0.1.0"
@@ -76,8 +77,7 @@ def configure(resource_root: str, groups: dict[str, bpy.types.NodeTree], owner: 
     _CATALOG = {}
     _TEXTURE_INDEX = None
     _IMAGE_CACHE = {}
-    if tuple(bpy.app.version[:2]) != (4, 4):
-        raise RuntimeError("仿ZZZ渲染 material backend requires Blender 4.4 Goo")
+    backend.require_backend()
     if not isinstance(owner, str) or not owner.strip():
         raise ValueError("owner must be a non-empty workflow ownership token")
     chosen = _validate_groups(groups)
@@ -338,27 +338,29 @@ def _states(surface, md, role, alpha, diagnostics):
     # Audited MMD/Goo raster policy: an explicit backface request is not
     # cancelled by the separate double-sided/UV-lighting flag. This is NOT a
     # claim that every original-game or third-party Unity pass uses _Cull.
-    surface.use_backface_culling = resources.preview_backface_culling(md, role)
+    cull_flag = resources.preview_backface_culling(md, role)
     transparent = (alpha < 1.0 or md.get("_DstBlend") not in (None, 0.0)
                    or md.get("_RenderType") == 2.0)
     method = ("CLIP" if (md.get("_AlphaClip") or 0) > 0.5
               else "BLEND" if transparent else "HASHED")
     if role in _OPAQUE_DOUBLE_ROLES:
         method = "OPAQUE"
-        surface.use_backface_culling = False
+        cull_flag = False
     elif role in _BLEND_DOUBLE_ROLES:
         method = "BLEND"
-        surface.use_backface_culling = False
-    if not hasattr(surface, "blend_method"):
-        raise RuntimeError("Goo legacy EEVEE Material.blend_method is required")
-    surface.blend_method = method
+        cull_flag = False
+    applied_blend = backend.apply_surface_render_state(
+        surface,
+        method,
+        cull_flag,
+        screen_refraction=False,
+    )
     if md.get("_Cutoff") is not None:
         surface.alpha_threshold = _finite(md.get("_Cutoff"), "alpha cutoff")
-    surface.use_screen_refraction = False
     if hasattr(surface, "use_transparent_shadow"):
         surface.use_transparent_shadow = True
     diagnostics["preview_states"] = {
-        "blend_method": surface.blend_method,
+        "blend_method": applied_blend,
         "backface_culling": surface.use_backface_culling,
         "shader_alpha": alpha, "domain": ROLE_DOMAIN[role],
     }
@@ -635,9 +637,7 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             _set(outline_shader, "OtherDataTex", (1.0, 0.0, 0.0, 1.0), diagnostics,
                  "non-body fixed material id 0; no accidental Face SDF as M")
         ot.links.new(outline_shader.outputs["Shader"], out.inputs["Surface"])
-        outline.use_backface_culling = True
-        outline.blend_method = "OPAQUE"
-        outline.use_screen_refraction = False
+        backend.apply_surface_render_state(outline, "OPAQUE", True, screen_refraction=False)
         diagnostics["outline_policy"] = {
             "independent_palette_applied": False,
             "surface_nose_colors_unchanged": True,

@@ -146,7 +146,7 @@ def register_current_addons(report):
         for path in sorted(package.rglob('*.py')):
             report['protected_hashes'][str(path.resolve())] = sha256(path)
     return tuple(importlib.import_module('zzz_mmd_toon.' + name)
-                 for name in ('workflow', 'validation', 'mmd_adapter', 'renderer'))
+                 for name in ('workflow', 'core.validation', 'mmd.mmd_adapter', 'scene.renderer'))
 
 
 def counts():

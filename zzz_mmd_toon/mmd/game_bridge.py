@@ -1,16 +1,17 @@
 """Game JSON shader on the SAME original Material; native Morph inputs stay live."""
 import json
 import bpy
-from .outline_geometry import SHELL_ATTRIBUTE
-from . import resources, toon_surface
-
-# Incompatible authored shader policy: old saved configurations must be rebuilt
-# from trusted PMX / a pre-shading checkpoint, never silently re-baselined.
-RENDER_POLICY = 'mmd-game.v5-stage-alpha'
-EYE_SHADOW_ROLES = frozenset({'eye_shadow', 'eye_shadow_texture'})
-EYE_SHADOW_TINT_SOCKET = 'EyeShadowTint'
-# Linear transmittance, not display-sRGB pigment or opacity. Alpha is not used.
-EYE_SHADOW_TINT = (.713, .687, .687, 1.)
+from ..core.constants import (
+    EYE_SHADOW_ROLES,
+    EYE_SHADOW_TINT,
+    EYE_SHADOW_TINT_SOCKET,
+    RENDER_POLICY,
+)
+from ..core.queries import eye_shadow_tint_input
+from ..mapping import resources
+from ..shader import backend as shader_backend
+from ..shader import toon_surface
+from ..shader.outline_geometry import SHELL_ATTRIBUTE
 
 
 def culling_policy(source, surface, *, role, preserve_source_texture=False, override='AUTO'):
@@ -36,18 +37,7 @@ def culling_policy(source, surface, *, role, preserve_source_texture=False, over
             'inferred_source_overlay': bool(preserve_source_texture)}
 
 
-def eye_shadow_tint_input(material):
-    """The one documented editable renderer input; graph/links stay guarded."""
-    if material.get('zzz_render_policy') != RENDER_POLICY or material.get('preview_role') not in EYE_SHADOW_ROLES:
-        return None
-    tree = material.node_tree if material.use_nodes else None
-    wrapper = tree.nodes.get('ZZZ_GameEnhancement') if tree else None
-    if wrapper is None or wrapper.type != 'GROUP' or wrapper.node_tree is None:
-        return None
-    if wrapper.node_tree.get('zzz_eye_shadow_tint_control') != EYE_SHADOW_TINT_SOCKET:
-        return None
-    socket = wrapper.inputs.get(EYE_SHADOW_TINT_SOCKET)
-    return socket if socket is not None and not socket.is_linked else None
+# eye_shadow_tint_input re-exported from ..core.queries
 
 
 def _copy_graph(material, owner, *, destination=None, prefix=''):
@@ -158,7 +148,8 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         raise RuntimeError('原材质输出丢失: ' + source.name)
     old_group = native.node_tree
     previous = [(l.from_socket, l.to_socket) for l in out.inputs['Surface'].links]
-    old_blend, old_cull = source.blend_method, source.use_backface_culling
+    old_blend = shader_backend.get_surface_blend_mode(source)
+    old_cull = source.use_backface_culling
     created = []; group = None; owned_native = None
     try:
         group, surface_shader = _copy_graph(surface, owner)
@@ -279,7 +270,7 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         for link in list(out.inputs['Surface'].links): tree.links.remove(link)
         tree.links.new(wrapper.outputs['Shader'], out.inputs['Surface'])
         raster = culling_policy(source, surface, role=role, preserve_source_texture=preserve_source_texture, override=cull)
-        source.blend_method = 'HASHED'; source.use_backface_culling = raster['enabled']
+        shader_backend.apply_surface_render_state(source, 'HASHED', raster['enabled'])
         source['zzz_render_policy'] = RENDER_POLICY
         source['zzz_owner'] = owner; source['zzz_owned'] = True; source['zzz_game_bridge'] = True
         source['zzz_generic'] = False; source['preview_role'] = role
@@ -295,7 +286,8 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         for link in list(out.inputs['Surface'].links): tree.links.remove(link)
         for a, b in previous: tree.links.new(a, b)
         for node in reversed(created): tree.nodes.remove(node)
-        native.node_tree = old_group; source.blend_method = old_blend; source.use_backface_culling = old_cull
+        native.node_tree = old_group
+        shader_backend.apply_surface_render_state(source, old_blend, old_cull)
         for key in ('zzz_owner', 'zzz_owned', 'zzz_game_bridge', 'zzz_generic', 'zzz_render_policy', 'zzz_native_tree_ref', 'zzz_native_baseline_diffuse'):
             if key in source: del source[key]
         if owned_native is not None and owned_native.users == 0: bpy.data.node_groups.remove(owned_native)

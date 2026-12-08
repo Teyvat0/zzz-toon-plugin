@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "zzz_mmd_toon"
-version = "0.6.0"
+version = "0.7.0"
 name = "仿ZZZ渲染 · MMD"
 tagline = "无角色白名单：游戏资源/纯PMX双模式，含可选程序化舞台、16:9相机灯光预设与MMD 60fps舞蹈倍帧"
 maintainer = "Teyvat0"

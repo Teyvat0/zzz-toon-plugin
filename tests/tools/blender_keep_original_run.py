@@ -23,7 +23,7 @@ try:
     sys.path.insert(0, str(ROOT))
     import zzz_mmd_toon
     zzz_mmd_toon.register()
-    from zzz_mmd_toon import workflow, validation, mmd_adapter
+    from zzz_mmd_toon import workflow;from zzz_mmd_toon.core import validation;from zzz_mmd_toon.mmd import mmd_adapter
     sys.path.insert(0, str(testenv.mmd_parent()))
     import mmd_tools
     mmd_tools.register()
@@ -44,7 +44,7 @@ try:
     s.resource_dir, s.output_dir, s.samples, s.resolution = RES, str(O), 16, 400
     if '--pick' in argv and kept:
         # Simulate the sidebar: scan, choose first same-role JSON per kept slot, save, rescan (reload), run.
-        from zzz_mmd_toon import ui, user_mapping
+        from zzz_mmd_toon import ui;from zzz_mmd_toon.mapping import user_mapping
         ui.populate(s, plan)
         picked = {}
         for i, row in enumerate(s.rows):

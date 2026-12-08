@@ -19,7 +19,7 @@ def ensure_goo_nodes():
     """Verify Goo Engine shader node types required by ZZZ_Toon_Core exist."""
     missing = [t for t in ('ShaderNodeShaderInfo', 'ShaderNodeScreenspaceInfo') if not hasattr(bpy.types, t)]
     if missing:
-        raise RuntimeError('ZZZ_Toon_Core 需要 Goo Engine 4.4，当前 Blender 缺少节点类型: ' + ', '.join(missing))
+        raise RuntimeError('ZZZ_Toon_Core 需要 Goo 着色节点，当前 Blender 缺少节点类型: ' + ', '.join(missing))
 
 
 def _ensure_tree(name, reuse_existing):

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Separate currently required render inputs from retained source-image provenance."""
 import hashlib
 from pathlib import Path
@@ -44,7 +45,7 @@ def pack_retained_images(parts):
     Hashes of disconnected/native images never become required game-file hashes.
     """
     import bpy
-    from .validation import file_hash
+    from .hashing import file_hash
     required={im.as_pointer() for im in active_images(parts)}
     result=[]
     for image in sorted(retained_images(parts),key=lambda x:x.name_full):
@@ -165,7 +166,8 @@ def active_images(parts):
 
 def compositor_images(scene):
     """返回合成器中当前引用的所有图像数据块（含内置/外部 3D LUT）。"""
-    tree = getattr(scene, 'node_tree', None) if getattr(scene, 'use_nodes', False) else None
+    from .queries import scene_compositor_tree
+    tree = scene_compositor_tree(scene)
     if tree is None:
         return []
     images, seen = {}, set()

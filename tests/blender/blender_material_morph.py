@@ -25,7 +25,7 @@ try:
  check('correct_goo',bpy.app.version[:2]==(4,4) and 'Goo' in bpy.app.version_string)
  sys.path.insert(0,str(ROOT));import zzz_mmd_toon;zzz_mmd_toon.register()
  sys.path.insert(0,str(testenv.mmd_parent()));import mmd_tools;mmd_tools.register()
- from zzz_mmd_toon import workflow,validation,mmd_adapter
+ from zzz_mmd_toon import workflow;from zzz_mmd_toon.core import validation;from zzz_mmd_toon.mmd import mmd_adapter
  from mmd_tools.core.shader import _MaterialMorph
  info=json.loads((ROOT/'test_outputs'/KIND/'latest.json').read_text(encoding='utf-8'))
  path=Path(info['artifact']['path']).resolve()

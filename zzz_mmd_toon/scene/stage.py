@@ -10,7 +10,10 @@ import bpy
 import bmesh
 from mathutils import Vector
 
-from . import lighting, renderer, stage_presets
+from ..core.queries import scene_compositor_tree
+from ..shader import backend as shader_backend
+from . import light_rig, lighting, renderer, stage_presets
+from .light_rig import sync_shadow_sun_target
 
 STAGE_COLLECTION_PREFIX = 'ZZZ_舞台_'
 
@@ -361,19 +364,7 @@ def _build_shadow_sun(scene, col, owner, shadow_strength):
     return sun_ob
 
 
-def sync_shadow_sun_target(scene, main_sun, *, create_constraint=True):
-    """Keep stage shadow sun rotation synced when the main light changes."""
-    if not scene or main_sun is None:
-        return
-    for ob in scene.objects:
-        if ob.get('zzz_stage_role') == 'shadow_sun' and ob.type == 'LIGHT':
-            con = ob.constraints.get('ZZZ_FollowMainSun')
-            if con is None and create_constraint:
-                con = ob.constraints.new('COPY_ROTATION')
-                con.name = 'ZZZ_FollowMainSun'
-            if con is not None:
-                con.target = main_sun
-            ob.rotation_euler = tuple(main_sun.rotation_euler)
+# sync_shadow_sun_target re-exported from .light_rig
 
 
 def sync_floor_collider(scene, owner, enabled, *, ground_z=None, center_xy=None, scale=None):
@@ -598,7 +589,7 @@ def apply_light_preset(scene, preset_key):
     sun.update_tag()
     sync_shadow_sun_target(scene, sun)
 
-    tree = scene.node_tree if (scene.use_nodes and scene.node_tree) else None
+    tree = scene_compositor_tree(scene)
     if tree is not None:
         rim = tree.nodes.get('Group')
         if rim is not None and 'Brightness' in rim.inputs:
@@ -714,9 +705,7 @@ def apply_render_preset(scene, preset_key, *, aspect_ratio=None, video_format='M
 
     # Toon shader outputs pure Emission, so heavy SSR/GI/Raytracing can be disabled in fast presets.
     fast = bool(preset['fast_mode'])
-    for name in ('use_raytracing', 'use_gtao', 'use_fast_gi', 'use_ssr'):
-        if hasattr(e, name):
-            setattr(e, name, not fast)
+    shader_backend.configure_eevee(scene, fast_mode=fast)
 
     if preset['output_kind'] == 'VIDEO' and video_format == 'MP4':
         r.image_settings.file_format = 'FFMPEG'

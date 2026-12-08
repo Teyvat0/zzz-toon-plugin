@@ -15,7 +15,7 @@ import types
 import unittest
 
 
-_SOURCE = Path(__file__).resolve().parents[2] / "zzz_mmd_toon" / "resources.py"
+_SOURCE = Path(__file__).resolve().parents[2] / "zzz_mmd_toon" / "mapping" / "resources.py"
 resources = types.ModuleType("_zzz_binding_resources_tests")
 exec(compile(_SOURCE.read_text(encoding="utf-8"), str(_SOURCE), "exec"), resources.__dict__)
 

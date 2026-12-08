@@ -17,7 +17,7 @@ All installation, reports, checkpoints, saved projects and renders stay in the
 unique user_scripts parent. Existing reports are not overwritten. The addon is
 installed/enabled with preferences operators, never loaded from its source tree.
 Native MMD Tools remains an independently installed test prerequisite. The test
-imports PMX through its normal user-side API; installed addon 0.6.0 must then run
+imports PMX through its normal user-side API; installed addon 0.7.0 must then run
 mmd_tools.separate_by_materials(clean_shape_keys=False) BEFORE shading, prove exact
 original-index provenance, and save the distinct 01 pre-shading checkpoint. New
 Object/Mesh IDs are expected: only the post-split authored mesh is a strict guard
@@ -222,7 +222,7 @@ def zip_manifest(report, archive):
         'assets/matcap/Eff_MatCap_091.png',
         'assets/matcap/Eff_Matcap_047.png',
         'assets/matcap/Eff_MatCap_027.png',
-        'assets/matcap/Eff_Matcap_092.png',
+        'assets/matcap/Eff_MatCap_092.png',
         'assets/matcap/Eff_Matcap_Evelyn_WhiskeyGlass_1.png',
         'assets/matcap/Eff_Matcap_Socks.png',
         'assets/matcap/Eff_MatCap_025.png',
@@ -253,10 +253,27 @@ def zip_manifest(report, archive):
             source = SOURCE / Path(rel)
             require(source.is_file() and sha256(source) == value, 'ZIP bytes differ from current source: ' + raw)
             expected[rel] = value
-    required = {'__init__.py', 'ui.py', 'workflow.py', 'renderer.py', 'renderer_scene.py', 'renderer_rim.py', 'compositor_post.py', 'light_head.py', 'lighting.py', 'mmd_adapter.py', 'native_split.py', 'normal_audit.py', 'validation.py', 'user_mapping.py', 'ui_text.py', 'compat.py',
-                'resources.py', 'auto_mapping.py', 'pmx_classify.py', 'pmx_materials.py', 'materials.py', 'game_bridge.py', 'outline_geometry.py',
-                'application.py', 'dependencies.py', 'transaction.py',
-                'toon_build.py', 'toon_core.py', 'toon_lib.py', 'toon_maps.py', 'toon_outline.py', 'toon_surface.py',
+    required = {'__init__.py', 'application.py', 'workflow.py',
+                'core/__init__.py', 'core/capabilities.py', 'core/compat.py', 'core/constants.py',
+                'core/dependencies.py', 'core/hashing.py', 'core/queries.py', 'core/transaction.py',
+                'core/ui_hooks.py', 'core/validation.py',
+                'mapping/__init__.py', 'mapping/auto_mapping.py', 'mapping/common.py',
+                'mapping/overlay_proof.py', 'mapping/pmx_classify.py', 'mapping/resources.py',
+                'mapping/user_mapping.py',
+                'shader/__init__.py', 'shader/backend.py', 'shader/backend_goo44.py',
+                'shader/backend_npr53.py', 'shader/materials.py', 'shader/outline_geometry.py',
+                'shader/pmx_materials.py', 'shader/toon_build.py', 'shader/toon_core.py',
+                'shader/toon_lib.py', 'shader/toon_maps.py', 'shader/toon_outline.py',
+                'shader/toon_surface.py',
+                'mmd/__init__.py', 'mmd/game_bridge.py', 'mmd/mesh_ops.py', 'mmd/mmd_adapter.py',
+                'mmd/motion_60fps.py', 'mmd/native_split.py', 'mmd/normal_audit.py',
+                'scene/__init__.py', 'scene/compositor_post.py', 'scene/light_head.py',
+                'scene/light_rig.py', 'scene/lighting.py', 'scene/renderer.py',
+                'scene/renderer_rim.py', 'scene/renderer_scene.py', 'scene/stage.py',
+                'scene/stage_presets.py',
+                'ui/__init__.py', 'ui/live_tune.py', 'ui/operators_main.py',
+                'ui/operators_stage.py', 'ui/panels_main.py', 'ui/panels_mapping.py',
+                'ui/panels_stage.py', 'ui/state.py', 'ui/ui_text.py',
                 'blender_manifest.toml', 'README.md', 'LICENSE'}
     check(report, 'zip_required_universal_files_present', required.issubset(expected), sorted(required - set(expected)))
     check(report, 'zip_current_source_sha256_match', bool(expected), {'files': len(expected), 'manifest_sha256': digest(expected)})
@@ -371,7 +388,7 @@ def check_strict_baseline(report, workflow, validation, root, data, label):
     before = counts()
     state, parts, _, arm = workflow._existing(bpy.context, root, data['resource_dir'], data['outline_scale'])
     check(report, label + '_post_split_strict_guard',
-          state == data and data['version'] == workflow.VERSION == '0.6.0'
+          state == data and data['version'] == workflow.VERSION == '0.7.0'
           and data['mesh_guard_schema'] == validation.MESH_GUARD_SCHEMA
           and validation.mesh_state(parts) == data['mesh']
           and validation.skeleton(arm) == data['skeleton']
@@ -559,9 +576,9 @@ def execute(args, output, scripts, report, protected):
     check(report, 'actual_preferences_addon_enable', result == {'FINISHED'}, sorted(result))
     addon = importlib.import_module(PACKAGE)
     workflow, validation, adapter, renderer, ui = (importlib.import_module(PACKAGE + '.' + name)
-                                                 for name in ('workflow', 'validation', 'mmd_adapter', 'renderer', 'ui'))
-    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 6, 0)
-          and workflow.VERSION == '0.6.0', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
+                                                 for name in ('workflow', 'core.validation', 'mmd.mmd_adapter', 'scene.renderer', 'ui'))
+    check(report, 'universal_addon_version', tuple(addon.bl_info['version']) == (0, 7, 0)
+          and workflow.VERSION == '0.7.0', {'addon': addon.bl_info['version'], 'workflow': workflow.VERSION})
     default_bundle(report, addon, renderer, ui, installed, expected, 'first_enable')
     module_origins(report, installed, expected, 'first_enable')
     enable_native_mmd(report, protected, adapter)

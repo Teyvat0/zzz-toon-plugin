@@ -520,7 +520,7 @@ def main():
     import mmd_tools
     mmd_tools.register()
     global game_bridge, materials, resources, validation, workflow, toon_surface, FnMaterial, _MaterialMorph
-    from zzz_mmd_toon import game_bridge, materials, resources, validation, workflow, toon_surface
+    from zzz_mmd_toon import workflow;from zzz_mmd_toon.core import validation;from zzz_mmd_toon.mapping import resources;from zzz_mmd_toon.mmd import game_bridge;from zzz_mmd_toon.shader import materials, toon_surface
     from mmd_tools.core.material import FnMaterial
     from mmd_tools.core.shader import _MaterialMorph
     REPORT['render_policy'] = game_bridge.RENDER_POLICY

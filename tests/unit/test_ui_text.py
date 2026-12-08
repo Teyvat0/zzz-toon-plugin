@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'zzz_mmd_toon'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'zzz_mmd_toon' / 'ui'))
 import ui_text  # noqa: E402  (bpy-free module, imported directly)
 
 

@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""舞台/构图/灯光出图预设面板与 60fps 舞蹈倍帧面板。"""
+import bpy
+from ..mmd import motion_60fps
+from ..scene import lighting, stage, stage_presets
+from . import live_tune
+from .panels_main import _wrapped
+
+class ZZZ_PT_stage(bpy.types.Panel):
+    bl_label = '舞台与出图'
+    bl_idname = 'ZZZ_PT_stage'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = '仿ZZZ渲染'
+    bl_parent_id = 'ZZZ_PT_render'
+
+    def draw(self, context):
+        layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
+        configured = lighting.group_for(scene) is not None and bool(scene.get('zzz_owner'))
+
+        # 1. 舞台与地面
+        box = layout.box()
+        box.label(text='舞台与地面（可选）', icon='MESH_GRID')
+        box.prop(settings, 'stage_preset', text='预设')
+        if settings.stage_preset not in ('NONE', 'TRANSPARENT'):
+            row_col = box.row(align=True)
+            row_col.prop(settings, 'stage_color', text='主色')
+            if settings.stage_preset == 'ZZZ_PEDESTAL':
+                row_col.prop(settings, 'stage_accent_color', text='光环')
+            box.prop(settings, 'stage_shadow_strength', slider=True)
+        box.prop(settings, 'floor_collider')
+        if configured:
+            row_act = box.row(align=True)
+            row_act.operator('zzz_toon.apply_stage', text='刷新舞台', icon='FILE_REFRESH')
+            row_act.operator('zzz_toon.clear_stage', text='清空舞台', icon='TRASH')
+
+        # 2. 相机与构图
+        box = layout.box()
+        box.label(text='相机与构图', icon='CAMERA_DATA')
+        box.row(align=True).prop(settings, 'aspect_ratio', expand=True)
+        if configured:
+            row_fr = box.row(align=True)
+            for key, label in (('FULL', '全身'), ('HALF', '半身'), ('CLOSEUP', '特写'), ('HERO_45', '侧45°')):
+                op = row_fr.operator('zzz_toon.apply_framing', text=label, depress=(settings.framing_preset == key))
+                op.framing = key
+                op.lens = 0.0
+            row_lens = box.row(align=True)
+            row_lens.prop(settings, 'camera_lens', text='焦距')
+            for mm in stage_presets.LENS_PRESETS:
+                op = row_lens.operator('zzz_toon.apply_framing', text='%d' % int(mm),
+                                       depress=(abs(settings.camera_lens - mm) < 0.5))
+                op.framing = ''
+                op.lens = mm
+            row_dof = box.row(align=True)
+            row_dof.prop(settings, 'dof_enabled', text='头部景深')
+            if settings.dof_enabled:
+                row_dof.prop(settings, 'dof_fstop', text='F')
+            box.prop(settings, 'vmd_camera_yield')
+        else:
+            _wrapped(box, context, '可先选好画幅比例（默认 16:9 横屏）；配置后可一键切全身/半身/特写及头部景深。', 'INFO', limit=3)
+
+        # 3. 灯光氛围
+        box = layout.box()
+        box.label(text='灯光氛围', icon='LIGHT_SUN')
+        box.prop(settings, 'light_preset', text='氛围')
+        if configured:
+            col_sun = box.column(align=True)
+            col_sun.prop(settings, 'sun_azimuth', slider=True)
+            col_sun.prop(settings, 'sun_elevation', slider=True)
+
+        # 4. 渲染与性能
+        box = layout.box()
+        box.label(text='渲染与性能预设', icon='RENDER_ANIMATION')
+        row_rp = box.row(align=True)
+        for key, label in (('PREVIEW', '快速预览'), ('STILL_HD', '高清静帧'), ('DANCE_60FPS', '60fps舞蹈')):
+            op = row_rp.operator('zzz_toon.apply_render_preset', text=label, depress=(settings.render_preset == key))
+            op.preset = key
+        if settings.render_preset == 'DANCE_60FPS':
+            box.row(align=True).prop(settings, 'video_format', expand=True)
+            if settings.stage_preset == 'TRANSPARENT' and settings.video_format == 'MP4':
+                warn = box.box()
+                warn.alert = True
+                _wrapped(warn, context, 'H.264 MP4 不支持 Alpha 透明通道，导出将为黑底；如需透明底请改选「PNG 序列帧」。', 'ERROR', limit=3)
+        if configured:
+            box.operator('zzz_toon.apply_render_preset', text='应用当前渲染参数到场景', icon='CHECKMARK').preset = ''
+
+
+class ZZZ_PT_motion_60fps(bpy.types.Panel):
+    bl_label = 'MMD 舞蹈 60fps'
+    bl_idname = 'ZZZ_PT_motion_60fps'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = '仿ZZZ渲染'
+    bl_parent_id = 'ZZZ_PT_render'
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.zzz_toon
+        info = motion_60fps.inspect_motion_status(context, include_camera=settings.motion_include_camera)
+        box = layout.box()
+        box.label(text='帧率: %d fps  ·  帧范围: %d–%d' % (info['fps'], info['frame_start'], info['frame_end']), icon='TIME')
+        if info['total_actions']:
+            box.label(text='动作: %d 个（已倍帧 %d / 待处理 %d）' % (
+                info['total_actions'], info['scaled_actions'], info['unscaled_actions']), icon='ACTION')
+        else:
+            box.label(text='尚未检测到关键帧动作（可先导入 VMD 动作）', icon='INFO')
+        layout.prop(settings, 'motion_include_camera')
+        row = layout.row(align=True)
+        row.scale_y = 1.25
+        row.operator('zzz_toon.scale_60fps', text='一键 30 → 60fps 倍帧', icon='PLAY')
+        row.operator('zzz_toon.restore_30fps', text='还原 30fps', icon='REW')
+        if info['physics_built']:
+            warn = layout.box()
+            warn.alert = True
+            _wrapped(warn, context, '检测到已构建 MMD 物理：倍帧后请前往 MMD Tools 先点 Clean Physics，再在 60fps 下重新 Build 并烘焙缓存！', 'ERROR', limit=4)

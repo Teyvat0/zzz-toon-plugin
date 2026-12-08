@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """MMD Tools compatibility helpers. No bpy import, so unit tests can run them anywhere."""
 import re
 from pathlib import Path

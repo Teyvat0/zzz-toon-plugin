@@ -21,7 +21,7 @@ try:
  source_manifest={str(p):__import__('hashlib').sha256(p.read_bytes()).hexdigest() for p in (ROOT/'zzz_mmd_toon').rglob('*.py')}
  R['production_source_manifest']=source_manifest
  sys.path.insert(0,str(ROOT));import zzz_mmd_toon;zzz_mmd_toon.register()
- from zzz_mmd_toon import workflow,validation,mmd_adapter,ui,game_bridge
+ from zzz_mmd_toon import workflow,ui;from zzz_mmd_toon.core import validation;from zzz_mmd_toon.mmd import mmd_adapter,game_bridge
  sys.path.insert(0,str(testenv.mmd_parent()))
  import mmd_tools;mmd_tools.register()
  bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)

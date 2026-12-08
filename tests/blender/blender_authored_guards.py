@@ -33,7 +33,7 @@ import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).r
 from mathutils import Matrix
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'zzz_mmd_toon' / 'validation.py'
+SOURCE = ROOT / 'zzz_mmd_toon' / 'core' / 'validation.py'
 NORMAL_TEST = ROOT / 'tests' / 'blender' / 'blender_normal_guards.py'
 AUTHORITATIVE_BLENDER = testenv.goo_exe()
 SCHEMA = 'authored-mesh.v3-shape-attribute-uv-structure'

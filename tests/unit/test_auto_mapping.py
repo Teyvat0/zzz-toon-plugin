@@ -29,23 +29,18 @@ import unittest
 from unittest.mock import patch
 
 
-_PACKAGE = "_zzz_required_mapping_unittest"
+_PACKAGE = "zzz_mmd_toon"
 _SOURCE = Path(__file__).resolve().parents[2] / "zzz_mmd_toon"
-package = types.ModuleType(_PACKAGE)
-package.__path__ = [str(_SOURCE)]
-sys.modules[_PACKAGE] = package
-# Bypass bpy-dependent add-on registration and optional .pyc generation.
-for _module_name in ("resources", "auto_mapping"):
-    _full_name = _PACKAGE + "." + _module_name
-    _spec = importlib.util.spec_from_file_location(_full_name, _SOURCE / (_module_name + ".py"))
-    _module = importlib.util.module_from_spec(_spec)
-    sys.modules[_full_name] = _module
-    _path = _SOURCE / (_module_name + ".py")
-    exec(compile(_path.read_text(encoding="utf-8"), str(_path), "exec"), _module.__dict__)
-    setattr(package, _module_name, _module)
-
-mapping = sys.modules[_PACKAGE + ".auto_mapping"]
-resources = sys.modules[_PACKAGE + ".resources"]
+if _PACKAGE not in sys.modules:
+    _pkg = types.ModuleType(_PACKAGE)
+    _pkg.__path__ = [str(_SOURCE)]
+    sys.modules[_PACKAGE] = _pkg
+if (_PACKAGE + ".mapping") not in sys.modules:
+    _mpkg = types.ModuleType(_PACKAGE + ".mapping")
+    _mpkg.__path__ = [str(_SOURCE / "mapping")]
+    sys.modules[_PACKAGE + ".mapping"] = _mpkg
+    setattr(sys.modules[_PACKAGE], "mapping", _mpkg)
+from zzz_mmd_toon.mapping import auto_mapping as mapping, resources  # noqa: E402
 
 
 class FakeImage:
@@ -1353,7 +1348,7 @@ class FaceMissingLightTexFallbackTests(MappingTestCase):
 
     def test_user_mapping_persists_face_sdf_source_and_custom_path(self):
         import tempfile
-        from zzz_mmd_toon import user_mapping
+        from zzz_mmd_toon.mapping import user_mapping
         with tempfile.TemporaryDirectory() as tmp:
             rows = [{
                 "slot": 0, "name": "颜", "stem": "MAT_Face", "keep_original": False,
@@ -1415,7 +1410,7 @@ class MatCapPathIDFallbackTests(MappingTestCase):
 
     def test_toon_surface_skinmatid_default_and_no_highlightshape_spec_kill(self):
         import ast
-        src = (_SOURCE / "toon_surface.py").read_text(encoding="utf-8")
+        src = (_SOURCE / "shader" / "toon_surface.py").read_text(encoding="utf-8")
         self.assertNotIn("_scalar_ramp(g, maps.outputs['ID'], p, 'HighlightShape'", src)
         self.assertIn("'SkinMatId': 5", src)
         tree = ast.parse(src)

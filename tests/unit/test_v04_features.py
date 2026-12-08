@@ -28,7 +28,9 @@ if 'bpy' not in sys.modules:
     bpy_stub.types = types.SimpleNamespace(NodeSocket=type('NodeSocket', (), {}))
     sys.modules['bpy'] = bpy_stub
 
-from zzz_mmd_toon import auto_mapping, compositor_post, renderer_rim, resources, validation  # noqa: E402
+from zzz_mmd_toon.core import validation  # noqa: E402
+from zzz_mmd_toon.mapping import auto_mapping, resources  # noqa: E402
+from zzz_mmd_toon.scene import compositor_post, renderer_rim  # noqa: E402
 
 
 class _EditableSocket:

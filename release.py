@@ -71,7 +71,7 @@ def bump(version):
     print('bumped %s -> %s in %d files' % ('.'.join(map(str, old)), version, len(texts)))
 
 
-MIRROR = ('zzz_mmd_toon/*.py', 'zzz_mmd_toon/assets/**/*', 'zzz_mmd_toon/README.md', 'zzz_mmd_toon/LICENSE', 'zzz_mmd_toon/blender_manifest.toml',
+MIRROR = ('zzz_mmd_toon/**/*.py', 'zzz_mmd_toon/assets/**/*', 'zzz_mmd_toon/README.md', 'zzz_mmd_toon/LICENSE', 'zzz_mmd_toon/blender_manifest.toml',
           'docs/*.md', 'docs/images/*', 'tests/**/*.py', 'tests/fixtures.example.json', '.github/workflows/*.yml',
           'build_release.py', 'release.py', 'README.md', 'LICENSE', '.gitignore', '.gitattributes')
 

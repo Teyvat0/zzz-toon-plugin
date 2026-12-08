@@ -6,6 +6,7 @@ import bpy
 from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
+from ..core.queries import head_bone
 from . import stage_presets
 from .renderer_scene import build, preflight, base  # noqa: F401  (public entry points)
 from .renderer_scene import KEEP  # noqa: F401
@@ -93,8 +94,7 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
 
 
 def head_frame(context, arm, keep, controls, owner, *, face_parts=None):
-    from . import mmd_adapter
-    head = mmd_adapter.head_bone(arm)
+    head = head_bone(arm)
     context.view_layer.update()
     if head is not None:
         # validation.scene_gate strictly verifies HeadCenter tracks arm.matrix_world @ head.head.

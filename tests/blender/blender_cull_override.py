@@ -9,7 +9,9 @@ PMX, RES, OUT = sys.argv[sys.argv.index('--') + 1:][:3]
 sys.path.insert(0, str(ROOT))
 import zzz_mmd_toon
 zzz_mmd_toon.register()
-from zzz_mmd_toon import workflow, mmd_adapter, ui, user_mapping
+from zzz_mmd_toon import workflow, ui
+from zzz_mmd_toon.mapping import user_mapping
+from zzz_mmd_toon.mmd import mmd_adapter
 sys.path.insert(0, str(testenv.mmd_parent()))
 import mmd_tools
 mmd_tools.register()

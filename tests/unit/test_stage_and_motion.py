@@ -21,7 +21,8 @@ if 'bpy' not in sys.modules:
     bpy_stub.types = types.SimpleNamespace(NodeSocket=type('NodeSocket', (), {}))
     sys.modules['bpy'] = bpy_stub
 
-from zzz_mmd_toon import motion_60fps, stage_presets  # noqa: E402
+from zzz_mmd_toon.mmd import motion_60fps  # noqa: E402
+from zzz_mmd_toon.scene import stage_presets  # noqa: E402
 
 
 class TestStagePresets(unittest.TestCase):
@@ -195,7 +196,7 @@ class TestGuiCrashGuards(unittest.TestCase):
         self.assertIn('_PROGRESS_ACTIVE', src)
 
     def test_lighting_current_handles_invalid_and_deleted_sun(self):
-        from zzz_mmd_toon import lighting
+        from zzz_mmd_toon.scene import lighting
 
         class DeadSun:
             @property
@@ -242,7 +243,10 @@ class TestGuiCrashGuards(unittest.TestCase):
         )
         saved_modules = {k: sys.modules.get(k) for k in (
             'bpy.props', 'mathutils', 'bmesh', 'bpy_extras', 'bpy_extras.object_utils',
-            'zzz_mmd_toon.ui', 'zzz_mmd_toon.workflow', 'zzz_mmd_toon.renderer', 'zzz_mmd_toon.stage',
+            'zzz_mmd_toon.ui', 'zzz_mmd_toon.ui.state', 'zzz_mmd_toon.ui.live_tune',
+            'zzz_mmd_toon.ui.panels_main', 'zzz_mmd_toon.ui.panels_mapping', 'zzz_mmd_toon.ui.panels_stage',
+            'zzz_mmd_toon.ui.operators_main', 'zzz_mmd_toon.ui.operators_stage',
+            'zzz_mmd_toon.workflow', 'zzz_mmd_toon.scene.renderer', 'zzz_mmd_toon.scene.stage',
         )}
         sys.modules['bpy.props'] = stub_props
         sys.modules.setdefault('mathutils', types.SimpleNamespace(Matrix=object, Vector=object))
@@ -252,7 +256,9 @@ class TestGuiCrashGuards(unittest.TestCase):
         sys.modules.setdefault('bpy_extras.object_utils', obj_utils)
         try:
             import importlib
-            sys.modules.pop('zzz_mmd_toon.ui', None)
+            for key in list(sys.modules):
+                if key == 'zzz_mmd_toon.ui' or key.startswith('zzz_mmd_toon.ui.'):
+                    sys.modules.pop(key, None)
             ui_mod = importlib.import_module('zzz_mmd_toon.ui')
             ev = _json.dumps({'choices': [{'stem': 'MAT_A_Body', 'same_role': True}]}, ensure_ascii=False)
             settings = types.SimpleNamespace(row_index=0, rows=[types.SimpleNamespace(evidence_json=ev)])
@@ -262,7 +268,7 @@ class TestGuiCrashGuards(unittest.TestCase):
             self.assertIs(first, second)
             self.assertEqual(first[0][0], 'MAT_A_Body')
 
-            ui_src = (ROOT / 'zzz_mmd_toon' / 'ui.py').read_text(encoding='utf-8')
+            ui_src = (ROOT / 'zzz_mmd_toon' / 'ui' / 'state.py').read_text(encoding='utf-8')
             for prop in ('rim_brightness', 'lut_strength', 'lut_exposure', 'bloom_threshold', 'bloom_intensity'):
                 self.assertIn(prop + ':', ui_src)
                 self.assertIn('description=', ui_src)

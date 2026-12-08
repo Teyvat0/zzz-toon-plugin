@@ -1,29 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native MMD data access. Never imports PMX, rebinds or generates weights."""
-import importlib
-import sys
-from collections import Counter
 import bpy
-from . import validation
-
-
-def native():
-    names = [n for n in sys.modules if n == 'mmd_tools' or n.endswith('.mmd_tools')]
-    names += [n for n in bpy.context.preferences.addons.keys() if n == 'mmd_tools' or n.endswith('.mmd_tools')]
-    for name in dict.fromkeys(names):
-        mod = importlib.import_module(name)
-        if hasattr(bpy.types.PoseBone, 'mmd_bone'):
-            model_cls = importlib.import_module(name + '.core.model').Model
-            try:
-                fn_mat = importlib.import_module(name + '.core.material').FnMaterial
-                utils_mod = importlib.import_module(name + '.utils')
-                has_ops = hasattr(bpy.ops, 'mmd_tools') and hasattr(bpy.ops.mmd_tools, 'separate_by_materials')
-            except Exception as exc:
-                raise RuntimeError('当前 MMD Tools 版本接口不兼容，请更新至 Blender 4.x 适配版: ' + str(exc)) from exc
-            if not (hasattr(model_cls, 'findRoot') and hasattr(utils_mod, 'separateByMaterials') and fn_mat and has_ops):
-                raise RuntimeError('当前 MMD Tools 缺少必需接口（findRoot / FnMaterial / separate_by_materials）')
-            return mod, model_cls
-    raise RuntimeError('请先安装并启用 MMD Tools，再自行导入 PMX（推荐保留日文骨名、DISPLAY、PHYSICS）')
+from ..core import validation
+from ..core.queries import head_bone
+from .mesh_ops import native
+from .native_split import separate
 
 
 def selected(context):
@@ -69,18 +50,7 @@ def material_name(mat):
     return getattr(getattr(mat, 'mmd_material', None), 'name_j', '') or mat.name
 
 
-def head_bone(arm):
-    """Language-independent aliases; no profile, character name or bone count."""
-    for aliases in (
-        {'頭'},
-        {'head', '頭部', '头', '头部', '頭骨', 'bip001 head', 'bip001_head', 'bone_head', 'j_head', 'head_01'},
-    ):
-        found = [b for b in arm.pose.bones if
-                 (getattr(getattr(b, 'mmd_bone', None), 'name_j', '') or b.name).casefold() in aliases
-                 or b.name.casefold() in aliases]
-        if len(found) == 1:
-            return found[0]
-    return None
+# head_bone re-exported from ..core.queries
 
 
 def show_complete_rig(root, arm):
@@ -111,7 +81,6 @@ def show_complete_rig(root, arm):
 
 def prepare_universal(context, rig, root, arm, meshes, owner):
     """Native material separation FIRST, exact provenance proof, then strict guard."""
-    from .native_split import separate
     parts, report = separate(context, rig, root, arm, meshes, original_materials(meshes), owner)
     report['bone_ui'] = show_complete_rig(root, arm)
     return parts, report

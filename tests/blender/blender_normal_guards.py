@@ -123,7 +123,7 @@ def addons(report):
     require(inside(Path(mmd.__file__).resolve(), (MMD_PARENT / 'mmd_tools').resolve()), 'Wrong MMD Tools loaded')
     if not hasattr(bpy.types.PoseBone, 'mmd_bone'):
         mmd.register()
-    return tuple(importlib.import_module('zzz_mmd_toon.' + name) for name in ('workflow', 'validation', 'mmd_adapter', 'renderer'))
+    return tuple(importlib.import_module('zzz_mmd_toon.' + name) for name in ('workflow', 'core.validation', 'mmd.mmd_adapter', 'scene.renderer'))
 
 
 @contextmanager

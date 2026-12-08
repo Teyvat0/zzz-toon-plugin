@@ -12,7 +12,7 @@ def material(name):
     m=bpy.data.materials.new(name);m.use_nodes=True;return m
 try:
     check('correct_goo',bpy.app.version[:3]==(4,4,3) and 'Goo' in bpy.app.version_string)
-    sys.path.insert(0,str(ROOT));from zzz_mmd_toon import dependencies
+    sys.path.insert(0,str(ROOT));from zzz_mmd_toon.core import dependencies
     for obj in list(bpy.data.objects):bpy.data.objects.remove(obj,do_unlink=True)
     parts={}
     for slot in range(2):

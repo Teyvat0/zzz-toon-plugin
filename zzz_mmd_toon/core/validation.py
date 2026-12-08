@@ -10,45 +10,20 @@ try:
 except ImportError:
     np = None
 
-_FILE_HASH_CACHE = {}
+from .constants import MESH_GUARD_SCHEMA
+from .hashing import artifact, digest, file_hash
+from .queries import (
+    current_face_light,
+    current_light,
+    eye_shadow_tint_input,
+    head_bone,
+    scene_compositor_tree,
+    surface_blend_mode,
+)
+
 _EMPTY_WEIGHTS_TOKEN = struct.pack('<Q', 2) + b'[]'
 _NORMALS_POLY_DT = np.dtype([('ls', '<i4'), ('lt', '<i4'), ('sm', np.bool_)], align=False) if np is not None else None
 _MESH_TRI_DT = np.dtype([('v', '<3i4'), ('m', '<i4')], align=False) if np is not None else None
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')).hexdigest()
-
-
-def file_hash(path):
-    p = Path(path)
-    try:
-        st = p.stat()
-        key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
-    except OSError:
-        key = None
-    if key is not None and key in _FILE_HASH_CACHE:
-        return _FILE_HASH_CACHE[key]
-    h = hashlib.sha256()
-    with p.open('rb') as f:
-        for block in iter(lambda: f.read(1048576), b''):
-            h.update(block)
-    out = h.hexdigest()
-    if key is not None:
-        if len(_FILE_HASH_CACHE) >= 512:
-            _FILE_HASH_CACHE.clear()
-        _FILE_HASH_CACHE[key] = out
-    return out
-
-
-def artifact(path):
-    path = Path(path)
-    sha, md5 = hashlib.sha256(), hashlib.md5()
-    with path.open('rb') as f:
-        for block in iter(lambda: f.read(1048576), b''):
-            sha.update(block)
-            md5.update(block)
-    return {'path': str(path), 'bytes': path.stat().st_size, 'sha256': sha.hexdigest(), 'md5': md5.hexdigest()}
 
 
 def skeleton(arm):
@@ -60,7 +35,7 @@ def skeleton(arm):
 
 
 # Incompatible with v2: rebuild from trusted PMX/checkpoint, NEVER rebase old runs.
-MESH_GUARD_SCHEMA = 'authored-mesh.v3-shape-attribute-uv-structure'
+# MESH_GUARD_SCHEMA imported from .constants
 
 _INTRINSIC_MESH_ATTRIBUTES = {
     'position': ('FLOAT_VECTOR', 'POINT'), '.edge_verts': ('INT32_2D', 'EDGE'),
@@ -635,7 +610,6 @@ def shader_state_data(parts):
             if native.mute:
                 raise RuntimeError('原生材质 Morph 桥组被静音: ' + mat.name)
             rows.append((slot, mat.name, 'native_bridge_structure', graph_state(native.node_tree)))
-            from .game_bridge import eye_shadow_tint_input
             tint_control = eye_shadow_tint_input(mat)
             if tint_control is not None and not all(math.isfinite(float(x)) and 0. <= float(x) <= 1. for x in tint_control.default_value):
                 raise RuntimeError('目影透射颜色必须是有限的0..1 RGB(A): ' + mat.name)
@@ -664,7 +638,7 @@ def shader_state_data(parts):
                          'vector_type','mute','domain','transform_space','is_active_output','attribute_name') if hasattr(n,p)}
                 authored.append((n.name, n.bl_idname, props, defaults,
                                  graph_state(n.node_tree) if getattr(n,'node_tree',None) else None))
-            rows.append((slot, mat.name, 'live_morph_wrapper', mat.blend_method, mat.use_backface_culling,
+            rows.append((slot, mat.name, 'live_morph_wrapper', surface_blend_mode(mat), mat.use_backface_culling,
                          authored, sorted((l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
                                            l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
                                           for l in mat.node_tree.links if l.from_node in nodes or l.to_node in nodes)))
@@ -694,18 +668,19 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
     from mathutils import Vector
     if scene.camera is None or scene.camera.type != 'CAMERA' or scene.camera.name not in scene.objects:
         raise RuntimeError('渲染相机丢失或不属于当前场景')
-    if not scene.render.use_compositing or not scene.use_nodes or not scene.node_tree:
+    comp_tree = scene_compositor_tree(scene)
+    if not scene.render.use_compositing or comp_tree is None:
         raise RuntimeError('双层合成器被关闭')
     for name in ('ViewLayer', 'Eye'):
         layer = scene.view_layers.get(name)
         if layer is None or not layer.use or not layer.use_pass_z:
             raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
-    if compositor and digest(graph_state(scene.node_tree)) != compositor:
+    if compositor and digest(graph_state(comp_tree)) != compositor:
         raise RuntimeError('已配置的双层合成链路被修改；请回退后重新配置')
-    rlayers = [n for n in scene.node_tree.nodes if n.type == 'R_LAYERS']
+    rlayers = [n for n in comp_tree.nodes if n.type == 'R_LAYERS']
     if not {'ViewLayer', 'Eye'}.issubset({n.layer for n in rlayers}) or any(n.scene != scene for n in rlayers):
         raise RuntimeError('合成器引用了其它场景或缺少眼层')
-    if not any(n.type == 'COMPOSITE' and n.inputs[0].is_linked for n in scene.node_tree.nodes):
+    if not any(n.type == 'COMPOSITE' and n.inputs[0].is_linked for n in comp_tree.nodes):
         raise RuntimeError('合成器输出已断开')
     from .dependencies import compositor_images
     for cim in compositor_images(scene):
@@ -730,12 +705,11 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
             raise RuntimeError('眼层头发排除配置被修改')
         if key == 'Eye' and (eye.exclude or eye.holdout):
             raise RuntimeError('眼层眼睛集合被关闭')
-    from . import lighting
     gn = groups['LightHead']
-    sun = lighting.current(gn, keep['Sun'])   # the user may have picked another sun as main light
+    sun = current_light(gn, keep['Sun'])   # the user may have picked another sun as main light
     if sun.type != 'LIGHT' or sun.data.type != 'SUN' or sun.hide_render or sun.hide_viewport:
         raise RuntimeError('必需 Sun 灯光被删除/关闭')
-    face_sun = lighting.current_face(gn, sun)
+    face_sun = current_face_light(gn, sun)
     if face_sun.type != 'LIGHT' or face_sun.data.type != 'SUN' or face_sun.hide_render or face_sun.hide_viewport:
         raise RuntimeError('必需面部 Sun 灯光被删除/关闭')
     drivers = list(gn.animation_data.drivers) if gn.animation_data else []
@@ -744,8 +718,7 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
         raise RuntimeError('Sun 驱动目标不正确')
     center = keep['HeadCenter']
     anchor = center.parent
-    from . import mmd_adapter
-    head = mmd_adapter.head_bone(arm)
+    head = head_bone(arm)
     if anchor is None:
         raise RuntimeError('渲染头坐标丢失')
     if anchor.get('zzz_head_fallback'):

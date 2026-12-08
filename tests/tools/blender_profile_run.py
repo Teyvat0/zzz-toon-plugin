@@ -11,7 +11,7 @@ RENDER = (argv[2] != '0') if len(argv) > 2 else False
 sys.path.insert(0, str(ROOT))
 import zzz_mmd_toon
 zzz_mmd_toon.register()
-from zzz_mmd_toon import workflow, validation, mmd_adapter, renderer, transaction, dependencies, application, game_bridge
+from zzz_mmd_toon import application, workflow;from zzz_mmd_toon.core import dependencies, transaction, validation;from zzz_mmd_toon.mmd import game_bridge, mmd_adapter;from zzz_mmd_toon.scene import renderer
 sys.path.insert(0, str(testenv.mmd_parent()))
 import mmd_tools
 mmd_tools.register()

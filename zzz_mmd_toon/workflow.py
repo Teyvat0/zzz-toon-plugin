@@ -13,7 +13,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
 from .shader import materials, outline_geometry
 
-VERSION = '0.8.17'
+VERSION = '0.8.18'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 

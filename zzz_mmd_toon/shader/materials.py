@@ -594,6 +594,20 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                         tree.links.remove(link)
                     tree.links.new(uv, mc.inputs['Vector'])
                     mc.projection = 'FLAT'
+
+                    # Socks matcap 的底色偏暖，裙子褶缝里露出袜面时会显得发黄；
+                    # 乘一个冷色，把露出的腿部压成中性深灰（不碰贴图本身）。
+                    cool = tree.nodes.new('ShaderNodeMixRGB')
+                    cool.blend_type = 'MULTIPLY'
+                    cool.inputs['Fac'].default_value = 0.65
+                    cool.inputs['Color2'].default_value = (0.72, 0.80, 0.95, 1.0)
+                    cool.label = 'Stocking Cool Tint'
+                    tree.links.new(mc.outputs['Color'], cool.inputs['Color1'])
+                    for link in list(mc.outputs['Color'].links):
+                        if link.to_node is not cool:
+                            target = link.to_socket
+                            tree.links.remove(link)
+                            tree.links.new(cool.outputs['Color'], target)
                 burst = p["MatCapColorBurst" + suffix]
                 tint = [c * burst for c in p["MatCapColorTint" + suffix][:3]]
                 amount = 0.0 if matcap_on == 0.0 else p["MatCapAlphaBurst" + suffix]

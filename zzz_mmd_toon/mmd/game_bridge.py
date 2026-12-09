@@ -8,7 +8,7 @@ from ..core.constants import (
     RENDER_POLICY,
 )
 from ..core.queries import eye_shadow_tint_input
-from ..mapping import resources
+from ..mapping import common, resources
 from ..shader import backend as shader_backend
 from ..shader import toon_surface
 from ..shader.outline_geometry import SHELL_ATTRIBUTE
@@ -258,15 +258,16 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             _, outline_shader = _copy_graph(outline, owner, destination=group, prefix='ZZZ_Outline_')
             hull = group.nodes.get('ZZZ_Outline_OutlineShader')   # darken the line on dark materials (see toon_outline.DARK_K)
             if hull is not None and role == 'hair':
-                # 游戏头发 _OutlineColor 是粉色 (1,0.505,0.505)，转换后描边发紫；
-                # 头发轮廓统一压成近黑冷色，避免紫边。
+                # 游戏头发 _OutlineColor 是粉色 (1,0.505,0.505)，转换后描边发紫。
+                # 改为按该材质基础贴图均值 ×0.35 自适应（黑发近黑、金发偏暖，无角色名）。
+                _hair_outline = common.hair_outline_color(common._base_image(source))
                 for _i in range(1, 6):
                     _sock = hull.inputs.get('OutlineColor' + (str(_i) if _i > 1 else ''))
                     if _sock is None:
                         continue
                     for _link in list(_sock.links):
                         group.links.remove(_link)
-                    _sock.default_value = (0.09, 0.09, 0.09, 1.0)
+                    _sock.default_value = _hair_outline
             if hull is not None and 'Base Color' in hull.inputs:
                 group.links.new(base_tint.outputs[0], hull.inputs['Base Color'])
             # FlipFaces produces an inverted hull. Cull only the hull's backfaces;

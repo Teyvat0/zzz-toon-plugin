@@ -189,6 +189,12 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.20, subtype='FACTOR',
                                 get=live_tune._get_brow_opacity, set=live_tune._set_brow_opacity,
                                 description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；默认 0.20；需 F12 渲染后查看')
+    chrome_hue: FloatProperty(name='镀铬色相', min=0.0, max=1.0, default=0.49,
+        description='有色金属镀铬的色相偏移。0.49=金色(默认)，调到 0.0/0.5 附近得到其他金属色；改后需文件回退再配置')
+    chrome_sat: FloatProperty(name='镀铬饱和', min=0.1, max=3.0, default=1.45,
+        description='镀铬饱和度乘数，1.45=默认；调低更接近银灰，调高更艳')
+    chrome_val: FloatProperty(name='镀铬明度', min=0.1, max=2.0, default=0.87,
+        description='镀铬明度乘数，0.87=默认；调高更亮')
     no_resource_mode: BoolProperty(
         name='纯 PMX 免资源（无需 JSON / 贴图目录）',
         default=False,

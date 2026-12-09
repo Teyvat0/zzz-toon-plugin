@@ -27,6 +27,11 @@ STAGE_COLORS = {
 }
 
 
+# 镀铬金色（审计 D4）：0.49/1.45/0.87 曾写死在 _build_matcap_chrome 里。
+# 插件在构建材质前按面板滑块覆盖此值；与着色器仓逐字节同步，改这里要同步 toon_build.py。
+CHROME_HSV = (0.49, 1.45, 0.87)
+
+
 def ensure_npr53_nodes(bpy_module=None):
     """校验当前 Blender 是否具备 5.3 原生 NPR 节点类型。"""
     types_obj = getattr(bpy_module, 'types', None) if bpy_module is not None else bpy.types
@@ -708,10 +713,10 @@ def _build_matcap_chrome(suffix, reuse_existing):
     sat = g.math('MULTIPLY', g.math('SUBTRACT', mxc, mnc), invm, label='Albedo Saturation')
     gate = g.math('MULTIPLY', g.smooth(sat, 0.3, 0.65), gi_c.outputs['Chrome Tint'], label='Colored Metal Gate')
     bright = g.mix(0.6, 1.0, mxc, kind='FLOAT')
-    kh = g.n('ShaderNodeHueSaturation', label='Gold Deepen (H=0.49 S=1.45 V=0.87)')
-    kh.inputs['Saturation'].default_value = 1.45
-    kh.inputs['Value'].default_value = 0.87
-    kh.inputs['Hue'].default_value = 0.49
+    kh = g.n('ShaderNodeHueSaturation', label='Gold Deepen (H=%.2f S=%.2f V=%.2f)' % CHROME_HSV)
+    kh.inputs['Saturation'].default_value = CHROME_HSV[1]
+    kh.inputs['Value'].default_value = CHROME_HSV[2]
+    kh.inputs['Hue'].default_value = CHROME_HSV[0]
     g.L(gi_c.outputs['Base Color'], kh.inputs['Color'])
     tint_c = g.vmath('SCALE', g.mix(gate, WHITE, kh.outputs[0]), bright).outputs[0]
     shade = g.mix(gi_c.outputs['S2'], (0.65, 0.65, 0.65, 1.0), WHITE)

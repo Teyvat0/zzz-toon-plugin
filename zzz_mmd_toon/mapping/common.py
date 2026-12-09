@@ -177,6 +177,34 @@ def _thumbnail(im, cache):
         return None
 
 
+def image_mean_rgb(im, cache=None):
+    """32px 缩略图的三通道均值（线性），用于需要「平均颜色」的通用规则。"""
+    thumb = _thumbnail(im, {} if cache is None else cache)
+    if not thumb or len(thumb) < 2:
+        return None
+    pixels = thumb[1]
+    count = len(pixels) // 3
+    if count <= 0:
+        return None
+    return (sum(pixels[0::3]) / count, sum(pixels[1::3]) / count, sum(pixels[2::3]) / count)
+
+
+HAIR_OUTLINE_SCALE = 0.35        # 发色均值 -> 描边色（黑发近黑、金发偏暖）
+HAIR_OUTLINE_RANGE = (0.02, 0.55)
+
+
+def hair_outline_color(im, cache=None, fallback=(0.09, 0.09, 0.09, 1.0)):
+    """头发描边按该材质基础贴图均值自适应，替代写死的近黑色（D29 的通用化）。
+
+    规则只依赖贴图本身，不含任何角色名/材质名；贴图不可读时退回近黑。
+    """
+    mean = image_mean_rgb(im, cache)
+    if mean is None:
+        return tuple(fallback)
+    low, high = HAIR_OUTLINE_RANGE
+    return tuple(min(high, max(low, channel * HAIR_OUTLINE_SCALE)) for channel in mean) + (1.0,)
+
+
 def _static_image(image):
     # Current-frame pixels cannot prove a low-alpha layer stays low-alpha. Do not
     # admit movies, sequences, tiled/viewer images, or animated image datablocks.

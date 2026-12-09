@@ -13,7 +13,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
 from .shader import materials, outline_geometry
 
-VERSION = '0.8.19'
+VERSION = '0.8.20'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -274,6 +274,16 @@ def _disk_policy(context):
     return max(0, int(keep or 0)), archives
 
 
+def _chrome_hsv(context):
+    """镀铬金色 HSV（D4）：面板可调，构建前写入着色器构建器。"""
+    settings = getattr(getattr(context, 'scene', None), 'zzz_toon', None)
+    if settings is None:
+        return (0.49, 1.45, 0.87)
+    return (float(getattr(settings, 'chrome_hue', 0.49)),
+            float(getattr(settings, 'chrome_sat', 1.45)),
+            float(getattr(settings, 'chrome_val', 0.87)))
+
+
 def _live_checkpoints():
     """清理旧运行目录时必须保留的路径：当前打开的工程与各场景正在用的回退点。"""
     paths = [bpy.data.filepath]
@@ -321,6 +331,8 @@ def _existing(context, root, resource_dir, outline_scale, *, mode=None):
         raise RuntimeError('资源目录已改变，请文件回退再配置')
     if abs(float(outline_scale)-data['outline_scale']) > 1e-6:
         raise RuntimeError('描边参数改变，请文件回退重新配置，不重复叠加')
+    if 'chrome_hsv' in data and any(abs(float(a)-float(b)) > 1e-6 for a, b in zip(data['chrome_hsv'], _chrome_hsv(bpy.context))):
+        raise RuntimeError('镀铬金色参数改变，请文件回退重新配置')
     for path, expected in data['resource_hashes'].items():
         if not Path(path).is_file() or validation.file_hash(path) != expected:
             raise RuntimeError('本次实际使用的增强资源已改变，请文件回退: '+path)
@@ -489,6 +501,9 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
     owner,output=transaction.new_run(output_dir)
     pruned=transaction.prune_runs(output.parent,keep_runs,_live_checkpoints())
     dependencies.invalidate_image_cache()
+    chrome_hsv=_chrome_hsv(context)
+    from .shader import toon_build_npr53 as _npr53
+    _npr53.CHROME_HSV=chrome_hsv
     report={'version':VERSION,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'profile':'universal-no-character-profile',
             'warnings':plan.get('warnings',[]),'plan':copy.deepcopy(rows),
             'limits':['Common game JSON/material-domain reconstruction, not exact game-shader reproduction','Native material separation verified by exact original-index provenance; original Material IDs retained',
@@ -571,6 +586,9 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                     face_uv_anchor = None
         _progress(context,60,'构建游戏材质与描边')
         report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale)
+        # 核心组可能被复用，模块常量此时不生效；构建后就地改写镀铬 HSV 节点。
+        from .shader import toon_surface as _toon_surface
+        _toon_surface.apply_chrome_hsv(*chrome_hsv)
         if validation.skeleton(arm)!=prep['skeleton'] or validation.mesh_state(parts)!=prep['mesh']:
             raise RuntimeError('渲染挂接意外改变原骨架/网格/UV/权重/形态键，请文件回退')
         _progress(context,72,'自动取景')
@@ -587,7 +605,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
               'resource_hashes':used_hashes,'retained_images':report['retained_images'],'outline_scale':float(outline_scale),'mapping':rows,
               'skeleton':prep['skeleton'],'mesh':prep['mesh'],'shader':validation.shader_state(parts),
                'material_targets':material_targets,
-              'checkpoint':cp['path'],'compositor':validation.digest(validation.graph_state(queries.scene_compositor_tree(scene))),
+              'checkpoint':cp['path'],'chrome_hsv':list(chrome_hsv),'compositor':validation.digest(validation.graph_state(queries.scene_compositor_tree(scene))),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
         _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options)

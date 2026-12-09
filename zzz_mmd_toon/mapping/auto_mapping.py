@@ -299,7 +299,7 @@ def _mark_additive_duplicates(rows, materials, meshes):
     重复层（髮+、袜-金属+）：面数与 UV 覆盖都≈底槽，按不透明面渲染会盖住后面的东西
     （爱丽丝整头黑发），必须丢弃。
     独立层（伊芙琳 外套+ 的红色内衬）：面数明显更少、UV 只占底槽一小块，必须渲染。
-    证据不足时按老规则丢弃，避免黑发回归。
+    证据不足时**渲染**：画错/发黑用户可以手动关掉这一层，没画出来用户就无从恢复。
     """
     coverage = _material_coverage(meshes)
     by_name = {str(r.get('name') or '').strip(): r for r in rows}
@@ -318,7 +318,7 @@ def _mark_additive_duplicates(rows, materials, meshes):
         if stem is None or not stem.get('stem'):
             continue
         plus, base = cov(row), cov(stem)
-        duplicate = True
+        duplicate = False          # 证据不足 → 渲染（可手动关闭），不做静默丢弃
         if plus and base and base[0] > 0:
             polys_ratio = plus[0] / base[0]
             area_ratio = (plus[1] / base[1]) if base[1] > 1e-9 else 1.0

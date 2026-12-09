@@ -15,6 +15,7 @@ import sys
 import unicodedata
 from collections import Counter
 from . import resources
+from ..core.constants import is_additive_overlay
 
 try:
     import numpy as np
@@ -283,9 +284,9 @@ def _inherit_additive_overlay(rows):
         if row.get('stem'):
             continue
         name = str(row.get('name') or '').strip()
-        if not name.endswith('+'):
+        if not is_additive_overlay(name):
             continue
-        donor = resolved.get(name[:-1])
+        donor = resolved.get(name[:-1].strip())
         if donor is None or donor.get('role') != row.get('role'):
             continue
         for key in ('stem', 'json_path', 'backend', 'resolution', 'unresolved', 'switches', 'confidence'):
@@ -306,9 +307,73 @@ def _inherit_additive_overlay(rows):
     return rows
 
 
+def _slot_uvs(meshes, mat):
+    """Active-UV corners of every polygon using ``mat`` (numpy Nx2), or None."""
+    if np is None or mat is None:
+        return None
+    ptr = mat.as_pointer(); chunks = []
+    for ob in meshes:
+        me = ob.data
+        idx = [i for i, m in enumerate(me.materials) if m is not None and m.as_pointer() == ptr]
+        if not idx or me.uv_layers.active is None:
+            continue
+        n_poly, n_loop = len(me.polygons), len(me.loops)
+        mi = np.empty(n_poly, dtype=np.int32); me.polygons.foreach_get('material_index', mi)
+        start = np.empty(n_poly, dtype=np.int32); me.polygons.foreach_get('loop_start', start)
+        total = np.empty(n_poly, dtype=np.int32); me.polygons.foreach_get('loop_total', total)
+        if int(total.sum()) != n_loop:
+            return None
+        order = np.argsort(start, kind='stable')
+        mask = np.repeat(np.isin(mi, idx)[order], total[order])
+        uv = np.empty(n_loop * 2, dtype=np.float32); me.uv_layers.active.data.foreach_get('uv', uv)
+        chunks.append(uv.reshape(n_loop, 2)[mask])
+    return np.concatenate(chunks) if chunks else None
+
+
+def _uv_sample(pixels, uv):
+    """Nearest-texel RGB at UV corners with REPEAT wrapping; pixels is (h, w, 4)."""
+    h, w = pixels.shape[:2]
+    x = np.clip((np.mod(uv[:, 0], 1.0) * (w - 1)).astype(np.int64), 0, w - 1)
+    y = np.clip((np.mod(uv[:, 1], 1.0) * (h - 1)).astype(np.int64), 0, h - 1)
+    return pixels[y, x, :3]
+
+
+EMPTY_ATLAS_BLACK = .02          # per-texel max channel below this counts as unpainted
+EMPTY_ATLAS_MIN_FRACTION = .95   # share of slot corners that must be unpainted in the atlas
+EMPTY_ATLAS_SOURCE_MEAN = .05    # the PMX source must actually carry paint there
+
+
+def _atlas_region_empty(atlas_rgb, source_rgb):
+    """Evidence that the matched game atlas is blank where this slot's UVs land while the
+    PMX source texture is painted (the author repainted a region the game leaves black)."""
+    if atlas_rgb is None or source_rgb is None or len(atlas_rgb) < 16 or len(atlas_rgb) != len(source_rgb):
+        return None
+    black = float((atlas_rgb.max(axis=1) < EMPTY_ATLAS_BLACK).mean())
+    source_mean = float(source_rgb.mean())
+    source_black = float((source_rgb.max(axis=1) < EMPTY_ATLAS_BLACK).mean())
+    return {'schema': 'empty-atlas-uv-region.v1', 'corners': int(len(atlas_rgb)),
+            'atlas_black_fraction': round(black, 4), 'source_mean': round(source_mean, 4),
+            'source_black_fraction': round(source_black, 4),
+            'empty': black >= EMPTY_ATLAS_MIN_FRACTION and source_mean >= EMPTY_ATLAS_SOURCE_MEAN and source_black < .5}
+
+
+def _image_rgba(im, cache):
+    if im is None or np is None:
+        return None
+    key = im.as_pointer()
+    if key not in cache:
+        try:
+            w, h = int(im.size[0]), int(im.size[1])
+            buf = np.empty(w * h * 4, dtype=np.float32); im.pixels.foreach_get(buf)
+            cache[key] = buf.reshape(h, w, 4)
+        except (RuntimeError, ValueError, AttributeError, TypeError):
+            cache[key] = None
+    return cache[key]
+
+
 def _additive_overlay(name):
     """MMD rips duplicate an additive pass under a trailing "+" (e.g. 髮+)."""
-    return str(name or '').strip().endswith('+')
+    return is_additive_overlay(name)
 
 
 def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
@@ -333,7 +398,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     result['catalog']=[{'stem':m.stem,'path':str(m.path),'textures':dict(m.textures),
                         'resolution':getattr(m,'resolution',{}),'unresolved':getattr(m,'unresolved',{})} for m in entries]
     if not entries:errors.append('目录没有可解析的游戏材质 JSON。');return result
-    bpy=sys.modules.get('bpy');cache={};loaded=[];thumbs={};binding_candidates={}
+    bpy=sys.modules.get('bpy');cache={};loaded=[];thumbs={};binding_candidates={};loaded_by_path={};pixel_cache={}
     # Candidate textures include nameless-reference structural families. Loading
     # them is read-only and temporary; no image ownership is assigned here.
     paths=set()
@@ -355,7 +420,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         thumbs_ready[0] = True
         for path in sorted(paths):
             try:
-                im=bpy.data.images.load(path,check_existing=False);loaded.append(im);thumbs[path]=_thumbnail(im,cache)
+                im=bpy.data.images.load(path,check_existing=False);loaded.append(im);loaded_by_path[path]=im;thumbs[path]=_thumbnail(im,cache)
             except (RuntimeError,OSError):warnings.append('无法解码候选贴图: '+path)
     try:
         for slot,mat in enumerate(mats):
@@ -399,6 +464,20 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
             if role=='face' and not bool(mmd.enabled_toon_edge):
                 row['role']=role='eyebrow';row['outline']=0.;row['evidence'].append('Face命名但无描边的小面片，按脸部贴花域处理')
             row['atlas_path']=atlas
+            if role=='stocking' and atlas and atlas in loaded_by_path:
+                # Image similarity proves the atlas family, not that the game painted this
+                # slot's UV region. A blank region would feed albedo 0 (dead-black legs).
+                uv=_slot_uvs(meshes,mat)
+                atlas_px=_image_rgba(loaded_by_path[atlas],pixel_cache)
+                source_px=_image_rgba(base_img,pixel_cache)
+                region=(_atlas_region_empty(_uv_sample(atlas_px,uv),_uv_sample(source_px,uv))
+                        if uv is not None and atlas_px is not None and source_px is not None else None)
+                if region is not None:
+                    row['atlas_region']=region
+                    if region['empty']:
+                        row['preserve_source_texture']=True
+                        row['evidence'].append('游戏图集在该槽UV区域为空(%.0f%%纯黑)；保留PMX源贴图作为底色'%(region['atlas_black_fraction']*100))
+                        row['warnings'].append('源贴图在图集空白区有作者自绘内容：底色取PMX源D，其余数据通道仍用游戏JSON')
             source_role=role
             target_role='eye' if role in {'eye_highlight','eye_shadow','eye_shadow_texture'} else 'face' if role=='mouth' else role
             compatible=[]
@@ -614,6 +693,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         alpha_cache = {}
         for row, mat in zip(result['rows'], mats):
             if not row.get('preserve_source_texture') or not row.get('stem'): continue
+            if (row.get('atlas_region') or {}).get('empty'): continue   # repainted base, not an MME duplicate layer
             proof = duplicate_proofs.get(mat.as_pointer()); blockers = []
             if row.get('role') == 'fx':
                 blockers.append('fx role is preserved rather than auto-archived as MME duplicate')

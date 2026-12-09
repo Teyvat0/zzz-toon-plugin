@@ -36,6 +36,8 @@ ROLE_DOMAIN = {
     "eye_shadow_texture": 2, "eye_highlight": 2, "mouth": 2,
 }
 _BODY_ROLES = frozenset(("body", "hair", "wing", "stocking", "weapon"))
+# Socks MatCap tint when the stocking albedo is the PMX repaint (game atlas blank there).
+STOCKING_SOURCE_MATCAP_TINT = (0.84, 0.90, 1.02)
 _EYE_AOV_ROLES = frozenset((
     "eye", "eye_highlight",
 ))
@@ -504,11 +506,14 @@ def _discard_failed_build(materials, new_images):
 def build_material(resource_stem: str, role: str = "body", name: str | None = None,
                    color_override=None, alpha_override=None, texture_overrides=None,
                    transparent=False, *, face_sdf_override=None,
-                   math_face_sdf: bool = False, face_uv_anchor=None) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
+                   math_face_sdf: bool = False, face_uv_anchor=None,
+                   source_albedo: bool = False) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
     """Build a fresh surface/outline pair from an exact JSON stem and role.
 
     ``color_override`` is display sRGB RGB(A); alpha_override is linear [0, 1].
     Semantic roles are explicit, never inferred from a shared diffuse atlas.
+    ``source_albedo`` marks a slot whose base colour comes from the PMX source texture
+    (game atlas blank there); stockings then drop the JSON's warm socks MatCap tint.
     Surface nose/OutlineColor inputs are left independent of workflow's outline
     palette. This function does not create shell geometry or configure AOV layers.
     """
@@ -624,6 +629,14 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                     mc.projection = 'FLAT'
                 burst = p["MatCapColorBurst" + suffix]
                 tint = [c * burst for c in p["MatCapColorTint" + suffix][:3]]
+                if source_albedo and role == 'stocking' and 'socks' in (mc.image.name or '').lower():
+                    # The JSON tint (0.88,0.79,0.75) is tuned for the game's own leg albedo; over
+                    # a neutral-grey PMX repaint it turns the tights brown. Use a cool neutral.
+                    tint = list(STOCKING_SOURCE_MATCAP_TINT)
+                    diagnostics["parameters"]["ZZZ_Toon.MatCapColorTint" + suffix] = {
+                        "source": "stocking on PMX source albedo: cool neutral socks tint",
+                        "value": list(tint),
+                    }
                 amount = 0.0 if matcap_on == 0.0 else p["MatCapAlphaBurst" + suffix]
                 caps.append((i, mc, tint, amount, p["MatCapBlendMode" + suffix]))
         elif role == "face":

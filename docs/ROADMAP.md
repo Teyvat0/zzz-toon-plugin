@@ -196,3 +196,15 @@ zzz_mmd_toon/
 1. **分支规范**：每个里程碑在独立特性分支开发（`feat/v0.7-modular`、`feat/v0.8-npr53`、`feat/v0.9-multi-char`、`feat/v1.0-release`），验收通过后合入 `main`。
 2. **双仓联动**：凡涉及 `ZZZ_Toon_Core / Maps / Outline` 拓扑或输入端口变更，须同步更新独立着色器仓 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader) 并运行 `export.py` 自检。
 3. **发版底线**：每次合并前必须通过 `python -m unittest discover -s tests/unit`、`python build_release.py --check` 与 `release.py` 正则校验，并保留对应版本的实测 E2E 报告。
+
+## 九、v0.8.20 已完成项（2026-12-10）
+
+| 项 | 状态 | 备注 |
+| --- | --- | --- |
+| 审计 B1–B6（分类器、静默异常、法线朝内槽、E2E 判定、release 脚本） | 已完成 | 见主仓库 `审计报告_v0.8.18.md` §6 |
+| 审计 P1–P6（磁盘、校验、原生分离、节点复制、缩略图、可达贴图） | 已完成（P2/P5 为部分） | P2 摘要格式保持不变，未做去 JSON 化 |
+| 加法叠层策略 | 已定案 | 一律渲染 + `show_unproven_overlays` 一键关闭 |
+| 头发描边自适应 / 镀铬 HSV 可调 | 已完成 | — |
+| R1–R3 可读性（中文注释、拆 `auto_mapping.plan`、节点中文 label 与排版） | **未做** | 建议与 v0.9 多角色重构一起做，避免改两遍 |
+| 多角色同场（v0.9） | 未开始 | 见 §五 |
+

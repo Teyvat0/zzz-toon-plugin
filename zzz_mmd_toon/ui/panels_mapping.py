@@ -92,8 +92,6 @@ class ZZZ_PT_mapping(bpy.types.Panel):
         box.separator(factor=.3)
         col = box.column(align=True)
         col.prop(row, 'outline', text='描边宽度')
-        if not row.keep_original and row.role in ('body', 'stocking', 'wing'):
-            col.prop(row, 'stocking_look', text='贴身织物（冷色）')
         if not row.keep_original:
             col.label(text='背面剔除')
             col.row(align=True).prop(row, 'cull', expand=True)

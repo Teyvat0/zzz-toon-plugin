@@ -109,7 +109,6 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     math_face_sdf=use_math_sdf,
                     face_uv_anchor=face_uv_anchor,
                     source_albedo=bool((row.get('atlas_region') or {}).get('empty')),
-                    stocking_look=bool(row.get('stocking_look')),
                 )
                 pending.append((row, source, surface, outline, info))
                 _palette(outline, row.get('palette') or PALETTES.get(row['role'], PALETTES['body']))

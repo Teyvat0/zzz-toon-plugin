@@ -518,7 +518,7 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                    color_override=None, alpha_override=None, texture_overrides=None,
                    transparent=False, *, face_sdf_override=None,
                    math_face_sdf: bool = False, face_uv_anchor=None,
-                   source_albedo: bool = False, stocking_look: bool = False) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
+                   source_albedo: bool = False) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
     """Build a fresh surface/outline pair from an exact JSON stem and role.
 
     ``color_override`` is display sRGB RGB(A); alpha_override is linear [0, 1].
@@ -706,9 +706,7 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         )
         if role in _BODY_ROLES:
             _apply_highlight_gain(tree, core, role, diagnostics)
-        if role == "stocking" or stocking_look:
-            # stocking_look 是每槽的手动开关：把贴身织物（透肉黑丝等）从皮肤色压成
-            # 冷调深色，用于模型缺丝袜网格、腿部被渲成肤色的情况。
+        if role == "stocking":
             _stocking_opaque_look(tree, core, diagnostics, source_albedo=source_albedo)
         diagnostics["transparent"] = transparent or role == "fx"
         diagnostics["additive"] = is_additive

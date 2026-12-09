@@ -44,16 +44,12 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
         effect=row.get('effect_policy')=='MME_DUPLICATE_OFF'
         # 三档：证明是重复层→丢弃；已绑定底槽→按 Additive Mode 正常渲染；
         # 未证明→渲染但放进可一键关闭的集合（宁可画错也别缺）。
+        # 加法叠层（名字以 + 结尾）一律渲染，不再按重合度自动丢弃：
+        # 丢错了用户没法恢复，黑/多余用户可以手动关。全部放进可一键关闭的集合。
         overlay=is_additive_overlay(row.get('name'))
-        duplicate=overlay and bool(row.get('additive_duplicate'))
-        unproven=overlay and not duplicate and bool(row.get('additive_unproven'))
         role = row.get('role')
-        if duplicate:
-            target = archive
-        elif unproven:
+        if overlay:
             target = overlay_col
-        elif overlay:
-            target = cols['Collection']
         elif effect:
             target = archive
         elif role in {'eye', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
@@ -66,21 +62,9 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target.objects.link(ob)
         if role == 'fx' and not effect and hasattr(ob, 'visible_shadow'):
             ob.visible_shadow = False
-        if unproven:
+        if overlay:
             ob['zzz_unproven_overlay']=True
-        if duplicate:
-            ob['zzz_effect_policy']='ADDITIVE_OVERLAY_DROPPED'
-            ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
-            ob.hide_render=True
-            try:
-                ob.hide_set(True)
-            except RuntimeError:
-                pass
-            ob.name='DROPPED_'+ob.name
-            effect_parts.append({'object':ob.name,'source_slot':int(row['slot']),
-                                 'policy':'ADDITIVE_OVERLAY_DROPPED',
-                                 'evidence':'trailing + additive duplicate pass; dropped from render'})
-        elif effect:
+        if effect:
             ob['zzz_effect_policy']='MME_DUPLICATE_OFF'
             ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
             ob.hide_render=True

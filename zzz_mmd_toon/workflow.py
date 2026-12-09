@@ -169,7 +169,7 @@ def _mapping(plan, mapping):
                     raise RuntimeError('自动关联结果已被修改，请重新扫描；当前仅支持调整描边参数: role')
                 if 'alpha' in override and abs(float(override['alpha'])-float(row.get('alpha',1.))) > 1e-6:
                     raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
-                for key in ('outline','palette','cull','transparency'):
+                for key in ('outline','palette','cull','transparency','stocking_look'):
                     if key in override: row[key] = override[key]
                 if 'face_sdf_source' in override:
                     src = str(override['face_sdf_source'] or 'AUTO')

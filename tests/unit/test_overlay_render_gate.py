@@ -21,21 +21,17 @@ if 'zzz_mmd_toon' not in sys.modules:
 class OverlayRenderGate(unittest.TestCase):
     def test_renderer_only_drops_unbound_overlays(self):
         src = (PKG / 'scene' / 'renderer.py').read_text(encoding='utf-8')
-        self.assertIn("duplicate=overlay and bool(row.get('additive_duplicate'))", src)
-        self.assertIn("unproven=overlay and not duplicate and bool(row.get('additive_unproven'))", src)
-        self.assertIn("elif unproven:", src)
+        self.assertIn("overlay=is_additive_overlay(row.get('name'))", src)
+        self.assertIn("if overlay:\n            target = overlay_col", src)
         self.assertIn('ZZZ_加法叠层_未证明_', src)
 
-    def test_unbound_plus_layer_renders_not_dropped(self):
+    def test_no_overlap_heuristic_remains(self):
+        # 重合度判定被明确撤掉：丢错层用户无法恢复，宁可渲染出来让用户手动关。
         src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')
+        self.assertNotIn('_material_coverage', src)
+        self.assertNotIn('_mark_additive_duplicates', src)
+        self.assertNotIn("'additive_duplicate'", src)
         self.assertIn("row['additive_unproven'] = True", src)
-        self.assertNotIn("'additive_overlay_skipped'] = True\n                row['warnings'].append('加法叠层", src)
-
-    def test_duplicate_evidence_marks_repeat_layers(self):
-        src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')
-        self.assertIn('def _mark_additive_duplicates', src)
-        self.assertIn("polys_ratio >= 0.85 and area_ratio >= 0.70", src)
-        self.assertIn("row['additive_duplicate'] = duplicate", src)
 
     def test_inheritance_keeps_source_albedo_for_bound_overlays(self):
         src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')

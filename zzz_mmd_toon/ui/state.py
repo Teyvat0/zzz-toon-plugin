@@ -117,6 +117,8 @@ class ZZZ_MappingRow(bpy.types.PropertyGroup):
     transparent_auto: BoolProperty(default=False)
     keep_original: BoolProperty(name='保留MMD原材质', default=False, update=_toggle_keep_original,
         description='该槽不套用游戏着色，保持PMX原材质；不会参与描边')
+    stocking_look: BoolProperty(name='贴身织物（冷色）', default=False,
+        description='按丝袜方式着色：冷色调、压暗、不透肉。模型缺丝袜网格、腿部被渲成皮肤色时用它；改后需文件回退再配置')
     reversed_normals: BoolProperty(default=False)
     warning_text: StringProperty(default='')
     evidence_json: StringProperty(default='{}')
@@ -347,6 +349,7 @@ def _populate_rows(settings, plan):
         row.user_selected = bool(data.get('user_selected'))
         row.backend = 'MMD_ORIGINAL' if row.keep_original else ('PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON')
         row.reversed_normals = bool(data.get('reversed_normals'))
+        row.stocking_look = bool(data.get('stocking_look'))
         row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
         row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range','math_face_sdf','builtin_face_sdf')},ensure_ascii=False)
     settings.scan_directory = plan.get('resource_dir','')
@@ -386,7 +389,7 @@ def pending(row):
 
 def mapping(settings):
     return [{'slot': r.slot, 'name': r.source_name, 'role': 'body' if r.role == 'UNASSIGNED' else r.role,
-             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode,
+             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode, 'stocking_look': bool(r.stocking_look),
              'face_sdf_source': r.face_sdf_source, 'face_sdf_path': r.face_sdf_path,
              'backend':r.backend, 'alpha': r.alpha, 'state': r.state, 'outline': r.outline, 'cull': r.cull,
              'transparency': r.transparency, 'transparent_auto': r.transparent_auto,

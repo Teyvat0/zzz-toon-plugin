@@ -21,7 +21,13 @@ if 'zzz_mmd_toon' not in sys.modules:
 class OverlayRenderGate(unittest.TestCase):
     def test_renderer_only_drops_unbound_overlays(self):
         src = (PKG / 'scene' / 'renderer.py').read_text(encoding='utf-8')
-        self.assertIn("overlay=is_additive_overlay(row.get('name')) and not row.get('stem')", src)
+        self.assertIn("overlay=is_additive_overlay(row.get('name')) and (not row.get('stem') or bool(row.get('additive_duplicate')))", src)
+
+    def test_duplicate_evidence_marks_repeat_layers(self):
+        src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')
+        self.assertIn('def _mark_additive_duplicates', src)
+        self.assertIn("polys_ratio >= 0.85 and area_ratio >= 0.70", src)
+        self.assertIn("row['additive_duplicate'] = duplicate", src)
 
     def test_inheritance_keeps_source_albedo_for_bound_overlays(self):
         src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')

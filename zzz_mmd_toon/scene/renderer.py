@@ -36,7 +36,7 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
         effect=row.get('effect_policy')=='MME_DUPLICATE_OFF'
         # 只有「没有继承到底槽 JSON」的 + 层才是无意义叠层（髮+ 之类）。
         # 继承成功的 + 是真层（如伊芙琳的 外套+ = 红色内衬），必须按 Additive Mode 渲染。
-        overlay=is_additive_overlay(row.get('name')) and not row.get('stem')
+        overlay=is_additive_overlay(row.get('name')) and (not row.get('stem') or bool(row.get('additive_duplicate')))
         role = row.get('role')
         if overlay:
             # Additive duplicate pass (髮+ 之类): never rendered. As an opaque surface

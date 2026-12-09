@@ -258,6 +258,79 @@ def _apply_matcap_fallbacks(row, md, index):
             row.setdefault('switches', {})['matcap'] = True
 
 
+def _material_coverage(meshes):
+    """{材质指针: (面数, UV 包围盒面积)}，用于判断 + 层是重复绘制还是独立层（D44）。"""
+    out = {}
+    for ob in meshes:
+        me = getattr(ob, 'data', None)
+        uv_layers = getattr(me, 'uv_layers', None)
+        uv_layer = getattr(uv_layers, 'active', None)
+        if uv_layer is None or not hasattr(me, 'polygons') or not hasattr(me, 'materials'):
+            continue
+        slots = [(i, m.as_pointer()) for i, m in enumerate(me.materials) if m is not None]
+        if not slots:
+            continue
+        buckets = {i: [] for i, _ in slots}
+        for poly in me.polygons:
+            bucket = buckets.get(poly.material_index)
+            if bucket is not None:
+                bucket.append(poly)
+        for i, pointer in slots:
+            polys = buckets[i]
+            if not polys:
+                continue
+            us = []
+            vs = []
+            for poly in polys:
+                start = poly.loop_start
+                for li in range(start, start + poly.loop_total):
+                    uv = uv_layer.data[li].uv
+                    us.append(uv[0])
+                    vs.append(uv[1])
+            area = (max(us) - min(us)) * (max(vs) - min(vs)) if us else 0.0
+            count, previous = out.get(pointer, (0, 0.0))
+            out[pointer] = (count + len(polys), max(previous, area))
+    return out
+
+
+def _mark_additive_duplicates(rows, materials, meshes):
+    """区分「重复绘制的 + 层」与「独立的 + 层」（D44）。
+
+    重复层（髮+、袜-金属+）：面数与 UV 覆盖都≈底槽，按不透明面渲染会盖住后面的东西
+    （爱丽丝整头黑发），必须丢弃。
+    独立层（伊芙琳 外套+ 的红色内衬）：面数明显更少、UV 只占底槽一小块，必须渲染。
+    证据不足时按老规则丢弃，避免黑发回归。
+    """
+    coverage = _material_coverage(meshes)
+    by_name = {str(r.get('name') or '').strip(): r for r in rows}
+
+    def cov(row):
+        try:
+            return coverage.get(materials[int(row['slot'])].as_pointer())
+        except (IndexError, KeyError, TypeError, AttributeError, ValueError):
+            return None
+
+    for row in rows:
+        name = str(row.get('name') or '').strip()
+        if not is_additive_overlay(name):
+            continue
+        stem = by_name.get(name[:-1].strip())
+        if stem is None or not stem.get('stem'):
+            continue
+        plus, base = cov(row), cov(stem)
+        duplicate = True
+        if plus and base and base[0] > 0:
+            polys_ratio = plus[0] / base[0]
+            area_ratio = (plus[1] / base[1]) if base[1] > 1e-9 else 1.0
+            duplicate = polys_ratio >= 0.85 and area_ratio >= 0.70
+        row['additive_duplicate'] = duplicate
+        if duplicate:
+            row['keep_original'] = True
+            row['additive_overlay_skipped'] = True
+            row.setdefault('warnings', []).append(
+                '加法叠层（+）的面数与UV覆盖和底槽几乎一致：判定为重复绘制，已从渲染中移除')
+
+
 def _inherit_additive_overlay(rows):
     """A '+'-suffixed MMD pass shares its base material's JSON identity.
 
@@ -768,4 +841,5 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         for im in loaded:
             if bpy.data.images.get(im.name)==im:bpy.data.images.remove(im)
     _inherit_additive_overlay(result['rows'])
+    _mark_additive_duplicates(result['rows'], materials, meshes)
     return result

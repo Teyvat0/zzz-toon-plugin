@@ -350,10 +350,10 @@ def _stocking_opaque_look(tree, core, diagnostics):
         }
     # 参考 HoyoToon Miyabi_LTS42 的腿部：暖棕、柔和的上下渐变、无花纹。
     palette = (
-        ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
-        ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
+        ('Shallow Tint', (0.58, 0.50, 0.46, 1.0)),
+        ('Deep Tint', (0.30, 0.26, 0.24, 1.0)),
     )
-    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.11)):
+    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.35)):
         socket = core.inputs.get(name)
         if socket is None:
             continue

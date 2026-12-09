@@ -63,6 +63,7 @@ def main():
           zzz_mmd_toon.__file__)
     zzz_mmd_toon.register()
     from zzz_mmd_toon import workflow
+    from zzz_mmd_toon.core.constants import is_additive_overlay
     from zzz_mmd_toon.mmd import mmd_adapter
     from zzz_mmd_toon.shader import toon_build_npr53
 
@@ -112,7 +113,8 @@ def main():
     # design: the asset pack has no counterpart, so they are not 'unresolved'.
     missing = [{'name': r.get('name'), 'stem': r.get('stem'), 'keep': r.get('keep_original'),
                'preserve': r.get('preserve_source_texture')} for r in rows if not r.get('stem')
-               and not str(r.get('name') or '').strip().endswith('+')]
+               and not is_additive_overlay(r.get('name'))
+               and not r.get('reversed_normals')]   # B6: 法线朝内的槽已自动改用几何法线渲染，不算未解析
     check('no_unresolved_slots', not missing, missing)
 
     output = Path(data['output'])

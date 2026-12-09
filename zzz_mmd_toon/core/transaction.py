@@ -1,12 +1,41 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """File-level rollback. Never pretend split topology can be object-reverted."""
 import json
+import os
 import re
+import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
 import bpy
 from .hashing import artifact
+
+
+_RUN_DIR = re.compile(r'^仿ZZZ渲染_\d{8}_\d{6}_[0-9a-f]{8}$')
+
+
+def prune_runs(root, keep, protected=()):
+    """删除 root 下最旧的运行目录，只保留最新 *keep* 个（P1：磁盘占用）。
+
+    只清理本模块 new_run 创建的、名字完全匹配的运行目录；*protected* 里列出的
+    路径（当前工程回退点等）所在目录永不删除。
+    """
+    keep = int(keep or 0)
+    if keep <= 0:
+        return []
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    keep_paths = [str(Path(p)).lower() for p in protected if str(p or '').strip()]
+    runs = sorted((d for d in root.iterdir() if d.is_dir() and _RUN_DIR.match(d.name)), key=lambda d: d.name)
+    removed = []
+    for stale in runs[:-keep]:
+        low = str(stale).lower()
+        if any(p == low or p.startswith(low + os.sep) for p in keep_paths):
+            continue
+        shutil.rmtree(stale, ignore_errors=True)
+        removed.append(str(stale))
+    return removed
 
 
 def new_run(output_dir):

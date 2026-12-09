@@ -575,18 +575,38 @@ def material_targets(root):
                       for d in m.data]) for m in root.mmd_root.material_morphs]
 
 
+def _graph_cached(tree, cache):
+    """同一棵树在一次校验里只摘要一次（P2），结果与逐次调用 graph_state 完全一致。"""
+    if tree is None:
+        return None
+    key = tree.as_pointer()
+    hit = cache.get(key)
+    if hit is None:
+        hit = graph_state(tree)
+        cache[key] = hit
+    return hit
+
+
 def shader_state_data(parts):
     """Authored renderer contract; native Morph INSTANCE inputs remain live."""
     rows = []
+    graph_cache = {}
     for slot, ob in sorted(parts.items()):
-        masks = {}
-        for name in ('GN_Outline', 'OutlineMask'):
+        mask_names = ('GN_Outline', 'OutlineMask')
+        masks = {name: [] for name in mask_names}
+        wanted = {}
+        for name in mask_names:
             grp = ob.vertex_groups.get(name)
-            if grp is None:
-                masks[name] = []
-            else:
-                gi = grp.index
-                masks[name] = [(v.index, float(g.weight)) for v in ob.data.vertices for g in v.groups if g.group == gi]
+            if grp is not None:
+                wanted[grp.index] = name
+        # One pass over the vertices for every mask group instead of one pass per mask.
+        if wanted:
+            for v in ob.data.vertices:
+                index = v.index
+                for g in v.groups:
+                    name = wanted.get(g.group)
+                    if name is not None:
+                        masks[name].append((index, float(g.weight)))
         stack = []
         for mod in ob.modifiers:
             item = [mod.name, mod.type, mod.show_viewport, mod.show_render]
@@ -611,7 +631,7 @@ def shader_state_data(parts):
                 raise RuntimeError('原生材质 Morph 桥组身份被替换: ' + mat.name)
             if native.mute:
                 raise RuntimeError('原生材质 Morph 桥组被静音: ' + mat.name)
-            rows.append((slot, mat.name, 'native_bridge_structure', graph_state(native.node_tree)))
+            rows.append((slot, mat.name, 'native_bridge_structure', _graph_cached(native.node_tree, graph_cache)))
             tint_control = eye_shadow_tint_input(mat)
             if tint_control is not None and not all(math.isfinite(float(x)) and 0. <= float(x) <= 1. for x in tint_control.default_value):
                 raise RuntimeError('目影透射颜色必须是有限的0..1 RGB(A): ' + mat.name)
@@ -639,7 +659,7 @@ def shader_state_data(parts):
                 props = {p:getattr(n,p) for p in ('operation','blend_type','use_clamp','convert_from','convert_to',
                          'vector_type','mute','domain','transform_space','is_active_output','attribute_name') if hasattr(n,p)}
                 authored.append((n.name, n.bl_idname, props, defaults,
-                                 graph_state(n.node_tree) if getattr(n,'node_tree',None) else None))
+                                 _graph_cached(n.node_tree, graph_cache) if getattr(n,'node_tree',None) else None))
             rows.append((slot, mat.name, 'live_morph_wrapper', surface_blend_mode(mat), mat.use_backface_culling,
                          authored, sorted((l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
                                            l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
@@ -651,7 +671,7 @@ def shader_state_data(parts):
                     for item in mod.node_group.interface.items_tree:
                         if getattr(item, 'in_out', '') == 'INPUT' and item.name in mod_editable and gn_mod_has_input(mod, item.identifier):
                             _validate_editable_value(item.name, mod_editable[item.name], gn_mod_get_input(mod, item.identifier))
-                rows.append((slot, 'GN', graph_state(mod.node_group), mod.show_viewport, mod.show_render))
+                rows.append((slot, 'GN', _graph_cached(mod.node_group, graph_cache), mod.show_viewport, mod.show_render))
     return rows
 
 

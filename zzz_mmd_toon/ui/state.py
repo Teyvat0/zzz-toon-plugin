@@ -198,6 +198,13 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     resource_dir: StringProperty(name='必需：对应角色JSON与贴图目录', subtype='DIR_PATH', update=clear_scan,
         description='选择对应角色含Materials/Textures的资源目录；同一算法跨角色关联，不使用角色白名单；未解析项明确报告')
     output_dir: StringProperty(name='输出文件夹', subtype='DIR_PATH')   # not shown: empty = next to the .blend (temp if unsaved)
+    keep_runs: IntProperty(name='保留最近输出', min=0, max=50, default=3,
+        description='每次配置在输出文件夹下新建一个「仿ZZZ渲染_时间_编号」子目录；超出次数的最旧目录会被自动清理。0 = 不清理')
+    rollback_archives: EnumProperty(name='回退点存档', default='FULL',
+        items=[('FULL','完整','保存00配置前与01分材质两个回退点（每次约15MB）'),
+               ('PRE_ONLY','仅配置前','只保存00配置前回退点（每次约10MB）'),
+               ('NONE','不保存','不写回退点，磁盘最省；插件内将无法一键回退')],
+        description='每次配置写盘约61MB；缩小回退点存档可显著减少磁盘占用')
     rows: CollectionProperty(type=ZZZ_MappingRow)
     row_index: IntProperty(default=0)
     choice: EnumProperty(name='候选JSON', items=_choice_items)
@@ -353,6 +360,9 @@ def pending(row):
     # purpose: the asset packs have no counterpart, and rendering them opaque paints
     # the layer behind black. They must never block the configure step.
     if is_additive_overlay(getattr(row, 'source_name', '')):
+        return False
+    # 法线朝内的槽由 normal_audit.repair 自动改用几何法线渲染，不需要用户处理
+    if row.keep_original and getattr(row, 'reversed_normals', False):
         return False
     return bool(row.keep_original and not row.user_selected)
 

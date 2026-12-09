@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """实时微调读写回调与舞台/灯光/相机属性更新钩子。"""
+import logging
 import bpy
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
 from ..core.ui_hooks import _POPULATING
@@ -28,6 +29,7 @@ def _set_face_light(self, context):
         self.status, self.status_kind = '切换面部主光失败：%s' % exc, 'warn'
 
 
+_log = logging.getLogger(__name__)
 _DEFERRED_TASKS = {}
 _DEFERRED_SEQ = [0]
 
@@ -48,7 +50,8 @@ def _defer(key, fn, delay=0.0):
         try:
             fn()
         except Exception:
-            pass
+            # 滑杆回调失败时界面看不出来，至少让控制台里有记录
+            _log.warning('延迟执行的界面任务失败: %s', key, exc_info=True)
         return None
 
     bpy.app.timers.register(_runner, first_interval=max(0.0, float(delay)))

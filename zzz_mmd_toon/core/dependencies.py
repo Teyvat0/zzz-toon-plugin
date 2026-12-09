@@ -103,7 +103,37 @@ def material_dependencies(parts, *, include_hidden=False):
     return list(materials.values()),list(geometry.values())
 
 
+_IMAGE_CACHE = {}   # parts fingerprint -> reachable images (P6)
+
+
+def invalidate_image_cache():
+    """Drop the per-run reachable-image cache; call when materials may have changed."""
+    _IMAGE_CACHE.clear()
+
+
+def _parts_key(parts):
+    try:
+        return tuple(sorted((int(slot), int(ob.as_pointer())) for slot, ob in parts.items()))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def active_images(parts):
+    """Cached wrapper: one configure pass walks the same parts twice (pack + gate)."""
+    key = _parts_key(parts)
+    if key is not None:
+        hit = _IMAGE_CACHE.get(key)
+        if hit is not None:
+            return list(hit)
+    images = _active_images(parts)
+    if key is not None:
+        if len(_IMAGE_CACHE) > 4:
+            _IMAGE_CACHE.clear()
+        _IMAGE_CACHE[key] = list(images)
+    return images
+
+
+def _active_images(parts):
     """Walk only sockets that contribute to Surface/AOVs, across group boundaries.
 
     Unlike 'all linked texture nodes', native unused Toon/Sphere branches must not

@@ -17,7 +17,7 @@ All installation, reports, checkpoints, saved projects and renders stay in the
 unique user_scripts parent. Existing reports are not overwritten. The addon is
 installed/enabled with preferences operators, never loaded from its source tree.
 Native MMD Tools remains an independently installed test prerequisite. The test
-imports PMX through its normal user-side API; installed addon 0.8.1 must then run
+imports PMX through its normal user-side API; installed addon 0.8.19 must then run
 mmd_tools.separate_by_materials(clean_shape_keys=False) BEFORE shading, prove exact
 original-index provenance, and save the distinct 01 pre-shading checkpoint. New
 Object/Mesh IDs are expected: only the post-split authored mesh is a strict guard
@@ -388,7 +388,7 @@ def check_strict_baseline(report, workflow, validation, root, data, label):
     before = counts()
     state, parts, _, arm = workflow._existing(bpy.context, root, data['resource_dir'], data['outline_scale'])
     check(report, label + '_post_split_strict_guard',
-          state == data and data['version'] == workflow.VERSION == '0.8.1'
+          state == data and data['version'] == workflow.VERSION == '0.8.19'
           and data['mesh_guard_schema'] == validation.MESH_GUARD_SCHEMA
           and validation.mesh_state(parts) == data['mesh']
           and validation.skeleton(arm) == data['skeleton']

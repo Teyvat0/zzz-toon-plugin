@@ -5,6 +5,7 @@ The ZZZ_LightHead group reads ONE sun object (direction) and four drivers
 (colour r/g/b and strength). set_main_light retargets those to another sun light.
 """
 import json
+import logging
 import re
 import bpy
 
@@ -16,6 +17,8 @@ from ..core.constants import (
 )
 from ..core.queries import _valid_sun, current_face_light as current_face, current_light as current
 from . import light_rig
+
+_log = logging.getLogger(__name__)
 
 
 def group_for(scene):
@@ -85,7 +88,8 @@ def set_main_light(gn, light):
             if not owner or sc.get('zzz_owner') == owner:
                 light_rig.sync_shadow_sun_target(sc, light)
     except Exception:
-        pass
+        # 阴影太阳同步失败不应阻止换主光，但必须留痕，否则阴影方向与主光不一致时无从排查
+        _log.warning('阴影太阳未能同步到新主光 %s', getattr(light, 'name', light), exc_info=True)
     return light
 
 

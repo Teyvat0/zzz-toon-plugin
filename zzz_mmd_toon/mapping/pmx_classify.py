@@ -55,6 +55,20 @@ def _tex_basename(mat, node_name):
     return Path(raw).name if raw else ''
 
 
+# 含有角色关键字、但并不指向该部位的复合词（B1）。分类前先从名字里剔除，
+# 否则 '袖口'→mouth、'项目'→eye、'brown_coat'→eyebrow、'chair'→hair、'surface'→face。
+_NEUTRAL_COMPOUNDS = re.compile('|'.join((
+    r'chair', r'brown', r'flash', r'splash', r'surface', r'interface', r'preface',
+    r'swing', r'balance', r'valance', r'glance', r'ambulance', r'laura',
+    '齿轮', '齒輪', '项目', '項目', '目录', '目錄', '目标', '目標', '节目', '節目',
+    '科目', '题目', '題目', '条目', '條目',
+    '袖口', '领口', '領口', '衣口', '裤口', '褲口', '裙口', '腰口', '口袋', '口罩',
+    '面具', '面罩', '面纱', '面紗', '面甲', '面料',
+)))
+# 英文眉睫词只按词边界匹配（允许 eye 前缀与 L/R 后缀）；中文词仍按子串。
+_EYEBROW_EN = re.compile(r'(?<![a-z])(?:eye)?(?:brows?|lash(?:es)?|decals?)[lr]?\d*(?![a-z])')
+
+
 def _is_generic_placeholder(text):
     cleaned = _strip_ue_prefix(_text(text))
     return bool(re.fullmatch(
@@ -83,7 +97,8 @@ def classify_slot_name(
     """Classify one PMX material slot semantically across ZZZ/Genshin/HSR/WuWa/MMD."""
     combined_raw = ' '.join(x for x in (name_j, name_e, mat_name) if x)
     parts = [_strip_ue_prefix(_text(x)) for x in (name_j, name_e, mat_name) if x]
-    t = ' '.join(parts)
+    t_raw = ' '.join(parts)
+    t = _NEUTRAL_COMPOUNDS.sub(' ', t_raw)
     tex_t = _text(base_tex_name)
     toon_t = _text(toon_tex_name)
 
@@ -118,7 +133,8 @@ def classify_slot_name(
 
     # 5. 眉睫 / 双眼皮 / 口线 / 眼框
     if (
-        any_sub(('眉', '睫', '二重', '口线', '口線', '目枠', '目縁', 'brow', 'lash', 'decal'))
+        any_sub(('眉', '睫', '二重', '口线', '口線', '目枠', '目縁', '痣'))
+        or _EYEBROW_EN.search(t)
         or (_has_word(t, ('mei', 'jie')) and (tex_face_or_eye or not enabled_edge))
     ):
         return 'eyebrow'
@@ -176,11 +192,11 @@ def classify_slot_name(
 
     # 10. 脸部（排除 平面/画面/表面/内面 等词汇里的“面”）
     t_face_clean = re.sub(r'[平画表内裏背正断侧]面', '', t)
-    if any(tok in t_face_clean for tok in ('颜', '顔', '脸', '臉', 'face')) or _has_word(t_face_clean, ('面',)):
+    if any(tok in t_face_clean for tok in ('颜', '顔', '脸', '臉', 'face')) or '面' in t_face_clean:
         return 'face'
 
     # 11. 对无意义材质名（Material.001 / 新規材質 等）回退读取贴图文件名提示
-    if (_is_generic_placeholder(name_j) or _is_generic_placeholder(mat_name)) or not t.strip():
+    if (_is_generic_placeholder(name_j) or _is_generic_placeholder(mat_name)) or not t_raw.strip():
         if any(k in tex_t for k in ('hair', 'bangs', '髪', '髮', '头发')) or any(k in toon_t for k in ('hair',)):
             return 'hair'
         if any(k in tex_t for k in ('face', '颜', '顔', '脸')):

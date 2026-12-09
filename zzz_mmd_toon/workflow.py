@@ -13,7 +13,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
 from .shader import materials, outline_geometry
 
-VERSION = '0.8.18'
+VERSION = '0.8.19'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -96,6 +96,7 @@ def _scan_signature(context, resource_dir, mode):
 
 
 def scan(context, resource_dir='', *, mode='GAME_JSON'):
+    dependencies.invalidate_image_cache()
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     signature = _scan_signature(context, resource_dir, mode)
     cached = _scan_cache_get(signature)
@@ -261,6 +262,32 @@ def _set_checkpoint(context, root, path):
 
 def _phase(scene, root, value):
     root['zzz_phase'] = scene['zzz_phase'] = value
+
+
+def _disk_policy(context):
+    """每次配置约写 61MB：返回（保留运行目录数，回退点存档档位）。"""
+    settings = getattr(getattr(context, 'scene', None), 'zzz_toon', None)
+    keep = getattr(settings, 'keep_runs', 0) if settings is not None else 0
+    archives = getattr(settings, 'rollback_archives', 'FULL') if settings is not None else 'FULL'
+    if archives not in {'FULL', 'PRE_ONLY', 'NONE'}:
+        archives = 'FULL'
+    return max(0, int(keep or 0)), archives
+
+
+def _live_checkpoints():
+    """清理旧运行目录时必须保留的路径：当前打开的工程与各场景正在用的回退点。"""
+    paths = [bpy.data.filepath]
+    for scene in bpy.data.scenes:
+        value = scene.get('zzz_checkpoint')
+        if value:
+            paths.append(value)
+        owner_run = scene.get('zzz_run')
+        if owner_run:
+            try:
+                paths.append(json.loads(owner_run).get('output', ''))
+            except (TypeError, ValueError):
+                pass
+    return [p for p in paths if p]
 
 
 def _save_new(path):
@@ -458,14 +485,21 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         raise RuntimeError('资源关联尚未完成：\n'+'\n'.join(fatal))
     rows=_mapping(plan,mapping)
     _preflight_meshes(context,root,arm,meshes)
+    keep_runs,archives=_disk_policy(context)
     owner,output=transaction.new_run(output_dir)
+    pruned=transaction.prune_runs(output.parent,keep_runs,_live_checkpoints())
+    dependencies.invalidate_image_cache()
     report={'version':VERSION,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'profile':'universal-no-character-profile',
             'warnings':plan.get('warnings',[]),'plan':copy.deepcopy(rows),
             'limits':['Common game JSON/material-domain reconstruction, not exact game-shader reproduction','Native material separation verified by exact original-index provenance; original Material IDs retained',
                       'Missing required resources or unresolved material identities block configuration; inferred and optional unresolved bindings are reported','Native physics is separate, not baked or collision-free certified',
                       'Source/render scenes share model IDs; file checkpoint is authoritative']}
+    report['disk']={'output':str(output),'keep_runs':keep_runs,'rollback_archives':archives,
+                    'pruned':pruned}
     _progress(context,20,'保存配置前回退文件')
-    cp=transaction.checkpoint(output/'00_配置前完整回退.blend');report['checkpoint']=cp
+    cp=(transaction.checkpoint(output/'00_配置前完整回退.blend') if archives!='NONE'
+        else {'path':'','label':'before_prepare','skipped':'回退点存档已设为“不保存”'})
+    report['checkpoint']=cp
     source_scene=context.scene;_set_checkpoint(context,root,cp['path']);saved=False
     try:
         # Native MMD material separation clears globally unused Mesh IDs. Do not
@@ -508,7 +542,8 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         material_targets = validation.digest(validation.material_targets(root))
         # Save a distinct post-separation / pre-shading rollback point, never
         # replace the authoritative complete pre-operation file.
-        report['separated_checkpoint']=transaction.checkpoint(output/'01_原生分材质_着色前回退.blend')
+        report['separated_checkpoint']=(transaction.checkpoint(output/'01_原生分材质_着色前回退.blend')
+                                        if archives=='FULL' else {'path':'','label':'before_prepare','skipped':True})
         print('ZZZ_STAGE native_separation_verified_checkpoint_saved', flush=True)
         _progress(context,50,'创建渲染场景')
         scene,groups,keep,cols,controls=renderer.build(context,owner,eye_opacity=eye_opacity,brow_opacity=brow_opacity)

@@ -307,7 +307,8 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
             arr=_mesh_vecs(a.data,'value',cnt,1,'<i4')
             if cnt:
                 _require(int(arr.min())>=0 and int(arr.max())<r['counts'][domain],'原索引越界 '+domain)
-                np.add.at(seen[origin][domain],arr,1)
+                # bincount instead of ufunc.at: same counts, no per-element Python dispatch (P3)
+                seen[origin][domain]+=np.bincount(arr,minlength=r['counts'][domain]).astype(np.int32)
             ids[domain]=arr
         _require(_shape_meta(me)==r['shapes'],'形态键名称/值/相对关系变化 '+ob.name)
         _require([(g.name,bool(g.lock_weight)) for g in ob.vertex_groups]==r['groups'],'作者顶点组结构/锁变化 '+ob.name)

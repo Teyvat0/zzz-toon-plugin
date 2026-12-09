@@ -27,9 +27,9 @@ class ZZZ_UL_mapping(bpy.types.UIList):
         left.alert = right.alert = pending(item)
         left.label(text='%02d  %s' % (item.slot, item.source_name), icon=_row_icon(item))
         if pending(item):
-            right.label(text='未映射 · 法线朝内' if item.reversed_normals else '未映射')
+            right.label(text='未映射')
         elif item.keep_original:
-            right.label(text='保留MMD原材质')
+            right.label(text='保留MMD原材质 · 法线已自动修正' if item.reversed_normals else '保留MMD原材质')
         elif item.backend == 'PMX_STYLIZED':
             right.label(text=ui_text.pmx_row_label(item.role, item.pmx_preset))
             if ui_text.is_transparent(item.transparency, item.transparent_auto):

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """运行时环境能力探测，替代硬编码的 Goo Engine 4.4 版本锁。"""
+import logging
 import sys
+
+_log = logging.getLogger(__name__)
 
 GOO_REQUIRED_NODES = ('ShaderNodeShaderInfo', 'ShaderNodeScreenspaceInfo')
 NPR53_REQUIRED_NODES = (
@@ -19,7 +22,7 @@ def _material_has_property(types_obj, prop_name, default=True):
         try:
             return prop_name in props
         except Exception:
-            pass
+            _log.warning('探测 Material.%s 失败，按默认值 %s 处理', prop_name, default, exc_info=True)
     return default
 
 

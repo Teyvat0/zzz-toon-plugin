@@ -72,10 +72,23 @@ def _copy_graph(material, owner, *, destination=None, prefix=''):
             for a, b in zip(node.outputs, clone.outputs):
                 b.default_value = a.default_value
         clones[node] = clone
+    # Index sockets once per node; the old list(...).index() was O(sockets) on every link (P4).
+    socket_index = {}
+    for node in clones:
+        socket_index[node] = (
+            {s.as_pointer(): i for i, s in enumerate(node.outputs)},
+            {s.as_pointer(): i for i, s in enumerate(node.inputs)},
+        )
     for link in source.links:
-        if link.from_node in clones and link.to_node in clones:
-            tree.links.new(clones[link.from_node].outputs[list(link.from_node.outputs).index(link.from_socket)],
-                           clones[link.to_node].inputs[list(link.to_node.inputs).index(link.to_socket)])
+        src_map = socket_index.get(link.from_node)
+        dst_map = socket_index.get(link.to_node)
+        if src_map is None or dst_map is None:
+            continue
+        out_i = src_map[0].get(link.from_socket.as_pointer())
+        in_i = dst_map[1].get(link.to_socket.as_pointer())
+        if out_i is None or in_i is None:
+            continue
+        tree.links.new(clones[link.from_node].outputs[out_i], clones[link.to_node].inputs[in_i])
     original = next(n for n in source.nodes if n.type == 'OUTPUT_MATERIAL' and n.is_active_output and n.inputs['Surface'].is_linked)
     link = original.inputs['Surface'].links[0]
     shader = clones[link.from_node].outputs[list(link.from_node.outputs).index(link.from_socket)]

@@ -16,6 +16,7 @@ import unicodedata
 from collections import Counter
 from . import resources
 from ..core.constants import is_additive_overlay
+from .pmx_classify import classify_slot_name
 
 try:
     import numpy as np
@@ -32,21 +33,12 @@ def _text(value):
 
 
 def classify_name(name):
-    t = _text(name)
-    word = lambda s: any(x in t for x in s)
-    if word(('发带','髪飾','髮飾','发饰','髪飾り','头饰','頭飾','hair accessory','hair_accessory','hairband')):return 'body'
-    if word(('目光','目ハイライト','瞳ハイライト','眼高光','eye_highlight','eyehighlight')):return 'eye_highlight'
-    if word(('眼影','目影','eyeshadow','eye_shadow')):return 'eye_shadow'
-    if word(('眉','睫','二重','口线','口線','痣','brow','lash','decal')):return 'eyebrow'
-    if word(('目','瞳','眼','虹彩','iris','sclera','pupil','eyewhite','eye_white')) or re.search(r'(^|[_\s])eyes?([_\s]|$)',t):return 'eye'
-    if word(('口','舌','齿','齒','歯','牙','mouth','tongue','tooth','teeth')):return 'mouth'
-    if word(('髪','髮','头发','頭髮','头髮','前发','侧发','后发','发','hair','bangs','fringe')):return 'hair'
-    if word(('翅','翼','wing','feather')):return 'wing'
-    if word(('特效','粒子','光效','光环','火焰','雷电','魔法阵','vfx','effect','particle','aura','trail','spark','flame','beam','energy','laser','halo')) or re.search(r'(^|[_\s])(fx|efx|vfx)\d*([_\s]|$)',t):return 'fx'
-    if word(('武器','兵器','长剑','大剑','太刀','长枪','步枪','手枪','法杖','盾牌','弓箭','镰刀','匕首','weapon','sword','blade','rifle','pistol','spear','lance','staff','shield','dagger','scythe','katana')) or re.search(r'(^|[_\s])(wpn|gun|bow|axe|hammer)\d*([_\s]|$)',t):return 'weapon'
-    if word(('丝袜','黑丝','白丝','渔网袜','长筒袜','连裤袜','过膝袜','短袜','袜','タイツ','ストッキング','ニーソ','stocking','tights','pantyhose','fishnet','thighhigh','kneesock')) or re.search(r'(^|[_\s])socks?\d*([_\s]|$)',t):return 'stocking'
-    if word(('颜','顔','脸','臉','face','表情')):return 'face'
-    return 'body'
+    """游戏 JSON 路径的材质语义域：与纯 PMX 路径共用 pmx_classify.classify_slot_name（B2）。
+
+    PMX 专用的 face_decal（表情/腮红/鼻）在游戏资源里没有对应 JSON 语义域，并入 face。
+    """
+    role = classify_slot_name(name)
+    return 'face' if role == 'face_decal' else role
 
 
 def looks_transparent(name, role, pmx_alpha=1.):

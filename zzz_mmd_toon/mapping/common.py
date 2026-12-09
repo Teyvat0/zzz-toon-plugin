@@ -18,12 +18,27 @@ def _base_image(mat):
     return getattr(n, 'image', None)
 
 
+_RESOLVE_CACHE = {}   # raw path -> resolved path (Path.resolve() is slow on every scan, P5)
+
+
+def _resolve_path(raw):
+    key = str(raw)
+    hit = _RESOLVE_CACHE.get(key)
+    if hit is None:
+        if len(_RESOLVE_CACHE) > 4096:
+            _RESOLVE_CACHE.clear()
+        hit = _RESOLVE_CACHE[key] = str(Path(key).resolve())
+    return hit
+
+
 def _image_path(im):
     if im is None:
         return ''
     raw = im.filepath
+    if not raw:
+        return ''
     bpy = sys.modules.get('bpy')
-    return str(Path(bpy.path.abspath(raw, library=im.library) if bpy else raw).resolve()) if raw else ''
+    return _resolve_path(bpy.path.abspath(raw, library=im.library) if bpy else raw)
 
 
 def _file_size(path):
@@ -53,7 +68,7 @@ def _digest_stamp(key):
 
 def _file_sha256(path, cache):
     """懒加载并缓存文件 SHA-256，用于 Tier-0 精确图集字节匹配。"""
-    key = str(Path(path).resolve())
+    key = _resolve_path(path)
     if key in cache:
         return cache[key]
     stamp = _digest_stamp(key)

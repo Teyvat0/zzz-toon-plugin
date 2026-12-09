@@ -37,14 +37,16 @@ def rules(old, new):
         ('zzz_mmd_toon/__init__.py', r"'version': \(%d, %d, %d\)," % old, "'version': %s," % nt, 1),
         ('zzz_mmd_toon/blender_manifest.toml', r'^version = "%s"' % re.escape(o), 'version = "%s"' % n, 1),
         ('zzz_mmd_toon/workflow.py', r"^VERSION = '%s'" % re.escape(o), "VERSION = '%s'" % n, 1),
-        ('README.md', r'当前版本 \*\*%s\*\*（' % re.escape(o), '当前版本 **%s**（' % n, 1),
+        ('README.md', r'当前版本 \*\*%s\*\*' % re.escape(o), '当前版本 **%s**' % n, 1),
         ('docs/CONTRACT.md', r'\A# v%s ' % re.escape(o), '# v%s ' % n, 1),
-        ('docs/快速开始.md', r'\A# 仿ZZZ渲染 · MMD %s｜' % re.escape(o), '# 仿ZZZ渲染 · MMD %s｜' % n, 1),
-        ('zzz_mmd_toon/README.md', r'\A# 仿ZZZ渲染 · MMD %s（' % re.escape(o), '# 仿ZZZ渲染 · MMD %s（' % n, 1),
+        # docs/快速开始.md 没有版本行，跳过（曾因缺这一行让 bump 整体失败）
+        ('tests/unit/test_v08_npr53_backend.py', r"bl_info\['version'\], %s\)" % re.escape(ot),
+         "bl_info['version'], %s)" % nt, 1),
+        ('tests/unit/test_v08_npr53_backend.py', r"self\.assertEqual\(wf_ver, '%s'\)" % re.escape(o),
+         "self.assertEqual(wf_ver, '%s')" % n, 1),
+        ('zzz_mmd_toon/README.md', r'\A# 仿ZZZ渲染 · MMD %s' % re.escape(o), '# 仿ZZZ渲染 · MMD %s' % n, 1),
         (t, r'installed addon %s must' % re.escape(o), 'installed addon %s must' % n, 1),
         (t, r"== workflow\.VERSION == '%s'" % re.escape(o), "== workflow.VERSION == '%s'" % n, 1),
-        (t, r"\) == %s\n" % re.escape(ot), ") == %s\n" % nt, 1),
-        (t, r"and workflow\.VERSION == '%s'" % re.escape(o), "and workflow.VERSION == '%s'" % n, 1),
     ]
 
 
@@ -128,7 +130,9 @@ def publish(repo, notes, confirmed):
     shutil.copyfile(built['zip'], asset)
     body = '%s\n\n安装：Blender 5.3（原生 NPR）或 Goo Engine 4.4 → 编辑 → 偏好设置 → 插件 → 从磁盘安装，选择此 zip，需先启用 MMD Tools。\n' \
            '不含角色模型、贴图或游戏 JSON。\nsha256: %s\n' % (notes, built['sha256'])
-    run(['git', 'add', '-A'], cwd=repo)
+    # 只暂存 mirror() 实际复制的文件，不用 add -A，避免把本地产物一并提交
+    if changed:
+        run(['git', 'add', '--'] + changed, cwd=repo)
     run(['git', 'commit', '-q', '-m', 'Release %s' % tag, '-m', notes], cwd=repo)
     run(['git', 'tag', '-a', tag, '-m', 'ZZZ MMD Toon plugin %s' % tag], cwd=repo)
     run(['git', 'push', 'origin', 'main', tag], cwd=repo)

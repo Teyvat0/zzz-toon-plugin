@@ -56,7 +56,7 @@ def audit(meshes, source, rows):
         bad, total = stats.get(source[i].as_pointer(), (0, 0)) if i < len(source) else (0, 0)
         if total >= MIN_LOOPS and bad / total > THRESHOLD:
             row['reversed_normals'] = round(bad / total, 3)
-            text = '法线朝内（%d%%）：MMD原材质会渲染成黑色；已改用几何法线渲染，仍建议在映射表为它选择ZZZ JSON' % round(100 * bad / total)
+            text = '法线朝内（%d%%）：MMD原材质会渲染成黑色；已自动改用几何法线渲染；想要游戏着色可在映射表为它选择ZZZ JSON' % round(100 * bad / total)
             row.setdefault('warnings', []).append(text)
             lines.append('%02d %s：%s' % (row['slot'], row['name'], text))
     return lines

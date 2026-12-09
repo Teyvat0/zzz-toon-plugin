@@ -113,6 +113,8 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         layout.use_property_decorate = False
         col = layout.column(align=True)
         col.prop(settings, 'outline_scale')
+        col.prop(settings, 'keep_runs')
+        col.prop(settings, 'rollback_archives')
         layout.use_property_split = False
         layout.operator('zzz_toon.run', text='仅配置，不渲染', icon='MATERIAL').render = False
 

@@ -240,6 +240,7 @@ class TestGuiCrashGuards(unittest.TestCase):
             UIList=type('UIList', (), {}),
             Panel=type('Panel', (), {}),
             Scene=type('Scene', (), {}),
+            Object=type('Object', (), {}),
         )
         saved_modules = {k: sys.modules.get(k) for k in (
             'bpy.props', 'mathutils', 'bmesh', 'bpy_extras', 'bpy_extras.object_utils',

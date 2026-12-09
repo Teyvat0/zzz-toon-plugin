@@ -206,30 +206,45 @@ class NPR53BackendUnitTests(unittest.TestCase):
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 8, 15))
+        self.assertEqual(bl_info['version'], (0, 8, 16))
         wf_tree = ast.parse((ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8'))
         wf_ver = next(
             ast.literal_eval(n.value) for n in wf_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
         )
-        self.assertEqual(wf_ver, '0.8.15')
+        self.assertEqual(wf_ver, '0.8.16')
 
     def test_custom_normal_reencode_tolerance(self):
+        # Bytes of the INT16_2D store are never stable across Blender's own separate;
+        # the decoded corner normal is what the guard judges, in degrees.
         import numpy as np
         old_v = np.array([[0.0, 0.0, 1.0], [0.57735, 0.57735, 0.57735]], dtype=np.float32)
         small_err_v = np.array([[0.0005, 0.0, 1.0], [0.5770, 0.5778, 0.57735]], dtype=np.float32)
-        ok, err = native_split._custom_normal_reencode_ok(small_err_v, old_v, tol=2e-3)
+        ok, stats = native_split._custom_normal_reencode_ok(small_err_v, old_v)
         self.assertTrue(ok)
-        self.assertLessEqual(err, 2e-3)
+        self.assertLessEqual(stats['max_angle_deg'], 0.05)
+
+        # Measured on 蕾米埃尔-黑 (v0.8.16): octant-boundary stores re-encode 0.393 deg off.
+        old_oct = np.array([[-0.035969, 0.781432, 0.622953]], dtype=np.float32)
+        reenc_oct = np.array([[-0.029278, 0.780642, 0.624293]], dtype=np.float32)
+        ok_oct, stats_oct = native_split._custom_normal_reencode_ok(reenc_oct, old_oct)
+        self.assertTrue(ok_oct)
+        self.assertLess(abs(stats_oct['max_angle_deg'] - 0.393), 0.01)
 
         bad_v = np.array([[0.0, 0.0, -1.0], [0.57735, 0.57735, 0.57735]], dtype=np.float32)
-        ok_bad, err_bad = native_split._custom_normal_reencode_ok(bad_v, old_v, tol=2e-3)
+        ok_bad, stats_bad = native_split._custom_normal_reencode_ok(bad_v, old_v)
         self.assertFalse(ok_bad)
-        self.assertGreater(err_bad, 1.0)
+        self.assertGreater(stats_bad['max_angle_deg'], 90.0)
 
         nan_v = np.array([[float('nan'), 0.0, 1.0], [0.57735, 0.57735, 0.57735]], dtype=np.float32)
-        ok_nan, _ = native_split._custom_normal_reencode_ok(nan_v, old_v, tol=2e-3)
+        ok_nan, stats_nan = native_split._custom_normal_reencode_ok(nan_v, old_v)
         self.assertFalse(ok_nan)
+        self.assertEqual(stats_nan['reason'], 'non-finite')
+
+        zero_v = np.zeros((1, 3), dtype=np.float32)
+        ok_zero, stats_zero = native_split._custom_normal_reencode_ok(zero_v, old_oct)
+        self.assertFalse(ok_zero)
+        self.assertEqual(stats_zero['reason'], 'zero-length')
 
     def test_action_fcurves_cross_version(self):
         self.assertEqual(queries.action_fcurves(None), [])

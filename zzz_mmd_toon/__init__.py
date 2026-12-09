@@ -3,7 +3,7 @@
 bl_info = {
     'name': '仿ZZZ渲染 · MMD',
     'author': 'Teyvat0',
-    'version': (0, 8, 15),
+    'version': (0, 8, 16),
     'blender': (5, 3, 0),
     'location': '3D View > Sidebar > 仿ZZZ渲染',
     'description': '无角色白名单：Blender 5.3 原生 NPR，游戏资源/纯PMX双模式，含丝袜/武器/特效校准、舞台构图与60fps倍帧',

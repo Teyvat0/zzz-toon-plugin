@@ -166,21 +166,36 @@ def _uv_meta(me):
     return meta
 
 
-def _custom_normal_reencode_ok(part_vecs, old_vecs, *, tol=2e-3):
-    """Verify re-encoded custom_normal INT16_2D preserves physical corner normals within quantization tol."""
+def _custom_normal_reencode_ok(part_vecs, old_vecs, *, max_angle_deg=1.0):
+    """Judge a re-encoded custom_normal INT16_2D store by the corner normals it decodes to."""
+    # Blender re-encodes the authored INT16_2D octahedral store whenever it separates a
+    # mesh, so the raw bytes are not stable and must never be compared directly. The
+    # decoded corner normal is stable to ~1e-4 rad, except where the authored store sits
+    # exactly on an octant boundary (second component 0): there the re-encode can land up
+    # to 0.4 deg away (measured: Remielle-黑 衣/衣+ 6 of 42972 corners, max 0.393 deg).
+    # A recomputed-normal bug deviates by whole degrees, so 1 deg accepts re-encode noise
+    # and still fails the corruption this guard exists for.
     if np is None:
-        return False, float('inf')
-    p = np.asarray(part_vecs, dtype=np.float32)
-    o = np.asarray(old_vecs, dtype=np.float32)
+        return False, {'reason': 'numpy-missing'}
+    p = np.asarray(part_vecs, dtype=np.float64)
+    o = np.asarray(old_vecs, dtype=np.float64)
     if p.shape != o.shape or p.ndim != 2 or p.shape[1] != 3:
-        return False, float('inf')
+        return False, {'reason': 'shape', 'part': list(p.shape), 'old': list(o.shape)}
     if len(p) == 0:
-        return True, 0.0
+        return True, {'loops': 0, 'max_angle_deg': 0.0, 'max_vec_err': 0.0, 'over_quantization_loops': 0}
     if not (np.isfinite(p).all() and np.isfinite(o).all()):
-        return False, float('inf')
-    err = np.linalg.norm(p - o, axis=1)
-    max_err = float(err.max())
-    return (max_err <= tol), max_err
+        return False, {'reason': 'non-finite'}
+    pn = np.linalg.norm(p, axis=1)
+    on = np.linalg.norm(o, axis=1)
+    if bool((pn <= 0.0).any()) or bool((on <= 0.0).any()):
+        return False, {'reason': 'zero-length', 'loops': int(((pn <= 0.0) | (on <= 0.0)).sum())}
+    cos = np.clip((p * o).sum(axis=1) / (pn * on), -1.0, 1.0)
+    angle = np.degrees(np.arccos(cos))
+    max_angle = float(angle.max())
+    stats = {'loops': int(len(p)), 'max_angle_deg': max_angle,
+             'max_vec_err': float(np.linalg.norm(p - o, axis=1).max()),
+             'over_quantization_loops': int((angle > 0.05).sum())}
+    return (max_angle <= max_angle_deg), stats
 
 
 def _capture(ob,index,prefix):
@@ -362,16 +377,20 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
                     ok=np.array_equal(values.view(np.uint32),old_values[d_ids].view(np.uint32))
                 else:
                     ok=np.array_equal(values,old_values[d_ids])
+                detail=''
                 if not ok and name == 'custom_normal' and (domain, typ) == ('CORNER', 'INT16_2D') and r.get('corner_normals') is not None and hasattr(me, 'corner_normals'):
                     part_cn = _mesh_vecs(me.corner_normals, 'vector', pn_l, 3, '<f4')
-                    ok, max_err = _custom_normal_reencode_ok(part_cn, r['corner_normals'][c_ids], tol=2e-3)
+                    ok, stats = _custom_normal_reencode_ok(part_cn, r['corner_normals'][c_ids])
                     if ok:
                         reencoded_custom_normals.append({
                             'object': ob.name,
                             'reencoded_loops': int((values != old_values[d_ids]).any(axis=1).sum()),
-                            'max_vec_err': max_err,
+                            'max_vec_err': stats['max_vec_err'],
+                            'max_angle_deg': stats['max_angle_deg'],
+                            'over_quantization_loops': stats['over_quantization_loops'],
                         })
-                _require(ok,'作者属性字节值变化 '+name)
+                    detail=' （角法线最大偏差 %s）' % (('%.3f°' % stats['max_angle_deg']) if 'max_angle_deg' in stats else str(stats))
+                _require(ok,'作者属性字节值变化 '+name+detail)
             else:
                 _require(all(v==old_values[i] for v,i in zip(values,d_ids.tolist())),'作者属性字节值变化 '+name)
         _require([u.name for u in me.uv_layers]==r['uv_names'],'UV层结构变化')

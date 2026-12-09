@@ -37,7 +37,9 @@ ROLE_DOMAIN = {
 }
 _BODY_ROLES = frozenset(("body", "hair", "wing", "stocking", "weapon"))
 # Socks MatCap tint when the stocking albedo is the PMX repaint (game atlas blank there).
-STOCKING_SOURCE_MATCAP_TINT = (0.84, 0.90, 1.02)
+STOCKING_SOURCE_MATCAP_TINT = (0.50, 0.52, 0.70)
+# Shallow/Deep palette scale for the same case: the PMX repaint is lighter than the game legs.
+STOCKING_SOURCE_SHADE_SCALE = (0.55, 0.35)
 _EYE_AOV_ROLES = frozenset((
     "eye", "eye_highlight",
 ))
@@ -335,7 +337,7 @@ def _apply_highlight_gain(tree, core, role, diagnostics):
     }
 
 
-def _stocking_opaque_look(tree, core, diagnostics):
+def _stocking_opaque_look(tree, core, diagnostics, *, source_albedo=False):
     """Game stockings are dark opaque fabric: texture albedo, cool dark palette, no sheer.
 
     The HoyoToon reference (Miyabi_LTS42) shades stockings as plain Domain-3 clothing:
@@ -355,6 +357,15 @@ def _stocking_opaque_look(tree, core, diagnostics):
         ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
         ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
     )
+    if source_albedo:
+        # Albedo is the PMX repaint (game atlas blank there): darken both bands so the
+        # shadow side reaches the game's deep tights instead of reading grey.
+        palette = tuple((name, tuple(c * k for c in value[:3]) + (1.0,))
+                        for (name, value), k in zip(palette, STOCKING_SOURCE_SHADE_SCALE))
+        diagnostics.setdefault('parameters', {})['ZZZ_Toon.StockingSourceShade'] = {
+            'source': 'stocking on PMX source albedo: darker palette',
+            'value': list(STOCKING_SOURCE_SHADE_SCALE),
+        }
     for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.11)):
         socket = core.inputs.get(name)
         if socket is None:
@@ -696,7 +707,7 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         if role in _BODY_ROLES:
             _apply_highlight_gain(tree, core, role, diagnostics)
         if role == "stocking":
-            _stocking_opaque_look(tree, core, diagnostics)
+            _stocking_opaque_look(tree, core, diagnostics, source_albedo=source_albedo)
         diagnostics["transparent"] = transparent or role == "fx"
         diagnostics["additive"] = is_additive
         if is_additive:

@@ -206,13 +206,13 @@ class NPR53BackendUnitTests(unittest.TestCase):
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 8, 12))
+        self.assertEqual(bl_info['version'], (0, 8, 13))
         wf_tree = ast.parse((ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8'))
         wf_ver = next(
             ast.literal_eval(n.value) for n in wf_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
         )
-        self.assertEqual(wf_ver, '0.8.12')
+        self.assertEqual(wf_ver, '0.8.13')
 
     def test_custom_normal_reencode_tolerance(self):
         import numpy as np

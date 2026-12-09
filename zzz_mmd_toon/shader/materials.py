@@ -348,6 +348,7 @@ def _stocking_opaque_look(tree, core, diagnostics):
             'source': 'stocking game look: texture albedo wins over material morph tint',
             'value': 0.0,
         }
+    # 参考 HoyoToon Miyabi_LTS42 的腿部：暖棕、柔和的上下渐变、无花纹。
     palette = (
         ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
         ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
@@ -621,29 +622,6 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                         tree.links.remove(link)
                     tree.links.new(uv, mc.inputs['Vector'])
                     mc.projection = 'FLAT'
-
-                    # 绵密网眼：按像素把织纹乘进 Socks matcap 的 RGB（保留 alpha，不改编
-                    # 辑链，避免破坏材质透明度）。
-                    try:
-                        import numpy as np
-                        src = mc.image
-                        wpx, hpx = int(src.size[0]), int(src.size[1])
-                        if wpx > 0 and hpx > 0:
-                            buf = np.array(src.pixels[:], dtype=np.float32).reshape(hpx, wpx, 4)
-                            ys, xs = np.mgrid[0:hpx, 0:wpx]
-                            u = (xs + ys) * 0.7071
-                            v = (xs - ys) * 0.7071
-                            weave = 1.0 + 0.12 * np.sin(u * 1.7) * np.sin(v * 1.7)
-                            buf[..., :3] = np.clip(buf[..., :3] * weave[..., None], 0.0, 1.0)
-                            woven = bpy.data.images.new('ZZZ_StockingWeave', width=wpx, height=hpx, alpha=True)
-                            woven.colorspace_settings.name = src.colorspace_settings.name
-                            woven.pixels = buf.reshape(-1).tolist()
-                            woven.pack()
-                            mc.image = woven
-                    except Exception:
-                        pass
-
-
                 burst = p["MatCapColorBurst" + suffix]
                 tint = [c * burst for c in p["MatCapColorTint" + suffix][:3]]
                 amount = 0.0 if matcap_on == 0.0 else p["MatCapAlphaBurst" + suffix]

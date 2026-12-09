@@ -352,7 +352,7 @@ def _stocking_opaque_look(tree, core, diagnostics):
         ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
         ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
     )
-    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.08)):
+    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.11)):
         socket = core.inputs.get(name)
         if socket is None:
             continue
@@ -586,6 +586,14 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                               diagnostics, paths, new_images, (-700, -950 - i * 280))
                 if mc is None:
                     continue
+
+                # 袜子专用 matcap (Eff_Matcap_Socks) 是竖条渐变图，用法线采样会在腿上
+                # 投出一条硬竖线。只对这张图改用 UV 采样（游戏资源不改，仅换取样坐标）。
+                if role == 'stocking' and 'socks' in (mc.image.name or '').lower():
+                    for link in list(mc.inputs['Vector'].links):
+                        tree.links.remove(link)
+                    tree.links.new(uv, mc.inputs['Vector'])
+                    mc.projection = 'FLAT'
                 burst = p["MatCapColorBurst" + suffix]
                 tint = [c * burst for c in p["MatCapColorTint" + suffix][:3]]
                 amount = 0.0 if matcap_on == 0.0 else p["MatCapAlphaBurst" + suffix]

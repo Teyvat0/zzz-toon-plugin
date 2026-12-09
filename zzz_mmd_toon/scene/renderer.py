@@ -33,8 +33,13 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     for ob in parts.values():
         row=row_by_slot[int(ob['zzz_source_slot'])]
         effect=row.get('effect_policy')=='MME_DUPLICATE_OFF'
+        overlay=str(row.get('name') or '').strip().endswith('+')
         role = row.get('role')
-        if effect:
+        if overlay:
+            # Additive duplicate pass (髮+ 之类): never rendered. As an opaque surface
+            # it covers the hair behind it and reads as a black head of hair.
+            target = archive
+        elif effect:
             target = archive
         elif role in {'eye', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
             target = cols['Eye']
@@ -46,7 +51,19 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target.objects.link(ob)
         if role == 'fx' and not effect and hasattr(ob, 'visible_shadow'):
             ob.visible_shadow = False
-        if effect:
+        if overlay:
+            ob['zzz_effect_policy']='ADDITIVE_OVERLAY_DROPPED'
+            ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
+            ob.hide_render=True
+            try:
+                ob.hide_set(True)
+            except RuntimeError:
+                pass
+            ob.name='DROPPED_'+ob.name
+            effect_parts.append({'object':ob.name,'source_slot':int(row['slot']),
+                                 'policy':'ADDITIVE_OVERLAY_DROPPED',
+                                 'evidence':'trailing + additive duplicate pass; dropped from render'})
+        elif effect:
             ob['zzz_effect_policy']='MME_DUPLICATE_OFF'
             ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
             ob.hide_render=True

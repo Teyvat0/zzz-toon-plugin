@@ -108,8 +108,11 @@ def main():
     check('render_scene_active', scene.get('zzz_owner') == data.get('owner'), scene.name)
     rows = data.get('mapping') or []
     check('mapping_rows', bool(rows) and all(r.get('slot') is not None and r.get('name') for r in rows), len(rows))
+    # Additive overlay passes (trailing '+', e.g. 髮+) are dropped from the render by
+    # design: the asset pack has no counterpart, so they are not 'unresolved'.
     missing = [{'name': r.get('name'), 'stem': r.get('stem'), 'keep': r.get('keep_original'),
-               'preserve': r.get('preserve_source_texture')} for r in rows if not r.get('stem')]
+               'preserve': r.get('preserve_source_texture')} for r in rows if not r.get('stem')
+               and not str(r.get('name') or '').strip().endswith('+')]
     check('no_unresolved_slots', not missing, missing)
 
     output = Path(data['output'])

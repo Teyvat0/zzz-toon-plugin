@@ -306,12 +306,17 @@ def _inherit_additive_overlay(rows):
     return rows
 
 
+def _additive_overlay(name):
+    """MMD rips duplicate an additive pass under a trailing "+" (e.g. 髮+)."""
+    return str(name or '').strip().endswith('+')
+
+
 def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     if mode == 'PMX_STYLIZED':
         from . import pmx_classify
         return pmx_classify.plan_pmx(materials, meshes, arm)
-    mats=list(materials);warnings=[];errors=[];slot_errors=[]
-    result={'profile':None,'rows':[],'errors':errors,'slot_errors':slot_errors,'warnings':warnings,'resource_dir':'',
+    mats=list(materials);warnings=[];errors=[];slot_errors=[];additive_overlays=[]
+    result={'profile':None,'rows':[],'errors':errors,'slot_errors':slot_errors,'warnings':warnings,'additive_overlays':additive_overlays,'resource_dir':'',
             'material_names':[m.mmd_material.name_j or m.name for m in mats],
             'original_bones':len(arm.data.bones),'catalog':[],'resource_hashes':{}}
     if not str(resource_dir or '').strip():
@@ -590,12 +595,22 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
             else:
                 diagnostic['blockers'].append('global exact JSON family count is %d, not 1' % len(matches))
             if not row['stem']:
-                # Never guessed: the slot keeps its native MMD material until the
-                # user picks a JSON (row['choices']) or confirms keeping it.
-                row['keep_original'] = True
-                row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
-                message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
-                errors.append(message); slot_errors.append(message)
+                if _additive_overlay(row.get('name')):
+                    # MMD rips ship a second additive pass for the same surface (e.g.
+                    # 髮+): the asset pack has no counterpart for it, and shading it as
+                    # an opaque surface paints the layer behind it black. Drop it from
+                    # the render instead of blocking on a mapping nobody can provide.
+                    row['keep_original'] = True
+                    row['additive_overlay_skipped'] = True
+                    row['warnings'].append('加法叠层（材质名以 + 结尾）：不对应游戏材质，已从渲染中移除')
+                    additive_overlays.append({'slot': row['slot'], 'name': row['name']})
+                else:
+                    # Never guessed: the slot keeps its native MMD material until the
+                    # user picks a JSON (row['choices']) or confirms keeping it.
+                    row['keep_original'] = True
+                    row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
+                    message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
+                    errors.append(message); slot_errors.append(message)
         alpha_cache = {}
         for row, mat in zip(result['rows'], mats):
             if not row.get('preserve_source_texture') or not row.get('stem'): continue

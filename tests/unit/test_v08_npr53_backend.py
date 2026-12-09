@@ -19,6 +19,7 @@ if 'bpy' not in sys.modules:
 from unittest import mock
 from zzz_mmd_toon.core import capabilities, constants, queries
 from zzz_mmd_toon.mapping import auto_mapping, pmx_classify, resources
+from zzz_mmd_toon.mapping import auto_mapping
 from zzz_mmd_toon.mmd import native_split
 from zzz_mmd_toon.scene import compositor_post
 from zzz_mmd_toon.shader import backend as shader_backend
@@ -206,13 +207,22 @@ class NPR53BackendUnitTests(unittest.TestCase):
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 8, 16))
+        self.assertEqual(bl_info['version'], (0, 8, 17))
         wf_tree = ast.parse((ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8'))
         wf_ver = next(
             ast.literal_eval(n.value) for n in wf_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
         )
-        self.assertEqual(wf_ver, '0.8.16')
+        self.assertEqual(wf_ver, '0.8.17')
+
+    def test_additive_overlay_names_are_dropped_not_blocking(self):
+        # Trailing '+' is an additive duplicate pass (髮+). It has no game
+        # counterpart, so the mapping must mark it as dropped instead of leaving the
+        # slot unresolved (an opaque overlay paints the hair behind it black).
+        for name in ('髮+', '衣 +', '袜-金属+'):
+            self.assertTrue(auto_mapping._additive_overlay(name), name)
+        for name in ('髮', '衣', '袜-金属', '颜'):
+            self.assertFalse(auto_mapping._additive_overlay(name), name)
 
     def test_custom_normal_reencode_tolerance(self):
         # Bytes of the INT16_2D store are never stable across Blender's own separate;

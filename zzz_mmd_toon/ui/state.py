@@ -348,6 +348,11 @@ def _populate_rows(settings, plan):
 
 def pending(row):
     """A slot nobody mapped (neither automatically nor by the user)."""
+    # Additive overlay passes (trailing '+', e.g. 髮+) are dropped from the render on
+    # purpose: the asset packs have no counterpart, and rendering them opaque paints
+    # the layer behind black. They must never block the configure step.
+    if str(getattr(row, 'source_name', '') or '').strip().endswith('+'):
+        return False
     return bool(row.keep_original and not row.user_selected)
 
 

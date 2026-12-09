@@ -1,7 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """跨子包共享的不可变契约常量与属性键。"""
 
+import unicodedata
+
 RENDER_POLICY = 'mmd-npr53.v1'
+ADDITIVE_OVERLAY_MARK = '+'
+
+
+def is_additive_overlay(name):
+    """MMD/ZZZ rips mark additive overlay passes with a trailing '+' (e.g. 髮+, 衣+).
+
+    The single rule for every path (JSON mapping, PMX classify, materials, renderer, UI).
+    NFKC folds a full-width '＋'. A '+' inside the name (e.g. 'a+b') is not a mark.
+    """
+    return unicodedata.normalize('NFKC', str(name or '')).strip().endswith(ADDITIVE_OVERLAY_MARK)
 MESH_GUARD_SCHEMA = 'authored-mesh.v3-shape-attribute-uv-structure'
 
 EYE_SHADOW_ROLES = frozenset({'eye_shadow', 'eye_shadow_texture'})

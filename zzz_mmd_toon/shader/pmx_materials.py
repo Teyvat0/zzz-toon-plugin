@@ -526,7 +526,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         (role == 'fx' and row.get('fx_additive', True))
         or toon_surface.is_additive_overlay(row.get('name', ''))
         or (row.get('role') in {'body', 'wing', 'hair'} and (
-            '+' in str(row.get('name', '')) or (row.get('alpha_range') and row['alpha_range'][1] <= 0.45)
+            row.get('alpha_range') and row['alpha_range'][1] <= 0.45
         ))
     )
 

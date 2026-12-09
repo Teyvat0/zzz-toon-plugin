@@ -12,6 +12,7 @@ from bpy.props import (
     PointerProperty,
     StringProperty,
 )
+from ..core.constants import is_additive_overlay
 from ..core.ui_hooks import _POPULATING
 from ..mapping import resources, user_mapping
 from ..scene import stage_presets
@@ -351,7 +352,7 @@ def pending(row):
     # Additive overlay passes (trailing '+', e.g. 髮+) are dropped from the render on
     # purpose: the asset packs have no counterpart, and rendering them opaque paints
     # the layer behind black. They must never block the configure step.
-    if str(getattr(row, 'source_name', '') or '').strip().endswith('+'):
+    if is_additive_overlay(getattr(row, 'source_name', '')):
         return False
     return bool(row.keep_original and not row.user_selected)
 

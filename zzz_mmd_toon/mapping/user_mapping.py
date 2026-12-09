@@ -9,6 +9,8 @@ import json
 import re
 from pathlib import Path
 
+from ..core.constants import is_additive_overlay
+
 FILE = 'zzz_mapping.json'
 SCHEMA = 'zzz-user-mapping.v1'
 MAX_CHOICES = 80
@@ -114,7 +116,7 @@ def apply_saved(plan):
                     row['face_sdf_path'] = str(item['face_sdf_path'])
                 flag_changed = True
             if item.get('keep_original'):
-                stale_additive = str(row.get('name') or '').strip().endswith('+') and bool(row.get('stem'))
+                stale_additive = is_additive_overlay(row.get('name')) and bool(row.get('stem'))
                 keep(row)
                 applied += 1
                 if stale_additive:

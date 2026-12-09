@@ -242,6 +242,15 @@ def _walk_files(path: Path):
                 yield file
 
 
+USER_MAPPING_FILE = 'zzz_mapping.json'   # user_mapping.FILE; user decisions, not a Unity material
+
+
+def _material_json_files(path):
+    return sorted((p for p in _walk_files(path)
+                   if p.suffix.casefold() == '.json' and p.name.casefold() != USER_MAPPING_FILE),
+                  key=lambda p: (str(p).casefold(), str(p)))
+
+
 def scan_materials(root) -> list[MaterialData]:
     """Catalogue every material JSON recursively, without MainTex/state filters.
 
@@ -251,8 +260,7 @@ def scan_materials(root) -> list[MaterialData]:
     silently present a partial catalogue as complete.
     """
     path = Path(normalize_root(root))
-    files = [p for p in _walk_files(path) if p.suffix.casefold() == ".json"]
-    files.sort(key=lambda p: (str(p).casefold(), str(p)))
+    files = _material_json_files(path)
     return [MaterialData(path) for path in files]
 
 
@@ -794,8 +802,7 @@ def resolve_catalog(root) -> dict:
     try:
         path = Path(normalize_root(root))
         index.add_dir(path)
-        files = sorted((p for p in _walk_files(path) if p.suffix.casefold() == ".json"),
-                       key=lambda p: (str(p).casefold(), str(p)))
+        files = _material_json_files(path)
     except (OSError, ValueError) as exc:
         result["errors"].append(f"Resource catalogue: {exc}")
         return result

@@ -6,6 +6,7 @@ import bpy
 from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
+from ..core.constants import is_additive_overlay
 from ..core.queries import head_bone
 from . import stage_presets
 from .renderer_scene import build, preflight, base  # noqa: F401  (public entry points)
@@ -33,7 +34,7 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     for ob in parts.values():
         row=row_by_slot[int(ob['zzz_source_slot'])]
         effect=row.get('effect_policy')=='MME_DUPLICATE_OFF'
-        overlay=str(row.get('name') or '').strip().endswith('+')
+        overlay=is_additive_overlay(row.get('name'))
         role = row.get('role')
         if overlay:
             # Additive duplicate pass (髮+ 之类): never rendered. As an opaque surface

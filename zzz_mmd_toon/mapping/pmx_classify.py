@@ -261,6 +261,7 @@ def infer_preset(
 
 
 from . import common
+from ..core.constants import is_additive_overlay
 from .common import detect_face_uv_anchor
 
 
@@ -434,7 +435,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
             notes.append('无描边辅助脸部槽降级为贴花域（避免遮挡主脸阴影）')
 
         name_norm = _text(item['name'])
-        is_plus_overlay = name_norm.endswith('+') or '+' in name_norm
+        is_plus_overlay = is_additive_overlay(item['name'])
         has_name_alpha = any(k in name_norm for k in (
             '镜片', '鏡片', '玻璃', '透明', '薄纱', 'レンズ', 'ガラス', 'lens', 'glass', 'sheer', 'transparent',
         ))

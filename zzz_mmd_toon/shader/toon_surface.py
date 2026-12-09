@@ -8,17 +8,9 @@ import bpy
 from .toon_lib import G
 from . import toon_build, toon_build_npr53, toon_maps
 
+from ..core.constants import ADDITIVE_OVERLAY_MARK, is_additive_overlay  # noqa: F401  (re-exported)
+
 VERSION = '11'
-ADDITIVE_OVERLAY_MARK = '+'
-
-
-def is_additive_overlay(name):
-    """MMD/ZZZ rips mark additive overlay passes with a trailing '+' (e.g. 髮+).
-
-    Such a layer must not be shaded as an opaque surface: it would cover the hair
-    behind it and hide accessories. Those slots go through Additive Mode instead.
-    """
-    return str(name or '').strip().endswith(ADDITIVE_OVERLAY_MARK)
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.04, 1.00

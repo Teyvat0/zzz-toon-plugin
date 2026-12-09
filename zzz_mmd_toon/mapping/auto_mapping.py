@@ -594,7 +594,10 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 row['unresolved_reason']='无法唯一关联材质JSON/atlas/state'
         # Build lazily from the complete PRE-RANKING catalog binding space only
         # when unresolved slots or MME duplicate verification actually need it.
-        unresolved_ptrs = {m.as_pointer() for r, m in zip(result['rows'], mats) if not r['stem']}
+        # '+' additive overlays are dropped from the render whatever they bind to (D36),
+        # so they never pay for the exact geometry proofs below (P1: ~4.5 s on 46 slots).
+        unresolved_ptrs = {m.as_pointer() for r, m in zip(result['rows'], mats)
+                           if not r['stem'] and not _additive_overlay(r.get('name'))}
         has_unresolved = bool(unresolved_ptrs)
         donor_ptrs = ({m.as_pointer() for r, m in zip(result['rows'], mats)
                        if not r.get('preserve_source_texture') and m.as_pointer() in binding_candidates}
@@ -616,6 +619,12 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         strict_eligible = None
         for row, mat in zip(result['rows'], mats):
             if row['stem']: continue
+            if _additive_overlay(row.get('name')):
+                row['keep_original'] = True
+                row['additive_overlay_skipped'] = True
+                row['warnings'].append('加法叠层（材质名以 + 结尾）：不对应游戏材质，已从渲染中移除')
+                additive_overlays.append({'slot': row['slot'], 'name': row['name']})
+                continue
             pointer = mat.as_pointer(); own = bindings.get(pointer)
             eligible = {identity: entry for identity, entry in families.items()
                         if row['role_evidence'] == 'default-unconstrained' or identity[2] == row['role']}

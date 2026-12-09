@@ -21,7 +21,15 @@ if 'zzz_mmd_toon' not in sys.modules:
 class OverlayRenderGate(unittest.TestCase):
     def test_renderer_only_drops_unbound_overlays(self):
         src = (PKG / 'scene' / 'renderer.py').read_text(encoding='utf-8')
-        self.assertIn("overlay=is_additive_overlay(row.get('name')) and (not row.get('stem') or bool(row.get('additive_duplicate')))", src)
+        self.assertIn("duplicate=overlay and bool(row.get('additive_duplicate'))", src)
+        self.assertIn("unproven=overlay and not duplicate and bool(row.get('additive_unproven'))", src)
+        self.assertIn("elif unproven:", src)
+        self.assertIn('ZZZ_加法叠层_未证明_', src)
+
+    def test_unbound_plus_layer_renders_not_dropped(self):
+        src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')
+        self.assertIn("row['additive_unproven'] = True", src)
+        self.assertNotIn("'additive_overlay_skipped'] = True\n                row['warnings'].append('加法叠层", src)
 
     def test_duplicate_evidence_marks_repeat_layers(self):
         src = (PKG / 'mapping' / 'auto_mapping.py').read_text(encoding='utf-8')

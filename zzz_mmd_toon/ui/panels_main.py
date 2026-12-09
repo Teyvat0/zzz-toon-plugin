@@ -113,6 +113,7 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         layout.use_property_decorate = False
         col = layout.column(align=True)
         col.prop(settings, 'outline_scale')
+        col.prop(settings, 'show_unproven_overlays')
         col.prop(settings, 'chrome_hue')
         col.prop(settings, 'chrome_sat')
         col.prop(settings, 'chrome_val')

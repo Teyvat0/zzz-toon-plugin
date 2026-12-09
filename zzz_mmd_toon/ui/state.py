@@ -72,6 +72,14 @@ def _save_cull(self, context):
         settings.status, settings.status_kind = '背面剔除/透明材质已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
 
 
+def _toggle_unproven_overlays(self, context):
+    """一键隐藏/显示「未证明的加法叠层」集合（默认显示）。"""
+    visible = bool(self.show_unproven_overlays)
+    for collection in bpy.data.collections:
+        if collection.name.startswith('ZZZ_加法叠层_未证明_'):
+            collection.hide_render = not visible
+
+
 def _toggle_keep_original(self, context):
     if _POPULATING[0]:
         return
@@ -189,6 +197,9 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.20, subtype='FACTOR',
                                 get=live_tune._get_brow_opacity, set=live_tune._set_brow_opacity,
                                 description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；默认 0.20；需 F12 渲染后查看')
+    show_unproven_overlays: BoolProperty(name='显示未证明的加法叠层', default=True,
+        update=_toggle_unproven_overlays,
+        description='名字以 + 结尾、但无法证明是重复绘制的层。默认渲染（画错可关掉）；取消勾选可一次性隐藏，避免出现黑块')
     chrome_hue: FloatProperty(name='镀铬色相', min=0.0, max=1.0, default=0.49,
         description='有色金属镀铬的色相偏移。0.49=金色(默认)，调到 0.0/0.5 附近得到其他金属色；改后需文件回退再配置')
     chrome_sat: FloatProperty(name='镀铬饱和', min=0.1, max=3.0, default=1.45,

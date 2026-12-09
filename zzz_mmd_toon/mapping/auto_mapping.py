@@ -685,10 +685,12 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         for row, mat in zip(result['rows'], mats):
             if row['stem']: continue
             if _additive_overlay(row.get('name')):
+                # 无法证明是重复层 → 仍然渲染（用 MMD 原材质）。画错可以手动关，
+                # 不画出来用户无从恢复；它会被放进可一键关闭的集合。
                 row['keep_original'] = True
-                row['additive_overlay_skipped'] = True
-                row['warnings'].append('加法叠层（材质名以 + 结尾）：不对应游戏材质，已从渲染中移除')
-                additive_overlays.append({'slot': row['slot'], 'name': row['name']})
+                row['additive_unproven'] = True
+                row['warnings'].append('加法叠层（材质名以 + 结尾）：未证明是重复层，默认渲染；可在“高级与回退”一键关闭')
+                additive_overlays.append({'slot': row['slot'], 'name': row['name'], 'action': 'rendered_unproven'})
                 continue
             pointer = mat.as_pointer(); own = bindings.get(pointer)
             eligible = {identity: entry for identity, entry in families.items()
@@ -749,14 +751,12 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 diagnostic['blockers'].append('global exact JSON family count is %d, not 1' % len(matches))
             if not row['stem']:
                 if _additive_overlay(row.get('name')):
-                    # MMD rips ship a second additive pass for the same surface (e.g.
-                    # 髮+): the asset pack has no counterpart for it, and shading it as
-                    # an opaque surface paints the layer behind it black. Drop it from
-                    # the render instead of blocking on a mapping nobody can provide.
+                    # 资产包里没有对应物，但也没有证据证明它是无用重复层：默认渲染，
+                    # 放进“未证明”集合并提供一键关闭，避免用户看不到却无从恢复。
                     row['keep_original'] = True
-                    row['additive_overlay_skipped'] = True
-                    row['warnings'].append('加法叠层（材质名以 + 结尾）：不对应游戏材质，已从渲染中移除')
-                    additive_overlays.append({'slot': row['slot'], 'name': row['name']})
+                    row['additive_unproven'] = True
+                    row['warnings'].append('加法叠层（材质名以 + 结尾）：未证明是重复层，默认渲染；可在“高级与回退”一键关闭')
+                    additive_overlays.append({'slot': row['slot'], 'name': row['name'], 'action': 'rendered_unproven'})
                 else:
                     # Never guessed: the slot keeps its native MMD material until the
                     # user picks a JSON (row['choices']) or confirms keeping it.

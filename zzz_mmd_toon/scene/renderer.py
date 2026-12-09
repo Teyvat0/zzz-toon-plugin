@@ -7,6 +7,8 @@ from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
 from ..core.constants import is_additive_overlay
+
+UNPROVEN_OVERLAY_COLLECTION = 'ZZZ_加法叠层_未证明_'
 from ..core.queries import head_bone
 from . import stage_presets
 from .renderer_scene import build, preflight, base  # noqa: F401  (public entry points)
@@ -29,19 +31,29 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target.objects.link(ob)
     archive = bpy.data.collections.new('ZZZ_MME重复叠层_保留关闭_' + owner[:8])
     scene.collection.children.link(archive)
+    # 未证明的加法叠层：默认渲染（宁可画错也别缺），但单独成集合，面板可一键关闭。
+    overlay_col = bpy.data.collections.new(UNPROVEN_OVERLAY_COLLECTION + owner[:8])
+    scene.collection.children.link(overlay_col)
+    _settings = getattr(scene, 'zzz_toon', None)
+    if _settings is not None and not getattr(_settings, 'show_unproven_overlays', True):
+        overlay_col.hide_render = True
     effect_parts=[]
     row_by_slot={int(r['slot']):r for r in rows}
     for ob in parts.values():
         row=row_by_slot[int(ob['zzz_source_slot'])]
         effect=row.get('effect_policy')=='MME_DUPLICATE_OFF'
-        # 只有「没有继承到底槽 JSON」的 + 层才是无意义叠层（髮+ 之类）。
-        # 继承成功的 + 是真层（如伊芙琳的 外套+ = 红色内衬），必须按 Additive Mode 渲染。
-        overlay=is_additive_overlay(row.get('name')) and (not row.get('stem') or bool(row.get('additive_duplicate')))
+        # 三档：证明是重复层→丢弃；已绑定底槽→按 Additive Mode 正常渲染；
+        # 未证明→渲染但放进可一键关闭的集合（宁可画错也别缺）。
+        overlay=is_additive_overlay(row.get('name'))
+        duplicate=overlay and bool(row.get('additive_duplicate'))
+        unproven=overlay and not duplicate and bool(row.get('additive_unproven'))
         role = row.get('role')
-        if overlay:
-            # Additive duplicate pass (髮+ 之类): never rendered. As an opaque surface
-            # it covers the hair behind it and reads as a black head of hair.
+        if duplicate:
             target = archive
+        elif unproven:
+            target = overlay_col
+        elif overlay:
+            target = cols['Collection']
         elif effect:
             target = archive
         elif role in {'eye', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
@@ -54,7 +66,9 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target.objects.link(ob)
         if role == 'fx' and not effect and hasattr(ob, 'visible_shadow'):
             ob.visible_shadow = False
-        if overlay:
+        if unproven:
+            ob['zzz_unproven_overlay']=True
+        if duplicate:
             ob['zzz_effect_policy']='ADDITIVE_OVERLAY_DROPPED'
             ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
             ob.hide_render=True

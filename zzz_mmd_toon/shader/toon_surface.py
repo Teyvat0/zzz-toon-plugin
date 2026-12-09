@@ -116,9 +116,13 @@ def nodes(tree, owner, output, x=200, y=200):
 
 
 def ramp(g, fac, p, base, x, y):
-    """Per-material-id colour via a constant ColorRamp (id k <-> suffix k+1)."""
+    """Per-material-id colour via a ColorRamp (id k <-> suffix k+1).
+
+    LINEAR 让 id 落在两槽之间时平滑混合；CONSTANT 会把整片面（裙褶）硬切到某个槽的
+    色相上，出现整片偏黄。"""
     r = g.n('ShaderNodeValToRGB', x, y)
-    r.color_ramp.interpolation = 'CONSTANT'
+    # id 落在两槽之间时 CONSTANT 会把整片面（裙褶）硬切到某个槽色相；改 LINEAR 平滑混合。
+    r.color_ramp.interpolation = 'LINEAR'
     el = r.color_ramp.elements
     while len(el) < 5:
         el.new(0.5)

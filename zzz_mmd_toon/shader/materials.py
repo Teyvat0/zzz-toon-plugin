@@ -359,6 +359,33 @@ def _stocking_opaque_look(tree, core, diagnostics):
         for link in list(socket.links):
             tree.links.remove(link)
         socket.default_value = value
+    # 绵密织物细节：游戏贴图在腿部没有可见织纹，用一层程序化细网（Object 空间 Voronoi）
+    # 轻微调制底色，模拟致密网眼，避免纯平色块的塑料感。
+    base = core.inputs.get('Base Color')
+    if base is not None and base.links:
+        source = base.links[0].from_socket
+        coords = tree.nodes.new('ShaderNodeTexCoord')
+        weave = tree.nodes.new('ShaderNodeTexVoronoi')
+        weave.feature = 'DISTANCE_TO_EDGE'
+        weave.inputs['Scale'].default_value = 420.0
+        tree.links.new(coords.outputs['Object'], weave.inputs['Vector'])
+        ramp = tree.nodes.new('ShaderNodeMapRange')
+        ramp.inputs[1].default_value = 0.0
+        ramp.inputs[2].default_value = 0.05
+        ramp.inputs[3].default_value = 0.88
+        ramp.inputs[4].default_value = 1.12
+        tree.links.new(weave.outputs['Distance'], ramp.inputs[0])
+        combine = tree.nodes.new('ShaderNodeCombineColor')
+        for idx in range(3):
+            tree.links.new(ramp.outputs[0], combine.inputs[idx])
+        detail = tree.nodes.new('ShaderNodeMixRGB')
+        detail.blend_type = 'MULTIPLY'
+        detail.inputs['Fac'].default_value = 1.0
+        detail.label = 'Stocking Weave'
+        tree.links.new(source, detail.inputs['Color1'])
+        tree.links.new(combine.outputs['Color'], detail.inputs['Color2'])
+        tree.links.new(detail.outputs['Color'], base)
+
     diagnostics.setdefault('parameters', {})['ZZZ_Toon.Stocking'] = {
         'source': 'stocking game look: opaque dark fabric (HoyoToon reference palette)',
         'value': 'no sheer, purify 0, matcap 0.08',
@@ -594,6 +621,27 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                         tree.links.remove(link)
                     tree.links.new(uv, mc.inputs['Vector'])
                     mc.projection = 'FLAT'
+
+                    # 绵密网眼：按像素把织纹乘进 Socks matcap 的 RGB（保留 alpha，不改编
+                    # 辑链，避免破坏材质透明度）。
+                    try:
+                        import numpy as np
+                        src = mc.image
+                        wpx, hpx = int(src.size[0]), int(src.size[1])
+                        if wpx > 0 and hpx > 0:
+                            buf = np.array(src.pixels[:], dtype=np.float32).reshape(hpx, wpx, 4)
+                            ys, xs = np.mgrid[0:hpx, 0:wpx]
+                            u = (xs + ys) * 0.7071
+                            v = (xs - ys) * 0.7071
+                            weave = 1.0 + 0.12 * np.sin(u * 1.7) * np.sin(v * 1.7)
+                            buf[..., :3] = np.clip(buf[..., :3] * weave[..., None], 0.0, 1.0)
+                            woven = bpy.data.images.new('ZZZ_StockingWeave', width=wpx, height=hpx, alpha=True)
+                            woven.colorspace_settings.name = src.colorspace_settings.name
+                            woven.pixels = buf.reshape(-1).tolist()
+                            woven.pack()
+                            mc.image = woven
+                    except Exception:
+                        pass
 
 
                 burst = p["MatCapColorBurst" + suffix]

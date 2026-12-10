@@ -489,7 +489,7 @@ def _wire_procedural_hair_spec(tree, core, uv_socket):
     mr.inputs['From Min'].default_value = 0.32
     mr.inputs['From Max'].default_value = 0.82
     mr.inputs['To Min'].default_value = 0.0
-    mr.inputs['To Max'].default_value = 0.10
+    mr.inputs['To Max'].default_value = 0.55
     tree.links.new(noise.outputs[0], mr.inputs['Value'])
     tree.links.new(mr.outputs['Result'], core.inputs['Spec Mask'])
 
@@ -715,7 +715,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
 
         elif domain == 3:
             if role == 'hair':
-                core.inputs['Hair Spec'].default_value = preset.get('HairSpec', 0.14)
+                core.inputs['Hair Spec'].default_value = preset.get('HairSpec', 0.16)
                 core.inputs['Hair Soft'].default_value = preset.get('HairSoft', 0.45)
                 core.inputs['Head Sphere'].default_value = preset.get('HeadSphere', 0.30)
                 _wire_procedural_hair_spec(tree, core, uv.outputs['UV'])

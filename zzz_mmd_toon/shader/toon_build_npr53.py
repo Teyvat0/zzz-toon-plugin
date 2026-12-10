@@ -590,7 +590,8 @@ def _build_specular(suffix, reuse_existing):
     sphere = g.math('SUBTRACT', 1.0, g.math('DIVIDE', g.math('SUBTRACT', dist, rng), fade), clamp=True)
     sphere_on = g.math('GREATER_THAN', gi_s.outputs['Head Sphere'], 1e-4)
     hair_on = g.math('GREATER_THAN', gi_s.outputs['Hair Spec'], 0.001, label='Hair Model Active')
-    sphere_fac = g.math('MULTIPLY', g.math('MULTIPLY', sphere, sphere_on), hair_on, label='Head Sphere Weight')
+    # 保留约 38% 发丝细节法线（_LightTex），使丝带高光沿发束产生自然锯齿而非光滑塑料条
+    sphere_fac = g.math('MULTIPLY', g.math('MULTIPLY', sphere, sphere_on), g.math('MULTIPLY', hair_on, 0.62), label='Head Sphere Weight')
     ns = g.vmath('NORMALIZE', g.mix(sphere_fac, gi_s.outputs['Normal'], dhn, kind='VECTOR', label='Spec Normal')).outputs[0]
 
     g.parent_frame = fr_glo
@@ -611,15 +612,45 @@ def _build_specular(suffix, reuse_existing):
     g.parent_frame = fr_har
     gi_h = g.sub_input(label='Hair & Face Inputs')
     H = g.vmath('NORMALIZE', g.vmath('ADD', gi_h.outputs['Light Dir'], geo.outputs['Incoming']).outputs[0], label='Half Vector').outputs[0]
-    hl = g.math('MULTIPLY_ADD', g.vmath('DOT_PRODUCT', ns, H).outputs['Value'], 0.5, 0.5)
     nl = g.vmath('DOT_PRODUCT', ns, gi_h.outputs['Light Dir']).outputs['Value']
-    att = g.math('SQRT', g.math('MULTIPLY_ADD', nl, 0.5, 0.5, clamp=True))
-    face_att = g.math('MULTIPLY_ADD', nl, 0.75, 0.25, clamp=True)
-    e0 = g.math('ADD', g.math('MULTIPLY', hl, att), gi_h.outputs['Spec Mask'])
-    st = g.smooth(e0, 1.0, g.math('ADD', 1.0, gi_h.outputs['Hair Soft']), label='Hair Strands')
-    hs = g.math('MULTIPLY', g.math('MULTIPLY', st, face_att), gi_h.outputs['Hair Spec'], label='Hair Spec Strength')
+    nh = g.vmath('DOT_PRODUCT', ns, H).outputs['Value']
+    # Kajiya-Kay 头发丝带高光（天使环）：沿头垂方向构造发丝切线，叠加 Spec Mask 微扰并做发色自适应染色
+    up_dot_n = g.vmath('DOT_PRODUCT', (0.0, 0.0, 1.0), ns, label='Up · N').outputs['Value']
+    t_proj = g.vmath('SUBTRACT', (0.0, 0.0, 1.0), g.vmath('SCALE', ns, up_dot_n).outputs[0], label='Hair Tangent Raw').outputs[0]
+    t_safe = g.vmath('ADD', t_proj, (0.0, 0.001, 0.0)).outputs[0]
+    t_unit = g.vmath('NORMALIZE', t_safe, label='Hair Tangent Unit').outputs[0]
+    t_shift = g.math('MULTIPLY_ADD', gi_h.outputs['Spec Mask'], 0.14, -0.34, label='Ribbon Tangent Shift')
+    t_bent = g.vmath('NORMALIZE', g.vmath('ADD', t_unit, g.vmath('SCALE', ns, t_shift).outputs[0]).outputs[0], label='Shifted Hair Tangent').outputs[0]
+    tdh = g.vmath('DOT_PRODUCT', t_bent, H, label='T · H').outputs['Value']
+    sin_th = g.math('SQRT', g.math('MAXIMUM', g.math('SUBTRACT', 1.0, g.math('MULTIPLY', tdh, tdh)), 0.0), label='sin(T, H)')
+    # 主窄丝带（精致天使环）+ 轻柔丝绸光晕，受正侧受光与正向 N·H 门控，避开眼透且不生硬
+    band_sharp = g.smooth(
+        g.math('POWER', sin_th, 36.0, label='Ribbon Core Power'),
+        0.32,
+        g.math('MULTIPLY_ADD', gi_h.outputs['Hair Soft'], 0.62, 0.36),
+        label='Hair Ribbon Band',
+    )
+    band_soft = g.math('MULTIPLY', g.math('POWER', sin_th, 10.0), 0.10, label='Hair Silk Sheen')
+    lit_gate = g.smooth(nl, 0.0, 0.38, label='Hair Lit Gate')
+    nh_gate = g.smooth(nh, 0.28, 0.65, label='Hair Front-Facing Gate')
+    mask_boost = g.math('MULTIPLY_ADD', gi_h.outputs['Spec Mask'], 0.35, 1.0, label='Strand Detail Boost')
+    hs = g.math(
+        'MULTIPLY',
+        g.math('MULTIPLY', g.math('ADD', band_sharp, band_soft), g.math('MULTIPLY', lit_gate, nh_gate)),
+        g.math('MULTIPLY', mask_boost, gi_h.outputs['Hair Spec']),
+        label='Hair Ribbon Strength',
+    )
     sp = g.math('MULTIPLY', g.mix(hair_on, sp_b, hs, kind='FLOAT', label='Select Body/Hair Spec'), gi_h.outputs['Not Eye'])
-    col = g.mix(gi_h.outputs['Metal'], gi_h.outputs['Spec Color'], gi_h.outputs['Base Color'], label='Dielectric vs Metal Tint')
+    # 非头发走介电/金属高光色；头发走提亮发色与 Spec Color 温和融合，深发不泛灰白/紫边、浅发不过曝
+    body_col = g.mix(gi_h.outputs['Metal'], gi_h.outputs['Spec Color'], gi_h.outputs['Base Color'], label='Dielectric vs Metal Tint')
+    hair_lifted = g.vmath(
+        'MINIMUM',
+        g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.25).outputs[0], (0.04, 0.04, 0.04)).outputs[0],
+        (0.95, 0.95, 0.95),
+        label='Hair Base Lifted',
+    ).outputs[0]
+    hair_col = g.mix(0.28, hair_lifted, gi_h.outputs['Spec Color'], label='Hair Adaptive Ribbon Tint')
+    col = g.mix(hair_on, body_col, hair_col, label='Final Spec Tint')
     spec_main = g.vmath('SCALE', g.vmath('MULTIPLY', col, sp).outputs[0],
                         g.math('MULTIPLY_ADD', gi_h.outputs['Metal'], 4.0, 1.0), label='Metal HDR Boost (x5)').outputs[0]
     h_face = g.vmath('NORMALIZE', g.vmath('ADD', gi_h.outputs['Face Light Dir'], geo.outputs['Incoming']).outputs[0]).outputs[0]

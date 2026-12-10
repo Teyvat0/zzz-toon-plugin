@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Surface wiring for ZZZ_Toon_Core: textures + JSON parameters -> core inputs.
+"""`ZZZ_Toon_Core` 表面连线模块：将贴图与 JSON 材质参数接入核心着色器与数据解码组。
 
-materials.build_material creates the nodes and texture images; this module owns the
-shared core/maps groups, the parameter defaults and the wiring between them.
+`materials.build_material` 负责创建节点与图像；本模块管理共享核心/解码组、参数默认值与连线规则。
 """
 import sys
 

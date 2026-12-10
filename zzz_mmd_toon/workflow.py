@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Required-resource, character-independent ZZZ workflow; original MMD IDs stay intact."""
+"""通用无角色白名单的仿ZZZ渲染主流程编排器；保持原生 MMD 数据块与 Morph 完整无损。"""
 import copy
 import json
 import math

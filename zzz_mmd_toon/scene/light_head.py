@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Self-built geometry-node writer: sun direction / colour and head frame as point attributes.
+"""几何节点属性写入器：将主光/面部光方向、颜色与头部坐标系实时写入点属性。
 
-The ZZZ_Toon shader reads these attributes, so a moved sun or head follows with no constants.
+`ZZZ_Toon_Core` 着色器直接读取这些属性，转动主光或头部动画时每帧实时跟随，无硬编码常量。
 """
 import bpy
+from ..core import node_layout
 
 NAME = 'ZZZ_LightHead'
 CHANNELS = ('color.r', 'color.g', 'color.b', 'energy')
@@ -61,4 +62,5 @@ def build(owner, sun, head_center, head_forward, head_right):
         target = var.targets[0]
         target.id_type, target.id, target.data_path = 'LIGHT', sun.data, channel
     tree.use_fake_user = True
+    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     return tree

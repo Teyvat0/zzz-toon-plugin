@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Explicit user decisions for material slots: pick a JSON, or keep the MMD original.
+"""持久化并校验用户对材质槽的手动映射决策（指定 JSON 或保留 MMD 原材质）。
 
-Decisions are plain data (zzz_mapping.json); no character names appear in code.
-A choice must be one of the slot's own offered choices (resource JSONs that have, or
-can complete from the slot's atlas family, every required map). Nothing is guessed.
+决策以纯数据文件 `zzz_mapping.json` 存储，不含硬编码角色名；手动选项必须落在
+该槽有效候选清单内，严禁无根据猜测。
 """
 import json
 import re

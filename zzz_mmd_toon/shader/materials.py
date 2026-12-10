@@ -20,6 +20,7 @@ from pathlib import Path
 
 import bpy
 
+from ..core import node_layout
 from ..mapping import common, resources
 from . import backend, pmx_materials, toon_outline, toon_surface
 
@@ -821,6 +822,8 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             "Sun/head bindings and Eye-layer/AOV compositor must be configured by workflow."
         )
         for material in (surface, outline):
+            if getattr(material, 'node_tree', None) is not None:
+                node_layout.layout_tree(material.node_tree, x_gap=115.0, y_pad=64.0)
             _tag(material)
             material["resource_stem"] = md.stem
             material["preview_role"] = role

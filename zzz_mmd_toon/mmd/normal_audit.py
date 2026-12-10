@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read-only audit: kept-original materials whose custom normals face inward.
+"""只读法线审计：检测保留原材质的槽位是否存在自定义法线整体朝内的问题。
 
-Native MMD shading uses the shading normal, so such a material renders black
-under any light. The ZZZ path is unaffected, so the user is told to map the slot.
+原生 MMD 着色依赖着色法线，法线朝内会导致受光全黑；本模块仅做检测并在需要时
+通过非破坏节点翻转（ZZZ_TrueNormal）修复，不改动源网格数据。
 """
 import numpy as np
 

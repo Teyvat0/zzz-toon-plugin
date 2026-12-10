@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Own outline: hull shader (palette colour as emission) and geometry-nodes hull constants.
+"""自研描边外壳着色器（五段色板自发光）与几何节点描边常数定义。
 
-The hull width is a fraction of the frame, so the line keeps its screen width for any
-camera distance or focal length. Colours are final linear values (no hidden gain).
+描边宽度按画幅占比计算，在不同相机距离与焦距下保持稳定屏幕线宽；颜色为线性最终值。
 """
 import bpy
 from .toon_lib import G, layout_group

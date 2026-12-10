@@ -38,6 +38,7 @@ MODULES = (
     'core/constants',
     'core/dependencies',
     'core/hashing',
+    'core/node_layout',
     'core/queries',
     'core/scan_cache',
     'core/transaction',

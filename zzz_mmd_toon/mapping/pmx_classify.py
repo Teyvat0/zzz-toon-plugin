@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cross-game pure-PMX material classification and texture/alpha heuristics.
+"""跨游戏纯 PMX 免资源材质分类与贴图/透明启发式分析。
 
-Works without any unpacked game JSON or DNMA atlas directory. No character names,
-profiles, or game-specific asset paths are used.
+无需解包游戏 JSON 或 DNMA 图集目录，不使用任何角色名、预设档或外部资产路径。
 """
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Self-built renderer scene: model attachment, head frame and camera framing."""
+"""渲染场景装配模块：角色模型挂接、头部参考坐标系绑定、眼透层同步与自动取景。"""
 import math
 import re
 import bpy

@@ -6,6 +6,7 @@ import json
 import struct
 from pathlib import Path
 import bpy
+from ..core import node_layout
 
 try:
     import numpy as np
@@ -463,6 +464,7 @@ def build_lut_group(owner=None):
         c_out = _m(tree, 'MULTIPLY', c_pow, 0.18)
         L.new(c_out, c_comb.inputs[ch])
     L.new(c_comb.outputs[0], gout.inputs['Image'])
+    node_layout.layout_tree(tree, x_gap=100.0, y_pad=64.0)
     return tree
 
 
@@ -548,4 +550,5 @@ def build_bloom_group(owner=None):
     lit = _mix_rgb(tree, 'ADD', 1.0, I['Image'], scaled)
     L.new(lit, gout.inputs['Image'])
     L.new(scaled, gout.inputs['Glow'])
+    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     return tree

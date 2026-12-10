@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Character-independent ZZZ material association.
+"""跨角色通用的游戏材质自动关联引擎。
 
-A required JSON/texture directory supplies game parameters. Image similarity
-identifies an atlas, NEVER a material identity: each PMX material is resolved
-independently by semantic domain and render state. No character profiles.
+由指定的 JSON/贴图目录提供游戏材质参数。图像相似度仅用于识别所属图集，
+从不直接决定材质身份；每个 PMX 材质均按语义域与渲染状态独立解析，无角色白名单。
 """
 from __future__ import annotations
 import hashlib
@@ -369,416 +368,528 @@ def _additive_overlay(name):
     return is_additive_overlay(name)
 
 
+def _match_slot_atlas(mat, role, row, *, size_buckets, hash_cache, ensure_thumbs,
+                      thumbs, cache, loaded_by_path, pixel_cache, meshes):
+    """为单个 PMX 材质槽匹配最可信的游戏图集（Tier-0 SHA256 -> 32px 线性 RGB）。"""
+    mmd = mat.mmd_material
+    base_img = _base_image(mat)
+    source_path = _image_path(base_img)
+    sha_matches = _exact_sha256_matches(source_path, size_buckets, hash_cache)
+    atlas = ''
+    source = None
+    if len(sha_matches) == 1:
+        atlas = sha_matches[0]
+        row['atlas_candidates'] = [{'distance': 0.0, 'path': atlas}]
+        row['evidence'].append('exact-sha256-atlas')
+    else:
+        if len(sha_matches) > 1:
+            row['warnings'].append('Tier-0 SHA256 命中多个字节相同贴图，严格不按文件名排序选择')
+        ensure_thumbs()
+        source = _thumbnail(base_img, cache)
+        candidates = sorted(((_distance(source, t), p) for p, t in thumbs.items()), key=lambda x: (x[0], x[1]))
+        row['atlas_candidates'] = [{'distance': d, 'path': p} for d, p in candidates[:4] if math.isfinite(d)]
+        if candidates and candidates[0][0] <= .06 and (len(candidates) == 1 or candidates[1][0] - candidates[0][0] > .012):
+            atlas = candidates[0][1]
+            row['evidence'].append('32px线性RGB图像关联 MAE=%.7f' % candidates[0][0])
+        elif (
+            candidates
+            and candidates[0][0] <= .25
+            and (len(candidates) == 1 or (candidates[1][0] > candidates[0][0] + 1e-6 and candidates[1][0] >= candidates[0][0] * 1.4))
+            and source
+            and source[0] == thumbs[candidates[0][1]][0]
+        ):
+            atlas = candidates[0][1]
+            row['warnings'].append('图像关联为较低置信度，已记录')
+            row['evidence'].append('loose-MAE=%.7f' % candidates[0][0])
+
+    if role == 'eye_shadow':
+        # 纯黑目影叠层不能被脸部图集覆盖，保留 eye_shadow 域并借用 Eye JSON 参数
+        if source is None:
+            source = _thumbnail(base_img, cache)
+        if source is None or max(source[1]) - min(source[1]) < .015:
+            row['role'] = 'eye_shadow'
+            atlas = ''
+        else:
+            row['role'] = role = 'eye_shadow_texture'
+    if role == 'face' and not bool(mmd.enabled_toon_edge):
+        row['role'] = role = 'eyebrow'
+        row['outline'] = 0.
+        row['evidence'].append('Face命名但无描边的小面片，按脸部贴花域处理')
+
+    row['atlas_path'] = atlas
+    if role == 'stocking' and atlas and atlas in loaded_by_path:
+        # 图像相似度只证明所属图集，若该槽 UV 落在图集空白区则保留 PMX 自绘底色
+        uv = _slot_uvs(meshes, mat)
+        atlas_px = _image_rgba(loaded_by_path[atlas], pixel_cache)
+        source_px = _image_rgba(base_img, pixel_cache)
+        region = (
+            _atlas_region_empty(_uv_sample(atlas_px, uv), _uv_sample(source_px, uv))
+            if uv is not None and atlas_px is not None and source_px is not None
+            else None
+        )
+        if region is not None:
+            row['atlas_region'] = region
+            if region['empty']:
+                row['preserve_source_texture'] = True
+                row['evidence'].append('游戏图集在该槽UV区域为空(%.0f%%纯黑)；保留PMX源贴图作为底色' % (region['atlas_black_fraction'] * 100))
+                row['warnings'].append('源贴图在图集空白区有作者自绘内容：底色取PMX源D，其余数据通道仍用游戏JSON')
+    return role, atlas, base_img
+
+
+def _find_compatible_jsons(mat, role, atlas, entries, index, row, cache, base_img, binding_candidates):
+    """按语义域、图集证明、内置/数学 SDF 兜底与共用数据族规则筛选候选游戏 JSON。"""
+    source_role = role
+    target_role = 'eye' if role in {'eye_highlight', 'eye_shadow', 'eye_shadow_texture'} else 'face' if role == 'mouth' else role
+    compatible = []
+    atlas_proven = bool(atlas)
+
+    for md in entries:
+        jr = _json_role(md)
+        if jr == 'prop' and target_role in {'body', 'stocking', 'weapon', 'fx'} and atlas:
+            jr = target_role
+        if target_role == 'stocking':
+            if jr not in {'stocking', 'body'}:
+                continue
+        elif jr != target_role:
+            continue
+        ref = md.textures.get('_MainTex')
+        try:
+            main = str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
+        except (ValueError, OSError):
+            main = ''
+        overrides = {}
+        if atlas and main and main != atlas:
+            continue
+        if atlas and not main:
+            if '_MainTex' not in getattr(md, 'references', {}):
+                continue
+            overrides = _family(atlas, index) if role in {'body', 'hair', 'wing', 'stocking', 'weapon'} else {'_MainTex': atlas}
+        if not atlas and source_role not in {'eye_shadow'}:
+            continue
+        merged = {**md.textures, **overrides}
+        builtin_face_sdf = ''
+        math_face_sdf = False
+        if role == 'face' and jr == 'face' and bool(merged.get('_MainTex')) and not merged.get('_LightTex'):
+            matched_builtin = resources.match_builtin_face_sdf(md)
+            if matched_builtin is not None:
+                builtin_face_sdf, sdf_abs = matched_builtin
+                overrides = {**overrides, '_LightTex': sdf_abs}
+                merged['_LightTex'] = sdf_abs
+            elif _face_can_use_math_sdf(md):
+                math_face_sdf = True
+            else:
+                continue
+        elif any(not merged.get(prop) for prop in _required(role, md) if role != 'eye_shadow'):
+            continue
+        penalty = 0.02 if builtin_face_sdf else (0.05 if math_face_sdf else 0.0)
+        compatible.append((_state_score(md, mat, role) + penalty, md, overrides, math_face_sdf, builtin_face_sdf))
+
+    if len(compatible) > 1:
+        chars = [c for c in compatible if _json_role(c[1]) != 'prop']
+        if chars:
+            compatible = chars
+    if atlas and len(compatible) > 1:
+        explicit = [c for c in compatible if not c[2]]
+        if explicit and len(explicit) < len(compatible):
+            compatible = explicit
+
+    # 共用图集回退：脸部贴花借用同图集 Face JSON；身体/头发/武器附件借用同图集数据族
+    if not compatible and atlas and role == 'eyebrow':
+        for md in entries:
+            if _json_role(md) != 'face':
+                continue
+            ref = md.textures.get('_MainTex')
+            try:
+                main = str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
+            except (ValueError, OSError):
+                continue
+            if main == atlas and (all(md.textures.get(p) for p in _required('face')) or resources.match_builtin_face_sdf(md) is not None or _face_can_use_math_sdf(md)):
+                compatible.append((_state_score(md, mat, role) + .12, md, {}, False, ''))
+        if compatible:
+            row['warnings'].append('贴花使用同atlas的Face JSON参数（无独立Eyebrow JSON）')
+    if not compatible and atlas and role in {'body', 'hair', 'weapon'}:
+        for md in entries:
+            if _json_role(md) not in {'body', 'hair', 'wing'}:
+                continue
+            if any(not md.textures.get(prop) for prop in _required(role, md)):
+                continue
+            ref = md.textures.get('_MainTex')
+            try:
+                main = str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
+            except (ValueError, OSError):
+                continue
+            if main == atlas:
+                compatible.append((_state_score(md, mat, role) + .12, md, {}, False, ''))
+        if compatible:
+            row['warnings'].append('附件共用数据族：使用该atlas的JSON参数，保留身体域')
+
+    # 在状态排序与特化推断之前冻结所有经图集证明的候选身份，供几何重复证明使用
+    if atlas_proven and role in {'body', 'hair', 'wing'}:
+        binding_candidates[mat.as_pointer()] = [(s, md, ov) for s, md, ov, _, _ in compatible]
+
+    if not compatible and role == 'wing' and (atlas or _thumbnail(base_img, cache) is not None):
+        specialized = [md for md in entries if _json_role(md) == 'wing'
+                       and all(md.textures.get(prop) for prop in _required(role))]
+        if len(specialized) == 1:
+            compatible = [(_state_score(specialized[0], mat, role), specialized[0], {}, False, '')]
+            row['preserve_source_texture'] = True
+            row['warnings'].append('INFERRED：唯一翅膀语义JSON；源贴图经过编辑，保留原D/Alpha。非原游戏绑定证明。')
+            row['evidence'].append('unique specialized wing domain; no nearest-atlas substitution')
+
+    compatible.sort(key=lambda x: (x[0], x[1].stem))
+    if compatible and (len(compatible) == 1 or compatible[1][0] - compatible[0][0] > .009):
+        score, md, overrides, math_face_sdf, builtin_face_sdf = compatible[0]
+        row.update(stem=md.stem, json_path=str(md.path), texture_overrides=overrides, confidence=.98 if atlas else .82)
+        row['evidence'] += ['独立JSON身份 ' + md.stem, '语义域 ' + role, '源透明度/双面与JSON状态排序']
+        if builtin_face_sdf:
+            row['builtin_face_sdf'] = builtin_face_sdf
+            row['warnings'].append('资源目录缺少脸部光照图，已按 PathID/名称自动匹配内置公共 SDF：%s（可在材质映射中切换或自选本地 SDF）' % builtin_face_sdf)
+            row['evidence'].append('缺失共享 _LightTex：匹配内置公共 ' + builtin_face_sdf)
+        elif overrides:
+            row['warnings'].append('无Name引用以源atlas证据推断同族DNMA；不是PathID原样还原')
+        if math_face_sdf:
+            row['math_face_sdf'] = True
+            row['warnings'].append('资源目录缺少脸部 SDF 光照图（_LightTex），已自动启用纯数学自适应 Face SDF 兜底（可在材质映射切换内置/自选 SDF）')
+            row['evidence'].append('缺失共享 _LightTex：启用自适应数学 Face SDF')
+        row['resolution'] = getattr(md, 'resolution', {})
+        row['unresolved'] = dict(getattr(md, 'unresolved', {}))
+        row['switches'] = resources.summarize_switches(md)
+        row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in row['unresolved'].values()))
+        if role == 'eye_shadow':
+            row['color_override'] = [0., 0., 0., 1.]
+    else:
+        row['unresolved_reason'] = '无法唯一关联材质JSON/atlas/state'
+
+
+def _resolve_unresolved_by_geometry(rows, mats, meshes, binding_candidates, additive_overlays, errors, slot_errors):
+    """对未匹配槽按精确源位置+全部UV三角多重集匹配唯一 JSON 族，并收集严格重复证明。"""
+    unresolved_ptrs = {m.as_pointer() for r, m in zip(rows, mats)
+                       if not r['stem'] and not _additive_overlay(r.get('name'))}
+    has_unresolved = bool(unresolved_ptrs)
+    donor_ptrs = ({m.as_pointer() for r, m in zip(rows, mats)
+                   if not r.get('preserve_source_texture') and m.as_pointer() in binding_candidates}
+                  if has_unresolved else set())
+    bindings = _material_geometry(meshes, binding_only=True, only_pointers=unresolved_ptrs | donor_ptrs) if has_unresolved else {}
+    geometry = None
+    families = {}
+    if has_unresolved:
+        for source_row, source_mat in zip(rows, mats):
+            pointer = source_mat.as_pointer()
+            if source_row.get('preserve_source_texture'):
+                continue
+            for _, md, overrides in binding_candidates.get(pointer, []):
+                identity = (*_json_identity(md, overrides), source_row['role'])
+                entry = families.setdefault(identity, {'md': md, 'overrides': dict(overrides), 'rows': [], 'binding': {}})
+                entry['rows'].append(source_row)
+                if pointer in bindings:
+                    entry['binding'][pointer] = bindings[pointer]
+
+    duplicate_proofs = {}
+    strict_eligible = None
+    for row, mat in zip(rows, mats):
+        if row['stem']:
+            continue
+        if _additive_overlay(row.get('name')):
+            row['keep_original'] = True
+            row['additive_unproven'] = True
+            row['warnings'].append('加法叠层（材质名以 + 结尾）：未证明是重复层，默认渲染；可在“高级与回退”一键关闭')
+            additive_overlays.append({'slot': row['slot'], 'name': row['name'], 'action': 'rendered_unproven'})
+            continue
+        pointer = mat.as_pointer()
+        own = bindings.get(pointer)
+        eligible = {identity: entry for identity, entry in families.items()
+                    if row['role_evidence'] == 'default-unconstrained' or identity[2] == row['role']}
+        matches = _prefer_base_variant(_duplicate_families(own, eligible, geometry_field='binding'))
+        diagnostic = {
+            'schema': 'exact-source-position-uv-binding.v1',
+            'role_evidence': row['role_evidence'],
+            'pre_ranking_families': len(eligible),
+            'candidate_families': [
+                {'json_path': identity[0], 'stem': entry['md'].stem, 'role': identity[2],
+                 'donor_slots': sorted({r['slot'] for r in entry['rows']})}
+                for identity, entry in matches
+            ],
+            'blockers': list(own['blockers']) if own else ['no source triangle evidence'],
+        }
+        row['binding_evidence'] = diagnostic
+        if len(matches) == 1:
+            identity, entry = matches[0]
+            md = entry['md']
+            donors = [r for r in entry['rows'] if r.get('json_path') == identity[0]
+                      and tuple(sorted(r['texture_overrides'].items())) == identity[1]
+                      and not r.get('preserve_source_texture')]
+            selected = {m.as_pointer(): bindings[m.as_pointer()] for r, m in zip(rows, mats)
+                        if r in donors and m.as_pointer() in bindings and m != mat}
+            if _duplicate_families(own, {identity: {'geometry': selected}}):
+                role = identity[2]
+                row.update(
+                    stem=md.stem, json_path=str(md.path), texture_overrides=dict(entry['overrides']),
+                    preserve_source_texture=True, confidence=.90, role=role,
+                    resolution=getattr(md, 'resolution', {}), unresolved=dict(getattr(md, 'unresolved', {})),
+                    switches=resources.summarize_switches(md),
+                )
+                row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in row['unresolved'].values()))
+                diagnostic.update(triangles=sum(own['triangles'].values()), unmatched_triangles=0)
+                row['evidence'].append('100%精确同绕序源位置/全部UV三角多重集被全局唯一JSON/语义族覆盖；仅数据绑定，不证明动画重复')
+                row['warnings'].append('借用底层JSON数据参数；保留源D/Alpha及可见性，不证明权重/动画重复或原MME效果等价')
+                row.pop('unresolved_reason', None)
+                if geometry is None:
+                    strict_ptrs = unresolved_ptrs | {p for ent in families.values() for p in ent['binding']}
+                    geometry = _material_geometry(meshes, only_pointers=strict_ptrs)
+                    strict_eligible = {ident: {'geometry': {p: geometry[p] for p in ent['binding'] if p in geometry}}
+                                       for ident, ent in families.items()}
+                strict_own = geometry.get(pointer)
+                cur_strict_eligible = {ident: strict_eligible[ident] for ident in eligible}
+                strict_matches = _duplicate_families(strict_own, cur_strict_eligible)
+                strict_selected = {p: geometry[p] for p in selected if p in geometry}
+                complete = _duplicate_families(strict_own, {identity: {'geometry': strict_selected}})
+                covered = Counter()
+                for g in strict_selected.values():
+                    if not g['blockers']:
+                        covered.update(g['triangles'])
+                duplicate = {
+                    'schema': 'exact-oriented-corners.v1',
+                    'pre_ranking_families': len(eligible),
+                    'global_candidate_families': len(strict_matches),
+                    'triangles': sum(strict_own['triangles'].values()) if strict_own else 0,
+                    'unmatched_triangles': sum((strict_own['triangles'] - covered).values()) if strict_own else None,
+                    'blockers': list(strict_own['blockers']) if strict_own else ['no exact geometry evidence'],
+                }
+                row['duplicate_evidence'] = duplicate
+                if len(strict_matches) == 1 and strict_matches[0][0] == identity and complete:
+                    duplicate_proofs[pointer] = (identity, donors)
+                else:
+                    duplicate['blockers'].append('full weights/ShapeKeys/normal-space duplicate coverage or global uniqueness not proved')
+            else:
+                diagnostic['blockers'].append('no complete selected donor family')
+        else:
+            diagnostic['blockers'].append('global exact JSON family count is %d, not 1' % len(matches))
+
+        if not row['stem']:
+            row['keep_original'] = True
+            row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
+            message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
+            errors.append(message)
+            slot_errors.append(message)
+    return duplicate_proofs, geometry
+
+
+def _evaluate_mme_archives(rows, mats, arm, entries, duplicate_proofs, geometry):
+    """判定经严格证明的低 Alpha 加算 MME 重复叠层，默认归档关闭并记录完整证据。"""
+    alpha_cache = {}
+    for row, mat in zip(rows, mats):
+        if not row.get('preserve_source_texture') or not row.get('stem'):
+            continue
+        if (row.get('atlas_region') or {}).get('empty'):
+            continue
+        proof = duplicate_proofs.get(mat.as_pointer())
+        blockers = []
+        if row.get('role') == 'fx':
+            blockers.append('fx role is preserved rather than auto-archived as MME duplicate')
+        if proof is None:
+            blockers.append('no globally unique exact duplicate proof; specialized inference is not proof')
+        blockers.extend(_mme_morph_blockers(arm, mat))
+        raster_evidence = []
+        if proof:
+            identity = proof[0]
+            md = next((m for m in entries if _json_identity(m, row['texture_overrides'])[0] == identity[0]), None)
+            detached = resources.preview_backface_culling(md, row['role']) if md is not None else None
+            effect_cull = resources.native_preview_culling(mat, detached, preserve_source_texture=True)
+            for donor_row, donor_mat in zip(rows, mats):
+                if donor_row in proof[1]:
+                    blockers.extend('donor slot %d: %s' % (donor_row['slot'], reason)
+                                    for reason in _mme_morph_blockers(arm, donor_mat))
+                    donor_sides = getattr(donor_mat.mmd_material, 'is_double_sided', None)
+                    effect_sides = getattr(mat.mmd_material, 'is_double_sided', None)
+                    if donor_sides is None or effect_sides is None or bool(donor_sides) != bool(effect_sides):
+                        blockers.append('donor/effect double-sided coverage differs or is unavailable')
+                    donor_cull = resources.native_preview_culling(donor_mat, detached, preserve_source_texture=False) if detached is not None else None
+                    raster_evidence.append({'donor_slot': donor_row['slot'], 'donor_backface_culling': donor_cull,
+                                            'effect_backface_culling': effect_cull})
+                    if donor_cull is None or effect_cull is None or donor_cull != effect_cull:
+                        blockers.append('final donor/effect raster culling differs or is unavailable')
+        base_image = _base_image(mat)
+        if not _static_image(base_image):
+            blockers.append('base source is not a static FILE/GENERATED image')
+        sphere_image = _mme_sphere_image(mat)
+        base_ptr = base_image.as_pointer() if hasattr(base_image, 'as_pointer') else id(base_image)
+        if base_ptr in alpha_cache:
+            alpha = alpha_cache[base_ptr]
+        else:
+            alpha = alpha_cache[base_ptr] = _alpha_range(base_image)
+        additive = str(getattr(mat.mmd_material, 'sphere_texture_type', '')) == '2'
+        if not additive:
+            blockers.append('source sphere mode is not ADD')
+        if sphere_image is None:
+            blockers.append('no readable static native sphere source')
+        if alpha is None or alpha[1] > .35:
+            blockers.append('complete source alpha is not proven within [0, .35]')
+        if blockers:
+            row['effect_diagnostic'] = {'policy': 'PRESERVE', 'blockers': blockers}
+            row['warnings'].append('未默认关闭：MME重复效果证明不足；保留分部。手动恢复也不等于原MME效果复现。')
+            continue
+        identity, donors = proof
+        own = geometry[mat.as_pointer()]['triangles']
+        row['effect_policy'] = 'MME_DUPLICATE_OFF'
+        row['effect_evidence'] = {
+            'schema': 'exact-oriented-corners.v1', 'source_alpha_range': alpha,
+            'sphere_texture_type': '2', 'sphere_source_readable': True,
+            'static_source_images': True, 'donor_effect_sidedness_equal': True,
+            'final_raster_culling_equal': True, 'raster_coverage': raster_evidence,
+            'triangle_overlap': 1., 'triangles': sum(own.values()), 'unmatched_triangles': 0,
+            'comparison': 'exact same-object oriented corner multiset, all UV/weights/ShapeKeys',
+            'global_candidate_families': 1, 'json_path': identity[0],
+            'donor_slots': sorted({r['slot'] for r in donors}),
+            'material_morph_control': False,
+        }
+        row['archive'] = True
+        row['warnings'].append('精确重复、全局唯一JSON族、无独立材质Morph的低Alpha加算源层：本渲染器默认关闭并归组保留。不是删除、原发色修正或原MME效果等效认证。')
+
+
+def _finalize_plan_rows(rows, mats, meshes, entries, index, result):
+    """补齐 MatCap 兜底、候选列表、脸部数学 SDF 锚点、加法叠层继承与稀疏透明检测。"""
+    entries_by_path = {str(Path(m.path).resolve()): m for m in entries}
+    for row in rows:
+        md_resolved = entries_by_path.get(row.get('json_path') or '')
+        if md_resolved is not None:
+            _apply_matcap_fallbacks(row, md_resolved, index)
+            row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in row.get('unresolved', {}).values()))
+    for row in rows:
+        row['choices'] = _choices(row, entries, index)
+
+    math_face_ptrs = {mat.as_pointer() for row, mat in zip(rows, mats) if row.get('math_face_sdf')}
+    if math_face_ptrs and meshes:
+        try:
+            result['face_uv_anchor'] = detect_face_uv_anchor(meshes, math_face_ptrs)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning('face_uv_anchor 检测失败，回退默认落区', exc_info=True)
+            result['face_uv_anchor'] = None
+
+    _inherit_additive_overlay(rows)
+    result['summary'] = {
+        'materials': len(mats),
+        'mapped': sum(bool(r['stem']) for r in rows),
+        'unresolved': sum(not r['stem'] for r in rows),
+    }
+
+    uv_alpha_cache = {}
+    for row, mat in zip(rows, mats):
+        if row.get('role') not in {'body', 'wing', 'stocking', 'weapon', 'hair'}:
+            continue
+        if not (row.get('preserve_source_texture') or row.get('keep_original')):
+            continue
+        eff_img = _base_image(mat)
+        stats = slot_uv_alpha_stats(meshes, mat.as_pointer(), eff_img, alpha_cache=uv_alpha_cache)
+        if stats and stats['is_sparse_alpha']:
+            row['transparent_auto'] = True
+            row['sparse_alpha_blend'] = True
+            row['evidence'].append(
+                '贴图UV区域几乎全透明(alpha<0.1占比%.0f%%，均值%.3f)，自动启用透明混合'
+                % (stats['frac_cutout'] * 100.0, stats['mean'])
+            )
+
+
 def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     if mode == 'PMX_STYLIZED':
         from . import pmx_classify
         return pmx_classify.plan_pmx(materials, meshes, arm)
-    mats=list(materials);warnings=[];errors=[];slot_errors=[];additive_overlays=[]
-    result={'profile':None,'rows':[],'errors':errors,'slot_errors':slot_errors,'warnings':warnings,'additive_overlays':additive_overlays,'resource_dir':'',
-            'material_names':[m.mmd_material.name_j or m.name for m in mats],
-            'original_bones':len(arm.data.bones),'catalog':[],'resource_hashes':{}}
+    mats = list(materials)
+    warnings, errors, slot_errors, additive_overlays = [], [], [], []
+    result = {
+        'profile': None, 'rows': [], 'errors': errors, 'slot_errors': slot_errors,
+        'warnings': warnings, 'additive_overlays': additive_overlays, 'resource_dir': '',
+        'material_names': [m.mmd_material.name_j or m.name for m in mats],
+        'original_bones': len(arm.data.bones), 'catalog': [], 'resource_hashes': {},
+    }
     if not str(resource_dir or '').strip():
-        errors.append('必须选择包含对应角色 JSON 与贴图的资源目录。');return result
-    try:root=resources.normalize_root(resource_dir);catalog=resources.resolve_catalog(root)
-    except (OSError,ValueError,TypeError,RuntimeError) as exc:
-        errors.append('资源目录无法解析: '+str(exc));return result
-    result['resource_dir']=root
-    warnings.extend(catalog.get('warnings',[]))
-    # Broken/unreferenced catalogue entries stay visible in diagnostics; selected
-    # material bindings are checked below and cannot bypass required maps.
-    warnings.extend('资源目录诊断: '+str(e) for e in catalog.get('errors',[]))
-    entries=list(catalog['materials']);index=catalog['index']
-    result['catalog']=[{'stem':m.stem,'path':str(m.path),'textures':dict(m.textures),
-                        'resolution':getattr(m,'resolution',{}),'unresolved':getattr(m,'unresolved',{})} for m in entries]
-    if not entries:errors.append('目录没有可解析的游戏材质 JSON。');return result
-    bpy=sys.modules.get('bpy');cache={};loaded=[];thumbs={};binding_candidates={};loaded_by_path={};pixel_cache={}
-    # Candidate textures include nameless-reference structural families. Loading
-    # them is read-only and temporary; no image ownership is assigned here.
-    paths=set()
+        errors.append('必须选择包含对应角色 JSON 与贴图的资源目录。')
+        return result
+    try:
+        root = resources.normalize_root(resource_dir)
+        catalog = resources.resolve_catalog(root)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        errors.append('资源目录无法解析: ' + str(exc))
+        return result
+    result['resource_dir'] = root
+    warnings.extend(catalog.get('warnings', []))
+    warnings.extend('资源目录诊断: ' + str(e) for e in catalog.get('errors', []))
+    entries = list(catalog['materials'])
+    index = catalog['index']
+    result['catalog'] = [{
+        'stem': m.stem, 'path': str(m.path), 'textures': dict(m.textures),
+        'resolution': getattr(m, 'resolution', {}), 'unresolved': getattr(m, 'unresolved', {}),
+    } for m in entries]
+    if not entries:
+        errors.append('目录没有可解析的游戏材质 JSON。')
+        return result
+
+    bpy = sys.modules.get('bpy')
+    cache, loaded, thumbs, binding_candidates, loaded_by_path, pixel_cache = {}, [], {}, {}, {}, {}
+    paths = set()
     for md in entries:
-        ref=md.textures.get('_MainTex')
+        ref = md.textures.get('_MainTex')
         if ref:
-            try:p=index.find(ref)
-            except (ValueError,OSError):p=None
-            if p:paths.add(str(Path(p).resolve()))
+            try:
+                p = index.find(ref)
+            except (ValueError, OSError):
+                p = None
+            if p:
+                paths.add(str(Path(p).resolve()))
     for p in Path(root).rglob('*'):
-        if p.is_file() and p.suffix.lower() in {'.png','.tga','.dds','.bmp','.jpg','.jpeg'} and re.search(r'_d$',p.stem,re.I):paths.add(str(p.resolve()))
+        if p.is_file() and p.suffix.lower() in {'.png', '.tga', '.dds', '.bmp', '.jpg', '.jpeg'} and re.search(r'_d$', p.stem, re.I):
+            paths.add(str(p.resolve()))
     warnings.extend(_appearance_prefix_warnings(entries))
     size_buckets = _build_size_hash_index(paths)
     hash_cache = {}
     thumbs_ready = [False]
+
     def _ensure_thumbs():
         if thumbs_ready[0]:
             return
         thumbs_ready[0] = True
         for path in sorted(paths):
             try:
-                im=bpy.data.images.load(path,check_existing=False);loaded.append(im);loaded_by_path[path]=im;thumbs[path]=_thumbnail(im,cache)
-            except (RuntimeError,OSError):warnings.append('无法解码候选贴图: '+path)
+                im = bpy.data.images.load(path, check_existing=False)
+                loaded.append(im)
+                loaded_by_path[path] = im
+                thumbs[path] = _thumbnail(im, cache)
+            except (RuntimeError, OSError):
+                warnings.append('无法解码候选贴图: ' + path)
+
     try:
-        for slot,mat in enumerate(mats):
-            name=result['material_names'][slot];role=classify_name(name);mmd=mat.mmd_material
-            row={'slot':slot,'name':name,'stem':'','role':role,'role_evidence':'name-token' if _role_is_explicit(name,role) else 'default-unconstrained',
-                 'state':'AUTO','alpha':float(mmd.alpha),
-                 'transparency':'AUTO','transparent_auto':looks_transparent(name,role,mmd.alpha),
-                 'sourceAlpha':float(mmd.alpha),'outline':0. if role in NO_EDGE else .24 if role=='weapon' else .26 if role=='stocking' else .30 if role=='face' else .34 if role=='hair' else .38,
-                 'palette':None,'archive':False,'backend':'GAME_JSON','confidence':0.,'evidence':[],'warnings':[],
-                 'texture_overrides':{},'preserve_source_texture':False,'keep_original':False,'choices':[],
-                 'switches':{},'unresolved_states':{},'render_overlay':True}
+        for slot, mat in enumerate(mats):
+            name = result['material_names'][slot]
+            role = classify_name(name)
+            mmd = mat.mmd_material
+            row = {
+                'slot': slot, 'name': name, 'stem': '', 'role': role,
+                'role_evidence': 'name-token' if _role_is_explicit(name, role) else 'default-unconstrained',
+                'state': 'AUTO', 'alpha': float(mmd.alpha),
+                'transparency': 'AUTO', 'transparent_auto': looks_transparent(name, role, mmd.alpha),
+                'sourceAlpha': float(mmd.alpha),
+                'outline': 0. if role in NO_EDGE else .24 if role == 'weapon' else .26 if role == 'stocking' else .30 if role == 'face' else .34 if role == 'hair' else .38,
+                'palette': None, 'archive': False, 'backend': 'GAME_JSON', 'confidence': 0.,
+                'evidence': [], 'warnings': [], 'texture_overrides': {},
+                'preserve_source_texture': False, 'keep_original': False, 'choices': [],
+                'switches': {}, 'unresolved_states': {}, 'render_overlay': True,
+            }
             result['rows'].append(row)
-            base_img = _base_image(mat)
-            source_path = _image_path(base_img)
-            sha_matches = _exact_sha256_matches(source_path, size_buckets, hash_cache)
-            atlas=''
-            source = None
-            if len(sha_matches) == 1:
-                atlas = sha_matches[0]
-                row['atlas_candidates'] = [{'distance': 0.0, 'path': atlas}]
-                row['evidence'].append('exact-sha256-atlas')
-            else:
-                if len(sha_matches) > 1:
-                    row['warnings'].append('Tier-0 SHA256 命中多个字节相同贴图，严格不按文件名排序选择')
-                _ensure_thumbs()
-                source=_thumbnail(base_img,cache)
-                candidates=sorted(((_distance(source,t),p) for p,t in thumbs.items()),key=lambda x:(x[0],x[1]))
-                row['atlas_candidates']=[{'distance':d,'path':p} for d,p in candidates[:4] if math.isfinite(d)]
-                if candidates and candidates[0][0]<=.06 and (len(candidates)==1 or candidates[1][0]-candidates[0][0]>.012):
-                    atlas=candidates[0][1];row['evidence'].append('32px线性RGB图像关联 MAE=%.7f'%candidates[0][0])
-                elif candidates and candidates[0][0]<=.25 and (len(candidates)==1 or (candidates[1][0]>candidates[0][0]+1e-6 and candidates[1][0]>=candidates[0][0]*1.4)) and source and source[0]==thumbs[candidates[0][1]][0]:
-                    atlas=candidates[0][1];row['warnings'].append('图像关联为较低置信度，已记录');row['evidence'].append('loose-MAE=%.7f'%candidates[0][0])
-            if role=='eye_shadow':
-                # A solid black PMX overlay must not be replaced by a face-atlas
-                # sample. Still use the selected game's Eye JSON parameters.
-                if source is None:
-                    source = _thumbnail(base_img, cache)
-                if source is None or max(source[1])-min(source[1])<.015:
-                    row['role']='eye_shadow';atlas=''
-                else:row['role']=role='eye_shadow_texture'
-            if role=='face' and not bool(mmd.enabled_toon_edge):
-                row['role']=role='eyebrow';row['outline']=0.;row['evidence'].append('Face命名但无描边的小面片，按脸部贴花域处理')
-            row['atlas_path']=atlas
-            if role=='stocking' and atlas and atlas in loaded_by_path:
-                # Image similarity proves the atlas family, not that the game painted this
-                # slot's UV region. A blank region would feed albedo 0 (dead-black legs).
-                uv=_slot_uvs(meshes,mat)
-                atlas_px=_image_rgba(loaded_by_path[atlas],pixel_cache)
-                source_px=_image_rgba(base_img,pixel_cache)
-                region=(_atlas_region_empty(_uv_sample(atlas_px,uv),_uv_sample(source_px,uv))
-                        if uv is not None and atlas_px is not None and source_px is not None else None)
-                if region is not None:
-                    row['atlas_region']=region
-                    if region['empty']:
-                        row['preserve_source_texture']=True
-                        row['evidence'].append('游戏图集在该槽UV区域为空(%.0f%%纯黑)；保留PMX源贴图作为底色'%(region['atlas_black_fraction']*100))
-                        row['warnings'].append('源贴图在图集空白区有作者自绘内容：底色取PMX源D，其余数据通道仍用游戏JSON')
-            source_role=role
-            target_role='eye' if role in {'eye_highlight','eye_shadow','eye_shadow_texture'} else 'face' if role=='mouth' else role
-            compatible=[]
-            # Freeze EVERY atlas-compatible catalog identity before state ranking
-            # or specialized source-preserving inference. The latter must never
-            # become evidence for automatic MME suppression.
-            atlas_proven=bool(atlas)
-            for md in entries:
-                jr=_json_role(md)
-                # A prop JSON (weapon/FX/...) may serve a body-domain slot only when
-                # its own named _MainTex is the proven atlas; it never wins over a
-                # character JSON (dropped below).
-                if jr=='prop' and target_role in {'body','stocking','weapon','fx'} and atlas:jr=target_role
-                if target_role == 'stocking':
-                    if jr not in {'stocking', 'body'}:continue
-                elif jr != target_role:continue
-                ref=md.textures.get('_MainTex')
-                try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
-                except (ValueError,OSError):main=''
-                overrides={}
-                if atlas and main and main!=atlas:continue
-                if atlas and not main:
-                    # Only an actual non-null serialized reference can be resolved
-                    # from independent PMX atlas evidence. A deliberately textureless
-                    # material is not a missing-reference candidate.
-                    if '_MainTex' not in getattr(md, 'references', {}):continue
-                    overrides=_family(atlas,index) if role in {'body','hair','wing','stocking','weapon'} else {'_MainTex':atlas}
-                if not atlas and source_role not in {'eye_shadow'}:continue
-                merged={**md.textures,**overrides}
-                builtin_face_sdf = ''
-                math_face_sdf = False
-                if role == 'face' and jr == 'face' and bool(merged.get('_MainTex')) and not merged.get('_LightTex'):
-                    matched_builtin = resources.match_builtin_face_sdf(md)
-                    if matched_builtin is not None:
-                        builtin_face_sdf, sdf_abs = matched_builtin
-                        overrides = {**overrides, '_LightTex': sdf_abs}
-                        merged['_LightTex'] = sdf_abs
-                    elif _face_can_use_math_sdf(md):
-                        math_face_sdf = True
-                    else:
-                        continue
-                elif any(not merged.get(prop) for prop in _required(role, md) if role!='eye_shadow'):
-                    continue
-                penalty = 0.02 if builtin_face_sdf else (0.05 if math_face_sdf else 0.0)
-                compatible.append((_state_score(md,mat,role)+penalty,md,overrides,math_face_sdf,builtin_face_sdf))
-            # Explicit evidence beats inference: with a proven atlas, a JSON that
-            # names that atlas itself outranks JSONs whose empty _MainTex was only
-            # filled from the atlas family (e.g. Weapon/FX/Back with null names).
-            if len(compatible)>1:
-                chars=[c for c in compatible if _json_role(c[1])!='prop']
-                if chars:compatible=chars
-            if atlas and len(compatible)>1:
-                explicit=[c for c in compatible if not c[2]]
-                if explicit and len(explicit)<len(compatible):compatible=explicit
-            # A body/accessory section may share a hair-only data atlas. Reuse its
-            # JSON data parameters but explicitly keep the body shader domain.
-            # Hair sharing the body atlas (no Hair JSON in the character) takes the
-            # same route: JSON data from the atlas owner, hair domain kept.
-            # Face decals (brow/lash/eyelid) with a proven face atlas but no Eyebrow
-            # JSON use the face JSON that owns that same atlas.
-            if not compatible and atlas and role=='eyebrow':
-                for md in entries:
-                    if _json_role(md)!='face':continue
-                    ref=md.textures.get('_MainTex')
-                    try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
-                    except (ValueError,OSError):continue
-                    if main==atlas and (all(md.textures.get(p) for p in _required('face')) or resources.match_builtin_face_sdf(md) is not None or _face_can_use_math_sdf(md)):
-                        compatible.append((_state_score(md,mat,role)+.12,md,{},False,''))
-                if compatible:row['warnings'].append('贴花使用同atlas的Face JSON参数（无独立Eyebrow JSON）')
-            if not compatible and atlas and role in {'body','hair','weapon'}:
-                for md in entries:
-                    if _json_role(md) not in {'body','hair','wing'}:continue
-                    if any(not md.textures.get(prop) for prop in _required(role, md)):continue
-                    ref=md.textures.get('_MainTex')
-                    try:main=str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
-                    except (ValueError,OSError):continue
-                    if main==atlas:compatible.append((_state_score(md,mat,role)+.12,md,{},False,''))
-                if compatible:row['warnings'].append('附件共用数据族：使用该atlas的JSON参数，保留身体域')
-            if atlas_proven and role in {'body','hair','wing'}:
-                binding_candidates[mat.as_pointer()]=[(s, md, ov) for s, md, ov, _, _ in compatible]
-            # A unique specialized wing domain can identify its parameter set
-            # even when a PMX author repainted the wing atlas. Never use the
-            # nearest unrelated body/weapon atlas; preserve that source colour.
-            # Multiple complete wing JSONs remain unresolved, irrespective of score.
-            if not compatible and role=='wing' and (atlas or _thumbnail(base_img, cache) is not None):
-                specialized=[md for md in entries if _json_role(md)=='wing'
-                             and all(md.textures.get(prop) for prop in _required(role))]
-                if len(specialized)==1:
-                    compatible=[(_state_score(specialized[0],mat,role),specialized[0],{},False,'')]
-                    row['preserve_source_texture']=True
-                    row['warnings'].append('INFERRED：唯一翅膀语义JSON；源贴图经过编辑，保留原D/Alpha。非原游戏绑定证明。')
-                    row['evidence'].append('unique specialized wing domain; no nearest-atlas substitution')
-            compatible.sort(key=lambda x:(x[0],x[1].stem))
-            if compatible and (len(compatible)==1 or compatible[1][0]-compatible[0][0]>.009):
-                score,md,overrides,math_face_sdf,builtin_face_sdf=compatible[0]
-                row.update(stem=md.stem,json_path=str(md.path),texture_overrides=overrides,confidence=.98 if atlas else .82)
-                row['evidence'] += ['独立JSON身份 '+md.stem,'语义域 '+role,'源透明度/双面与JSON状态排序']
-                if builtin_face_sdf:
-                    row['builtin_face_sdf']=builtin_face_sdf
-                    row['warnings'].append('资源目录缺少脸部光照图，已按 PathID/名称自动匹配内置公共 SDF：%s（可在材质映射中切换或自选本地 SDF）' % builtin_face_sdf)
-                    row['evidence'].append('缺失共享 _LightTex：匹配内置公共 ' + builtin_face_sdf)
-                elif overrides:
-                    row['warnings'].append('无Name引用以源atlas证据推断同族DNMA；不是PathID原样还原')
-                if math_face_sdf:
-                    row['math_face_sdf']=True
-                    row['warnings'].append('资源目录缺少脸部 SDF 光照图（_LightTex），已自动启用纯数学自适应 Face SDF 兜底（可在材质映射切换内置/自选 SDF）')
-                    row['evidence'].append('缺失共享 _LightTex：启用自适应数学 Face SDF')
-                row['resolution']=getattr(md,'resolution',{})
-                row['unresolved']=dict(getattr(md,'unresolved',{}))
-                row['switches']=resources.summarize_switches(md)
-                row['unresolved_states']=dict(Counter(item.get('state','missing') for item in row['unresolved'].values()))
-                if role=='eye_shadow':row['color_override']=[0.,0.,0.,1.]
-            else:
-                row['unresolved_reason']='无法唯一关联材质JSON/atlas/state'
-        # Build lazily from the complete PRE-RANKING catalog binding space only
-        # when unresolved slots or MME duplicate verification actually need it.
-        # '+' additive overlays are dropped from the render whatever they bind to (D36),
-        # so they never pay for the exact geometry proofs below (P1: ~4.5 s on 46 slots).
-        unresolved_ptrs = {m.as_pointer() for r, m in zip(result['rows'], mats)
-                           if not r['stem'] and not _additive_overlay(r.get('name'))}
-        has_unresolved = bool(unresolved_ptrs)
-        donor_ptrs = ({m.as_pointer() for r, m in zip(result['rows'], mats)
-                       if not r.get('preserve_source_texture') and m.as_pointer() in binding_candidates}
-                      if has_unresolved else set())
-        geom_ptrs = unresolved_ptrs | donor_ptrs
-        bindings = _material_geometry(meshes, binding_only=True, only_pointers=geom_ptrs) if has_unresolved else {}
-        geometry = None
-        families = {}
-        if has_unresolved:
-            for source_row, source_mat in zip(result['rows'], mats):
-                pointer = source_mat.as_pointer()
-                if source_row.get('preserve_source_texture'): continue
-                for _, md, overrides in binding_candidates.get(pointer, []):
-                    identity = (*_json_identity(md, overrides), source_row['role'])
-                    entry = families.setdefault(identity, {'md': md, 'overrides': dict(overrides), 'rows': [], 'binding': {}})
-                    entry['rows'].append(source_row)
-                    if pointer in bindings: entry['binding'][pointer] = bindings[pointer]
-        duplicate_proofs = {}
-        strict_eligible = None
-        for row, mat in zip(result['rows'], mats):
-            if row['stem']: continue
-            if _additive_overlay(row.get('name')):
-                # 无法证明是重复层 → 仍然渲染（用 MMD 原材质）。画错可以手动关，
-                # 不画出来用户无从恢复；它会被放进可一键关闭的集合。
-                row['keep_original'] = True
-                row['additive_unproven'] = True
-                row['warnings'].append('加法叠层（材质名以 + 结尾）：未证明是重复层，默认渲染；可在“高级与回退”一键关闭')
-                additive_overlays.append({'slot': row['slot'], 'name': row['name'], 'action': 'rendered_unproven'})
-                continue
-            pointer = mat.as_pointer(); own = bindings.get(pointer)
-            eligible = {identity: entry for identity, entry in families.items()
-                        if row['role_evidence'] == 'default-unconstrained' or identity[2] == row['role']}
-            matches = _duplicate_families(own, eligible, geometry_field='binding')
-            matches = _prefer_base_variant(matches)
-            diagnostic = {'schema': 'exact-source-position-uv-binding.v1', 'role_evidence': row['role_evidence'],
-                'pre_ranking_families': len(eligible), 'candidate_families': [
-                {'json_path': identity[0], 'stem': entry['md'].stem, 'role': identity[2],
-                 'donor_slots': sorted({r['slot'] for r in entry['rows']})} for identity, entry in matches],
-                'blockers': list(own['blockers']) if own else ['no source triangle evidence']}
-            row['binding_evidence'] = diagnostic
-            if len(matches) == 1:
-                identity, entry = matches[0]; md = entry['md']
-                # Scores may select just one of several catalog bindings. Require
-                # actual selected donors for this exact path + overrides, not
-                # hypothetical/unresolved donors or inferred overlay chains.
-                donors = [r for r in entry['rows'] if r.get('json_path') == identity[0]
-                          and tuple(sorted(r['texture_overrides'].items())) == identity[1]
-                          and not r.get('preserve_source_texture')]
-                selected = {m.as_pointer(): bindings[m.as_pointer()] for r, m in zip(result['rows'], mats)
-                            if r in donors and m.as_pointer() in bindings and m != mat}
-                if _duplicate_families(own, {identity: {'geometry': selected}}):
-                    role = identity[2]
-                    row.update(stem=md.stem, json_path=str(md.path), texture_overrides=dict(entry['overrides']),
-                               preserve_source_texture=True, confidence=.90, role=role,
-                               resolution=getattr(md, 'resolution', {}), unresolved=dict(getattr(md, 'unresolved', {})),
-                               switches=resources.summarize_switches(md))
-                    row['unresolved_states']=dict(Counter(item.get('state', 'missing') for item in row['unresolved'].values()))
-                    diagnostic.update(triangles=sum(own['triangles'].values()), unmatched_triangles=0)
-                    row['evidence'].append('100%精确同绕序源位置/全部UV三角多重集被全局唯一JSON/语义族覆盖；仅数据绑定，不证明动画重复')
-                    row['warnings'].append('借用底层JSON数据参数；保留源D/Alpha及可见性，不证明权重/动画重复或原MME效果等价')
-                    row.pop('unresolved_reason', None)
-                    if geometry is None:
-                        strict_ptrs = unresolved_ptrs | {p for ent in families.values() for p in ent['binding']}
-                        geometry = _material_geometry(meshes, only_pointers=strict_ptrs)
-                        strict_eligible = {ident: {'geometry': {p: geometry[p] for p in ent['binding'] if p in geometry}}
-                                           for ident, ent in families.items()}
-                    strict_own = geometry.get(pointer)
-                    cur_strict_eligible = {ident: strict_eligible[ident] for ident in eligible}
-                    strict_matches = _duplicate_families(strict_own, cur_strict_eligible)
-                    strict_selected = {p: geometry[p] for p in selected if p in geometry}
-                    complete = _duplicate_families(strict_own, {identity: {'geometry': strict_selected}})
-                    covered = Counter()
-                    for g in strict_selected.values():
-                        if not g['blockers']: covered.update(g['triangles'])
-                    duplicate = {'schema': 'exact-oriented-corners.v1', 'pre_ranking_families': len(eligible),
-                        'global_candidate_families': len(strict_matches),
-                        'triangles': sum(strict_own['triangles'].values()) if strict_own else 0,
-                        'unmatched_triangles': sum((strict_own['triangles'] - covered).values()) if strict_own else None,
-                        'blockers': list(strict_own['blockers']) if strict_own else ['no exact geometry evidence']}
-                    row['duplicate_evidence'] = duplicate
-                    if len(strict_matches) == 1 and strict_matches[0][0] == identity and complete:
-                        duplicate_proofs[pointer] = (identity, donors)
-                    else: duplicate['blockers'].append('full weights/ShapeKeys/normal-space duplicate coverage or global uniqueness not proved')
-                else: diagnostic['blockers'].append('no complete selected donor family')
-            else:
-                diagnostic['blockers'].append('global exact JSON family count is %d, not 1' % len(matches))
-            if not row['stem']:
-                # Never guessed: the slot keeps its native MMD material until the
-                # user picks a JSON (row['choices']) or confirms keeping it.
-                row['keep_original'] = True
-                row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
-                message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
-                errors.append(message); slot_errors.append(message)
-        alpha_cache = {}
-        for row, mat in zip(result['rows'], mats):
-            if not row.get('preserve_source_texture') or not row.get('stem'): continue
-            if (row.get('atlas_region') or {}).get('empty'): continue   # repainted base, not an MME duplicate layer
-            proof = duplicate_proofs.get(mat.as_pointer()); blockers = []
-            if row.get('role') == 'fx':
-                blockers.append('fx role is preserved rather than auto-archived as MME duplicate')
-            if proof is None: blockers.append('no globally unique exact duplicate proof; specialized inference is not proof')
-            blockers.extend(_mme_morph_blockers(arm, mat))
-            raster_evidence = []
-            if proof:
-                identity = proof[0]
-                md = next((m for m in entries if _json_identity(m, row['texture_overrides'])[0] == identity[0]), None)
-                detached = resources.preview_backface_culling(md, row['role']) if md is not None else None
-                effect_cull = resources.native_preview_culling(mat, detached, preserve_source_texture=True)
-                for donor_row, donor_mat in zip(result['rows'], mats):
-                    if donor_row in proof[1]:
-                        blockers.extend('donor slot %d: %s' % (donor_row['slot'], reason)
-                                        for reason in _mme_morph_blockers(arm, donor_mat))
-                        donor_sides = getattr(donor_mat.mmd_material, 'is_double_sided', None)
-                        effect_sides = getattr(mat.mmd_material, 'is_double_sided', None)
-                        if donor_sides is None or effect_sides is None or bool(donor_sides) != bool(effect_sides):
-                            blockers.append('donor/effect double-sided coverage differs or is unavailable')
-                        donor_cull = resources.native_preview_culling(donor_mat, detached, preserve_source_texture=False) if detached is not None else None
-                        raster_evidence.append({'donor_slot': donor_row['slot'], 'donor_backface_culling': donor_cull,
-                                                'effect_backface_culling': effect_cull})
-                        if donor_cull is None or effect_cull is None or donor_cull != effect_cull:
-                            blockers.append('final donor/effect raster culling differs or is unavailable')
-            base_image = _base_image(mat)
-            if not _static_image(base_image): blockers.append('base source is not a static FILE/GENERATED image')
-            sphere_image = _mme_sphere_image(mat)
-            base_ptr = base_image.as_pointer() if hasattr(base_image, 'as_pointer') else id(base_image)
-            if base_ptr in alpha_cache:
-                alpha = alpha_cache[base_ptr]
-            else:
-                alpha = alpha_cache[base_ptr] = _alpha_range(base_image)
-            additive=str(getattr(mat.mmd_material,'sphere_texture_type',''))=='2'
-            if not additive:blockers.append('source sphere mode is not ADD')
-            if sphere_image is None:blockers.append('no readable static native sphere source')
-            if alpha is None or alpha[1]>.35:blockers.append('complete source alpha is not proven within [0, .35]')
-            if blockers:
-                row['effect_diagnostic']={'policy':'PRESERVE','blockers':blockers}
-                row['warnings'].append('未默认关闭：MME重复效果证明不足；保留分部。手动恢复也不等于原MME效果复现。')
-                continue
-            identity,donors=proof
-            own=geometry[mat.as_pointer()]['triangles']
-            row['effect_policy']='MME_DUPLICATE_OFF'
-            row['effect_evidence']={'schema':'exact-oriented-corners.v1','source_alpha_range':alpha,
-                                    'sphere_texture_type':'2','sphere_source_readable':True,
-                                     'static_source_images':True,'donor_effect_sidedness_equal':True,
-                                     'final_raster_culling_equal':True,'raster_coverage':raster_evidence,
-                                    'triangle_overlap':1.,'triangles':sum(own.values()),'unmatched_triangles':0,
-                                    'comparison':'exact same-object oriented corner multiset, all UV/weights/ShapeKeys',
-                                    'global_candidate_families':1,'json_path':identity[0],
-                                    'donor_slots':sorted({r['slot'] for r in donors}),
-                                    'material_morph_control':False}
-            row['archive']=True
-            row['warnings'].append('精确重复、全局唯一JSON族、无独立材质Morph的低Alpha加算源层：本渲染器默认关闭并归组保留。不是删除、原发色修正或原MME效果等效认证。')
-        entries_by_path = {str(Path(m.path).resolve()): m for m in entries}
-        for row in result['rows']:
-            md_resolved = entries_by_path.get(row.get('json_path') or '')
-            if md_resolved is not None:
-                _apply_matcap_fallbacks(row, md_resolved, index)
-                row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in row.get('unresolved', {}).values()))
-        for row in result['rows']:row['choices']=_choices(row,entries,index)
-        math_face_ptrs={mat.as_pointer() for row,mat in zip(result['rows'],mats) if row.get('math_face_sdf')}
-        if math_face_ptrs and meshes:
-            try:
-                result['face_uv_anchor']=detect_face_uv_anchor(meshes,math_face_ptrs)
-            except Exception:
-                # 锚点只是面部 SDF 的兜底线索，失败就退回默认 UV 落区，但别静默。
-                import logging
-                logging.getLogger(__name__).warning('face_uv_anchor 检测失败，回退默认落区', exc_info=True)
-                result['face_uv_anchor']=None
-        _inherit_additive_overlay(result['rows'])
-        result['summary']={'materials':len(mats),'mapped':sum(bool(r['stem']) for r in result['rows']),
-                           'unresolved':sum(not r['stem'] for r in result['rows'])}
-        # 仅对使用 PMX 源贴图（preserve_source_texture / keep_original）的槽位做 UV 区域大面积透明检测：
-        # 避免把原版游戏 _D 图数据通道误判为透明，同时精准覆盖维琳娜 腿部皮肤/发+、爱丽丝 髮+ 等整块发黑叠层。
-        uv_alpha_cache = {}
-        for row, mat in zip(result['rows'], mats):
-            if row.get('role') not in {'body', 'wing', 'stocking', 'weapon', 'hair'}:
-                continue
-            if not (row.get('preserve_source_texture') or row.get('keep_original')):
-                continue
-            eff_img = _base_image(mat)
-            stats = slot_uv_alpha_stats(meshes, mat.as_pointer(), eff_img, alpha_cache=uv_alpha_cache)
-            if stats and stats['is_sparse_alpha']:
-                row['transparent_auto'] = True
-                row['sparse_alpha_blend'] = True
-                row['evidence'].append(
-                    '贴图UV区域几乎全透明(alpha<0.1占比%.0f%%，均值%.3f)，自动启用透明混合'
-                    % (stats['frac_cutout'] * 100.0, stats['mean'])
-                )
+            role, atlas, base_img = _match_slot_atlas(
+                mat, role, row,
+                size_buckets=size_buckets, hash_cache=hash_cache, ensure_thumbs=_ensure_thumbs,
+                thumbs=thumbs, cache=cache, loaded_by_path=loaded_by_path, pixel_cache=pixel_cache,
+                meshes=meshes,
+            )
+            _find_compatible_jsons(mat, role, atlas, entries, index, row, cache, base_img, binding_candidates)
+
+        duplicate_proofs, geometry = _resolve_unresolved_by_geometry(
+            result['rows'], mats, meshes, binding_candidates, additive_overlays, errors, slot_errors,
+        )
+        _evaluate_mme_archives(result['rows'], mats, arm, entries, duplicate_proofs, geometry)
+        _finalize_plan_rows(result['rows'], mats, meshes, entries, index, result)
     finally:
         for im in loaded:
-            if bpy.data.images.get(im.name)==im:bpy.data.images.remove(im)
+            if bpy.data.images.get(im.name) == im:
+                bpy.data.images.remove(im)
     return result

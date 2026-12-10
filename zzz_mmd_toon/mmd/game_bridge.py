@@ -1,6 +1,7 @@
-"""Game JSON shader on the SAME original Material; native Morph inputs stay live."""
+"""在原 MMD Material 数据块上原位包装仿ZZZ着色与描边，保持原生材质 Morph 活体生效。"""
 import json
 import bpy
+from ..core import node_layout
 from ..core.constants import (
     EYE_SHADOW_ROLES,
     EYE_SHADOW_TINT,
@@ -292,6 +293,24 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
                 node = group.nodes.new('ShaderNodeOutputAOV'); node.name = aov_name; node.aov_name = aov_name; node.label = aov_name + ' AOV'
                 group.links.new(core.outputs[socket], node.inputs[kind]); made.append(node)
             _mask_aovs(group, surface_factor, only=made)   # shells never write scene AOVs
+        # 对内部表面+描边节点组进行防重叠排版与中文标签补全
+        node_layout.layout_tree(group, x_gap=115.0, y_pad=64.0)
+        # 主材质树：严禁移动原生 MMD 节点，仅将仿ZZZ桥接节点整齐排布在原生节点下方独立区域
+        wrapper.label = '仿ZZZ渲染 · 表面与描边桥接组'
+        separate.label = '拆解原生 Morph 漫反射'
+        combine.label = '合成 Morph 染色倍率'
+        native_nodes = [n for n in tree.nodes if n not in created]
+        min_x = min((float(n.location.x) for n in native_nodes), default=-400.0)
+        min_y = min((float(n.location.y) - 260.0 for n in native_nodes), default=-400.0)
+        node_layout.layout_tree(
+            tree,
+            skip_nodes=native_nodes,
+            origin_x=min_x,
+            origin_y=min_y - 220.0,
+            x_gap=110.0,
+            y_pad=64.0,
+            hide_unused_inputs=False,
+        )
         # Commit the source output LAST. All original native nodes/Material IDs
         # remain; current/future native Morph relinks reach the exposed INPUTs.
         for link in list(out.inputs['Surface'].links): tree.links.remove(link)

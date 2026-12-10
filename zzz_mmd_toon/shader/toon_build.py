@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Builds the modular ZZZ_Toon_Core node group for Goo Engine 4.4."""
+"""历史 Goo Engine 4.4 后端的模块化 `ZZZ_Toon_Core` 节点组构建器（已冻结留档）。"""
 import bpy
 from .toon_lib import G, layout_group
 from .toon_core import NAME, make_interface

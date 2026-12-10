@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""MMD 30fps -> 60fps safe motion scaling with camera hard-cut preservation and 30fps restore."""
+"""MMD 30fps -> 60fps 安全动作倍帧缩放（含镜头硬切保护与 30fps 一键还原）。"""
 import json
 import bpy
 from ..core.queries import action_fcurves

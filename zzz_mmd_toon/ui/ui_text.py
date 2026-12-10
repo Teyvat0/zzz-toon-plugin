@@ -1,4 +1,4 @@
-"""bpy-free text helpers for the sidebar (testable without Blender)."""
+"""侧栏面板纯 Python 文本换行与状态提示辅助工具（不依赖 bpy）。"""
 
 CJK_PX, LATIN_PX = 12.0, 6.5   # Blender's default UI font at ui_scale 1.0
 STATUS_KINDS = ('error', 'warn', 'done', 'info')

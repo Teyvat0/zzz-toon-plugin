@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build/prehash all detached shaders before committing to any original material."""
+"""在触碰任何原材质之前，先完成全部离线着色器构建与依赖文件哈希预校验。"""
 from pathlib import Path
 import bpy
 from .core import validation

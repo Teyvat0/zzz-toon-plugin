@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Zero-resource stylized ZZZ material builder for pure PMX models.
+"""纯 PMX 免资源模式的仿ZZZ风格化材质构建器。
 
-Generates adaptive pure-math Face SDF maps (matching the character's symmetric
-UV anchors) or falls back to the UV-agnostic 3D head-ellipsoid mode inside
-ZZZ_Toon_Core, builds procedural studio MatCaps and hair highlights, and wires
-everything to the standard ZZZ_BaseTint / ZZZ_AlphaMul bridge nodes so native
-MMD textures and Diffuse/Alpha Morphs stay live.
+支持基于对称 UV 锚点生成自适应数学脸部 SDF（或退化至 3D 头部椭球光照）、构建程序化
+工作室 MatCap 与头发丝带高光，并统一接入 `ZZZ_BaseTint` / `ZZZ_AlphaMul` 桥接节点，
+确保原 PMX 贴图与 Diffuse/Alpha 材质 Morph 全程活体生效。
 """
 from __future__ import annotations
 
@@ -20,6 +18,7 @@ try:
 except ImportError:
     bpy = None
 
+from ..core import node_layout
 from . import backend, toon_outline, toon_surface
 
 
@@ -810,6 +809,9 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             mat['preview_role'] = role
             mat['pmx_preset'] = preset_name
 
+        for mat in (surface, outline):
+            if getattr(mat, 'node_tree', None) is not None:
+                node_layout.layout_tree(mat.node_tree, x_gap=115.0, y_pad=64.0)
         diagnostics = {
             'backend': 'PMX_STYLIZED',
             'owner': owner,

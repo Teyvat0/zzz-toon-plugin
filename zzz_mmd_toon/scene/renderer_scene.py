@@ -1,4 +1,4 @@
-"""Build the renderer scene from code: camera, sun, head empties, layers, world, compositor."""
+"""纯代码构建渲染场景：相机、主光、头部空物体、双视图层、世界环境与合成器。"""
 import re
 import bpy
 from ..core import capabilities, queries

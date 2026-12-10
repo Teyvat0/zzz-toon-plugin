@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Native MMD data access. Never imports PMX, rebinds or generates weights."""
+"""原生 MMD Tools 数据访问适配层：不自行导入 PMX，不重绑骨架或篡改权重。"""
 import bpy
 from ..core import validation
 from ..core.queries import head_bone

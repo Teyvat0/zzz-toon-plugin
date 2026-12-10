@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Reproducible data-preservation checks; not a solid/collision certificate."""
+"""可复现的数据无损守卫校验（覆盖骨架、网格、UV、权重、形态键与着色图）。"""
 import hashlib
 import json
 import math

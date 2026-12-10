@@ -1,10 +1,7 @@
-"""Read Unity material dumps and resolve their exact texture references.
+"""解析 Unity 材质导出 JSON 并精确查找对应的本地贴图引用（纯 Python，无 Blender 依赖）。
 
-This module deliberately has no Blender dependency. Scanning preserves every
-JSON identity, including textureless and alternate-state materials. The optional
-``resolve_catalog`` pass validates explicit names first, then allows only unique
-structural texture-family inference. Unity pointer IDs are never decoded or
-compared across JSON files; no pixel/PMX evidence is invented here.
+扫描过程完整保留所有 JSON 身份（含无贴图与多状态变体）；`resolve_catalog` 优先验证
+显式贴图名，仅在唯一可证时允许同族结构贴图推断，不跨文件猜解 Unity 指针 ID。
 """
 
 from __future__ import annotations

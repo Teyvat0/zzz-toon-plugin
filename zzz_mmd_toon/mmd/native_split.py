@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verified native MMD material separation. No rebind, pruning or color changes.
+"""经校验的原生 MMD 按材质拆分网格模块：不重绑、不删减面片、不改顶点色。
 
-Temporary integer provenance survives Blender's native Separate operator. Compare
-original indices, not rounded geometry or decoded/runtime normal caches. Freeze a
-NEW strict authored-data baseline only after every comparison and Morph migration.
+利用临时整型来源属性穿透 Blender 原生 Separate 操作并逐索引比对，在全部校验与
+Morph 迁移完成后才冻结新的严格 authored-mesh 数据基线。
 """
 import hashlib
 import re

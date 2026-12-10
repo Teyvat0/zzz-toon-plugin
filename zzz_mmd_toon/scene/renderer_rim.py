@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Self-built compositor: eye-through, screen-space rim group and two-layer chain."""
+"""自建合成器管线：前刘海眼/眉透出、屏幕空间深度边缘光、多级 Bloom 与 3D LUT 串联。"""
 import json
 import math
 import bpy
+from ..core import node_layout
 from . import compositor_post
 
 GROUP = 'ZZZ_ScreenSpaceRim'
@@ -84,6 +85,7 @@ def rim_group(owner=None):
     edge = M('SUBTRACT', lit, M('ADD', I['Threshold'], I['Depth']))
     value = M('DIVIDE', M('MULTIPLY', edge, 10.), I['Fadeout'])
     links.new(M('MULTIPLY', M('MAXIMUM', M('MINIMUM', value, 1.), 0.), I['Brightness']), gout.inputs[0])
+    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     return tree
 
 
@@ -136,6 +138,7 @@ def eye_through_group(owner=None):
     b = _math(tree, 'MULTIPLY', clip(I['BrowMask']), I['BrowOpacity'], True)
     mask = _math(tree, 'MULTIPLY', h, _math(tree, 'MAXIMUM', e, b, True), True)
     links.new(compositor_post.mix_rgb_node(tree, 'MIX', mask, I['BodyImage'], I['EyeImage']), gout.inputs['Image'])
+    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     return tree
 
 
@@ -227,4 +230,12 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
         out.use_alpha = view.use_alpha = True
     L.new(set_alpha.outputs['Image'], out.inputs['Image'])
     L.new(set_alpha.outputs['Image'], view.inputs['Image'])
+    body.label = '主视图层（角色本体与 AOV）'
+    eye.label = '眼部视图层（眼/眉遮罩）'
+    et.label = '眼/眉透刘海合成'
+    group.label = '屏幕空间深度边缘光'
+    set_alpha.label = '保留人物与 Bloom 外溢 Alpha'
+    out.label = '最终合成输出'
+    view.label = '实时查看器'
+    node_layout.layout_tree(tree, x_gap=130.0, y_pad=72.0)
     return tree

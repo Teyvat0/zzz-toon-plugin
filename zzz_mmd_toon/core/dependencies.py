@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Separate currently required render inputs from retained source-image provenance."""
+"""区分当前渲染实际依赖的贴图输入与回退保留的源贴图出处。"""
 import hashlib
 from pathlib import Path
 

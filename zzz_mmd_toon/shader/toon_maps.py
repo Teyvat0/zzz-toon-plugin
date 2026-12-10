@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""ZZZ_Toon_Maps: decodes the game's data textures into plain floats/vectors
-for ZZZ_Toon_Core. (LightTex RG=tangent normal xy, B=shade bias;
-OtherData R=material id, G=metal, B=spec mask; OtherData2 R=AO, G=smooth.)
+"""`ZZZ_Toon_Maps`：将游戏数据贴图解码为供 `ZZZ_Toon_Core` 使用的标量与向量通道。
+
+通道约定：LightTex RG=切线空间法线 XY、B=阴影偏移；OtherData R=材质段 ID、G=金属度、
+B=高光遮罩；OtherData2 R=AO、G=光滑度、B=MatCap/自发光遮罩。
 """
 import bpy
 from .toon_lib import G, layout_group

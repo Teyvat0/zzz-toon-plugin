@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""User-selected main light for the plugin's own geometry light writer.
-
-The ZZZ_LightHead group reads ONE sun object (direction) and four drivers
-(colour r/g/b and strength). set_main_light retargets those to another sun light.
-"""
+"""主光绑定与切换管理：重定位 `ZZZ_LightHead` 引用的日光对象与颜色/能量驱动器。"""
 import json
 import logging
 import re

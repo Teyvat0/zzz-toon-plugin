@@ -1,10 +1,10 @@
-"""Per-original-face shell, sharing the source material and live native Morph alpha.
+"""逐面几何节点描边外壳：共享源材质并实时继承原生 Morph Alpha。
 
-No separation, source mesh attribute edits, material-slot insertion or rebind.
-The evaluated FACE attribute distinguishes original and generated shell branches.
+不额外拆分对象、不改源网格属性、不插入或替换材质槽；通过求值 FACE 属性区分本体与描边壳。
 """
 import json
 import bpy
+from ..core import node_layout
 from ..core.constants import (
     FBX_OUTLINE_WIDTH_MASK_ATTR,
     FBX_OUTLINE_ZOFFSET_MASK_ATTR,
@@ -289,6 +289,12 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         emitted.append({'slot': int(slot), 'material': spec['material'].name,
                         'width': float(spec['width']), 'role': spec['role'], 'live_alpha': True})
     links.new(join.outputs['Geometry'], out.inputs['Geometry'])
+    src.label = '网格与相机缩放输入'
+    out.label = '本体 + 描边壳输出'
+    base.label = '写入灯光与头部坐标系属性'
+    join.label = '合并本体与描边外壳'
+    camera_node.label = '读取当前相机变换'
+    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     mod = ob.modifiers.new('仿ZZZ渲染_逐面描边与灯光', 'NODES'); mod.node_group = tree
     if cam_obj is not None and getattr(cam_obj, 'data', None) is not None:
         _drive(ob, mod, tree, cam_obj)

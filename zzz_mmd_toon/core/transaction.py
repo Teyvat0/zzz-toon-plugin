@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File-level rollback. Never pretend split topology can be object-reverted."""
+"""文件级回退点管理：以完整 .blend 存档作为唯一权威回退手段。"""
 import json
 import os
 import re

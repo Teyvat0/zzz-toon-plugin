@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Pure-Python stage, camera framing, lighting mood, and render presets (bpy-free)."""
+"""纯 Python 舞台、相机构图、灯光氛围与渲染出图预设定义（无 bpy 依赖）。"""
 import math
 
 DEFAULT_STAGE_PRESET = 'NONE'

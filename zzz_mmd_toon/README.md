@@ -1,4 +1,4 @@
-# 仿ZZZ渲染 · MMD 0.8.22
+# 仿ZZZ渲染 · MMD 0.8.23
 
 在 Blender 5.3 里把 MMD Tools 导入的《绝区零》模型一键配成接近游戏实机的卡通渲染。这里是安装包内简版说明；完整效果图、版本对比和更多问答见 [GitHub 主页](https://github.com/Teyvat0/zzz-toon-plugin)。
 

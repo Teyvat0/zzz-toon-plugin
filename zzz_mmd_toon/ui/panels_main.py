@@ -141,6 +141,12 @@ class ZZZ_PT_advanced(bpy.types.Panel):
             _wrapped(cap_box, context, line, 'NONE', limit=3)
 
         box = layout.box()
+        box.label(text='参考 FBX 空间投射（配置前可选）', icon='MOD_DATA_TRANSFER')
+        _wrapped(box, context, '手里有同角色原版 FBX 时，可在「一键配置」前投射平滑描边法线与逐顶点粗细（自动清理临时数据块）。', 'NONE', limit=3)
+        box.prop(settings, 'ref_fbx_path', text='')
+        box.operator('zzz_toon.transfer_ref_fbx', icon='MOD_DATA_TRANSFER')
+
+        box = layout.box()
         box.label(text='回退', icon='LOOP_BACK')
         box.prop(settings, 'checkpoint_path', text='')
         box.operator('zzz_toon.restore', icon='FILE_REFRESH')

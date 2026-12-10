@@ -8,7 +8,7 @@ from .. import workflow
 from ..core import transaction
 from ..core.queries import scene_compositor_tree
 from ..mapping import user_mapping
-from ..mmd import mmd_adapter
+from ..mmd import fbx_transfer, mmd_adapter
 from ..scene import compositor_post
 from . import live_tune, state
 from .live_tune import _comp_node
@@ -211,4 +211,28 @@ class ZZZ_OT_toggle_viewport_compositor(bpy.types.Operator):
         else:
             shading.use_compositor = 'DISABLED'
             self.report({'INFO'}, '已关闭视口实时合成预览')
+        return {'FINISHED'}
+
+
+class ZZZ_OT_transfer_ref_fbx(bpy.types.Operator):
+    bl_idname = 'zzz_toon.transfer_ref_fbx'
+    bl_label = '投射参考 FBX 描边法线与顶点色'
+    bl_description = '配置前可选预处理：从同角色参考 FBX 投射平滑描边法线、逐顶点描边粗细/深度偏移及 UV2/UV3 到当前 PMX（不改变原渲染法线）'
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            _, _, root, _, _ = mmd_adapter.selected(context)
+            fbx_path = bpy.path.abspath(settings.ref_fbx_path or '')
+            info = fbx_transfer.transfer_from_fbx(context, root, fbx_path)
+        except Exception as exc:
+            settings.status, settings.status_kind = str(exc), 'error'
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        msg = (
+            f"FBX 空间投射完成：法线 {info['smooth_normal_meshes']} 网格、"
+            f"顶点色 {info['vertex_color_meshes']} 网格，缩放比 {info['scale_ratio']}"
+        )
+        settings.status, settings.status_kind = msg, 'done'
+        self.report({'INFO'}, msg)
         return {'FINISHED'}

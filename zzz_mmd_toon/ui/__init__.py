@@ -26,6 +26,7 @@ CLASSES = (
     operators_main.ZZZ_OT_restore,
     operators_main.ZZZ_OT_load_lut,
     operators_main.ZZZ_OT_toggle_viewport_compositor,
+    operators_main.ZZZ_OT_transfer_ref_fbx,
     operators_stage.ZZZ_OT_apply_stage,
     operators_stage.ZZZ_OT_clear_stage,
     operators_stage.ZZZ_OT_apply_framing,

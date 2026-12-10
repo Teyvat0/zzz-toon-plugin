@@ -244,6 +244,11 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     status: StringProperty(default='先用 MMD Tools 自行导入 PMX，并选中 MMD 根节点。')
     status_kind: StringProperty(default='info')   # info / warn / error / done: picks the status icon
     checkpoint_path: StringProperty(name='文件回退点', subtype='FILE_PATH')
+    ref_fbx_path: StringProperty(
+        name='参考原版 FBX（可选）',
+        subtype='FILE_PATH',
+        description='配置前可选预处理：选择同角色解包原版 FBX，向 PMX 空间投射平滑描边法线、顶点色描边粗细与 UV2/UV3（自动清理临时数据块）',
+    )
     outline_scale: FloatProperty(name='描边倍率', min=.05, max=5., default=1.,
         description='所有材质槽描边宽度的总乘数，和每个槽自己的「描边宽度」相乘；1 为默认，首次配置前设置')
     samples: IntProperty(name='采样', min=1, max=1024, default=32)         # not shown: export settings are the user's own

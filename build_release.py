@@ -66,6 +66,7 @@ MODULES = (
     'shader/toon_outline',
     'shader/toon_surface',
     'mmd/__init__',
+    'mmd/fbx_transfer',
     'mmd/game_bridge',
     'mmd/mesh_ops',
     'mmd/mmd_adapter',

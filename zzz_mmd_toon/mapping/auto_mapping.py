@@ -423,7 +423,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                  'sourceAlpha':float(mmd.alpha),'outline':0. if role in NO_EDGE else .24 if role=='weapon' else .26 if role=='stocking' else .30 if role=='face' else .34 if role=='hair' else .38,
                  'palette':None,'archive':False,'backend':'GAME_JSON','confidence':0.,'evidence':[],'warnings':[],
                  'texture_overrides':{},'preserve_source_texture':False,'keep_original':False,'choices':[],
-                 'switches':{},'unresolved_states':{}}
+                 'switches':{},'unresolved_states':{},'render_overlay':True}
             result['rows'].append(row)
             base_img = _base_image(mat)
             source_path = _image_path(base_img)

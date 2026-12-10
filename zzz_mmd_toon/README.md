@@ -1,4 +1,4 @@
-# 仿ZZZ渲染 · MMD 0.8.21
+# 仿ZZZ渲染 · MMD 0.8.22
 
 把 MMD Tools 导入的《绝区零》模型一键配成接近游戏的卡通渲染。这里是插件本体的说明；完整介绍、效果图和更多问答见 [项目主页](https://github.com/Teyvat0/zzz-toon-plugin)。
 

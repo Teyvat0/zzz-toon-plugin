@@ -13,7 +13,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
 from .shader import materials, outline_geometry
 
-VERSION = '0.8.21'
+VERSION = '0.8.22'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -151,7 +151,7 @@ def _mapping(plan, mapping):
                     row['face_shade_mode'] = override['face_shade_mode']
                 if 'face_sdf_path' in override:
                     row['face_sdf_path'] = str(override['face_sdf_path'] or '').strip()
-                for key in ('outline', 'palette', 'cull', 'transparency'):
+                for key in ('outline', 'palette', 'cull', 'transparency', 'render_overlay'):
                     if key in override:
                         row[key] = override[key]
             else:
@@ -169,7 +169,7 @@ def _mapping(plan, mapping):
                     raise RuntimeError('自动关联结果已被修改，请重新扫描；当前仅支持调整描边参数: role')
                 if 'alpha' in override and abs(float(override['alpha'])-float(row.get('alpha',1.))) > 1e-6:
                     raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
-                for key in ('outline','palette','cull','transparency'):
+                for key in ('outline','palette','cull','transparency','render_overlay'):
                     if key in override: row[key] = override[key]
                 if 'face_sdf_source' in override:
                     src = str(override['face_sdf_source'] or 'AUTO')
@@ -212,6 +212,7 @@ def _mapping(plan, mapping):
         row.setdefault('outline', .34)
         if row.get('cull') not in ('AUTO','ON','OFF'): row['cull'] = 'AUTO'
         if row.get('transparency') not in ('AUTO','ON','OFF'): row['transparency'] = 'AUTO'
+        row['render_overlay'] = bool(row.get('render_overlay', True))
         row.setdefault('transparent_auto', plan['rows'][slot].get('transparent_auto', False))
         if row['state'] not in {'AUTO','OPAQUE','BLEND','CLIP','HASHED'}:
             row['state'] = 'AUTO'
@@ -231,7 +232,7 @@ def _mapping_digest(rows):
         d = {
             k: ([round(float(x), 6) for x in r[k]] if k == 'palette' and r.get(k) else
                 round(float(r.get(k, 1. if k == 'alpha' else 0.)), 6) if k in {'alpha', 'outline'} else r.get(k))
-            for k in ('slot', 'name', 'stem', 'role', 'backend', 'state', 'alpha', 'outline', 'palette', 'cull', 'transparency')
+            for k in ('slot', 'name', 'stem', 'role', 'backend', 'state', 'alpha', 'outline', 'palette', 'cull', 'render_overlay', 'transparency')
         }
         if r.get('backend') == 'PMX_STYLIZED':
             d['pmx_preset'] = r.get('pmx_preset')

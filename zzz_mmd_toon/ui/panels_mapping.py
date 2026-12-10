@@ -2,6 +2,7 @@
 """材质映射列表、诊断面板与实时微调面板。"""
 import json
 import bpy
+from ..core.constants import is_additive_overlay
 from ..mmd import game_bridge, mmd_adapter
 from ..scene import compositor_post, lighting
 from . import live_tune, ui_text
@@ -35,6 +36,8 @@ class ZZZ_UL_mapping(bpy.types.UIList):
             if ui_text.is_transparent(item.transparency, item.transparent_auto):
                 right.label(text='透明')
         else:
+            if is_additive_overlay(item.source_name):
+                right.prop(item, 'render_overlay', text='')
             right.label(text=ui_text.short_stem(item.stem))
             if ui_text.is_transparent(item.transparency, item.transparent_auto):
                 right.label(text='透明')

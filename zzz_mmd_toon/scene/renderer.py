@@ -79,7 +79,9 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
         # 它们没有任何正收益，因此回到 0.8.17 的策略：不渲染，留在保留关闭集合里，
         # 用户随时可以手动打开。其它 + 层（衣肌+/体肌+ …）照旧渲染。
         hair_overlay = overlay and role == 'hair'
-        if hair_overlay:
+        # 用户在映射表里单独关掉的叠层（发黑的那一层），只隐藏它自己。
+        user_off = overlay and not bool(row.get('render_overlay', True))
+        if hair_overlay or user_off:
             target = archive
         elif overlay:
             target = overlay_col
@@ -95,13 +97,14 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target.objects.link(ob)
         if role == 'fx' and not effect and hasattr(ob, 'visible_shadow'):
             ob.visible_shadow = False
-        if hair_overlay:
-            ob['zzz_effect_policy']='ADDITIVE_HAIR_OVERLAY_OFF'
+        if hair_overlay or user_off:
+            policy = 'ADDITIVE_HAIR_OVERLAY_OFF' if hair_overlay else 'USER_DISABLED_OVERLAY'
+            ob['zzz_effect_policy']=policy
             ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
             ob.hide_render=True
-            effect_parts.append({'object':ob.name,'source_slot':int(row['slot']),
-                                 'policy':'ADDITIVE_HAIR_OVERLAY_OFF',
-                                 'evidence':'hair additive duplicate shell; hidden so it cannot cover eyes'})
+            effect_parts.append({'object':ob.name,'source_slot':int(row['slot']),'policy':policy,
+                                 'evidence':'hair additive duplicate shell; hidden so it cannot cover eyes'
+                                             if hair_overlay else 'user disabled this additive layer in the mapping list'})
         elif overlay:
             ob['zzz_unproven_overlay']=True
         if effect:

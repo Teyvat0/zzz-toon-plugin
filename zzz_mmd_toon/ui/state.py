@@ -117,6 +117,8 @@ class ZZZ_MappingRow(bpy.types.PropertyGroup):
     transparent_auto: BoolProperty(default=False)
     keep_original: BoolProperty(name='保留MMD原材质', default=False, update=_toggle_keep_original,
         description='该槽不套用游戏着色，保持PMX原材质；不会参与描边')
+    render_overlay: BoolProperty(name='渲染该叠层', default=True,
+        description='名字以 + 结尾的重复层（髮+ / 后发+ / 外套+ 等）。发黑或多出一层时，只把这个槽关掉，其它材质不受影响')
     reversed_normals: BoolProperty(default=False)
     warning_text: StringProperty(default='')
     evidence_json: StringProperty(default='{}')
@@ -341,6 +343,7 @@ def _populate_rows(settings, plan):
         row.state, row.alpha, row.outline = data.get('state','AUTO'), data.get('alpha',1.), data.get('outline',.34)
         row.palette_json, row.archive = json.dumps(data.get('palette')), data.get('effect_policy')=='MME_DUPLICATE_OFF'
         row.keep_original = bool(data.get('keep_original'))
+        row.render_overlay = bool(data.get('render_overlay', True))
         row.cull = data.get('cull') if data.get('cull') in ('AUTO','ON','OFF') else 'AUTO'
         row.transparency = data.get('transparency') if data.get('transparency') in ('AUTO','ON','OFF') else 'AUTO'
         row.transparent_auto = bool(data.get('transparent_auto'))
@@ -391,4 +394,5 @@ def mapping(settings):
              'backend':r.backend, 'alpha': r.alpha, 'state': r.state, 'outline': r.outline, 'cull': r.cull,
              'transparency': r.transparency, 'transparent_auto': r.transparent_auto,
              'palette': json.loads(r.palette_json), 'archive':False, **json.loads(r.evidence_json or '{}'),
-             'stem': r.stem, 'keep_original': bool(r.keep_original), 'user_selected': bool(r.user_selected)} for r in settings.rows]
+             'stem': r.stem, 'keep_original': bool(r.keep_original), 'user_selected': bool(r.user_selected),
+             'render_overlay': bool(r.render_overlay)} for r in settings.rows]

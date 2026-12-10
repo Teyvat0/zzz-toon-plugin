@@ -5,7 +5,7 @@ import bpy
 from .core import validation
 from .mapping import resources
 from .mmd import game_bridge, normal_audit
-from .shader import materials, outline_geometry, pmx_materials
+from .shader import materials, outline_geometry, pmx_materials, toon_surface
 
 NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
 PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37),
@@ -41,7 +41,7 @@ def _record_source_image_hash(image, used_hashes, checked_images, label):
 
 
 def apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
-          *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0):
+          *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0, camera=None):
     if mode == 'GAME_JSON':
         materials.configure(directory, groups, owner)
     pending = []
@@ -109,6 +109,8 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     math_face_sdf=use_math_sdf,
                     face_uv_anchor=face_uv_anchor,
                     source_albedo=bool((row.get('atlas_region') or {}).get('empty')),
+                    source_name=row.get('name'),
+                    sparse_alpha=bool(row.get('sparse_alpha_blend')),
                 )
                 pending.append((row, source, surface, outline, info))
                 _palette(outline, row.get('palette') or PALETTES.get(row['role'], PALETTES['body']))
@@ -134,13 +136,16 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                                 raise RuntimeError('游戏贴图解码失败: ' + str(im.filepath))
                             checked_images.add(ptr)
                 if row.get('preserve_source_texture'):
-                    node = source.node_tree.nodes.get('mmd_base_tex')
+                    src_tree = getattr(source, 'node_tree', None)
+                    node = src_tree.nodes.get('mmd_base_tex') if src_tree else None
                     im = getattr(node, 'image', None)
                     if im is None or min(im.size) <= 0:
                         raise RuntimeError('PMX叠层原图解码失败: ' + source.name)
                     _record_source_image_hash(im, used_hashes, checked_images, 'PMX叠层原图')
 
         for row, source, surface, outline, info in pending:
+            use_blend = bool(row.get('sparse_alpha_blend') or info.get('additive') or row['role'] == 'fx')
+            target_blend = 'BLEND' if use_blend else 'HASHED'
             if mode == 'PMX_STYLIZED':
                 info['bridge'] = game_bridge.attach(
                     source, surface, outline, owner,
@@ -149,6 +154,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     use_source_alpha=bool(info.get('use_source_alpha', True)),
                     emissive_from_base=bool(info.get('emissive_from_base', False)),
                     cull=row.get('cull', 'AUTO'),
+                    blend_mode=target_blend,
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['zzz_material_uid'] = owner + ':' + str(row['slot'])
@@ -162,6 +168,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     role=row['role'],
                     preserve_source_texture=row.get('preserve_source_texture', False),
                     cull=row.get('cull', 'AUTO'),
+                    blend_mode=target_blend,
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['source_json'] = info['resource_json']
@@ -194,6 +201,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     and row['role'] not in NO_EDGE
                     and not row.get('keep_original')
                     and not is_transparent(row)
+                    and not (row.get('sparse_alpha_blend') and toon_surface.is_additive_overlay(row.get('name')))
                     and (mode != 'PMX_STYLIZED' or float(row['outline']) > 1e-6)
                 )
                 specs[index] = {
@@ -202,7 +210,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     'role': row['role'],
                     'enabled': outline_ok,
                 }
-            info = outline_geometry.attach(ob, specs, groups['LightHead'], owner)
+            info = outline_geometry.attach(ob, specs, groups['LightHead'], owner, camera=camera)
             diagnostics.append({'object': ob.name, 'per_face_outline': info})
         return diagnostics, used_hashes
     finally:

@@ -84,8 +84,10 @@ def read_dds_rgba(filepath):
     if (width, height) != (LUT_WIDTH, LUT_HEIGHT):
         raise ValueError(f'LUT 尺寸必须是 {LUT_WIDTH}×{LUT_HEIGHT}，当前为 {width}×{height}')
     pf_flags, pf_fourcc, pf_bitcount = struct.unpack_from('<I4sI', data, 80)
+    pf_rmask, _pf_gmask, pf_bmask, _pf_amask = struct.unpack_from('<4I', data, 92)
     offset = 128
     pixel_fmt = None
+    swap_rb = False
     if pf_fourcc == b'DX10':
         if len(data) < 148:
             raise ValueError('DDS DX10 扩展头不完整')
@@ -97,8 +99,11 @@ def read_dds_rgba(filepath):
             pixel_fmt = ('<f4', 16)
         elif dxgi_format == 28:
             pixel_fmt = ('u1', 4)
+        elif dxgi_format == 87:
+            pixel_fmt = ('u1', 4)
+            swap_rb = True
         else:
-            raise ValueError(f'不支持的 DXGI 格式 ({dxgi_format})，仅支持 RGBA16F/RGBA32F/RGBA8')
+            raise ValueError(f'不支持的 DXGI 格式 ({dxgi_format})，仅支持 RGBA16F/RGBA32F/RGBA8/BGRA8')
     elif pf_flags & 0x4:  # DDPF_FOURCC
         fourcc_int = struct.unpack('<I', pf_fourcc)[0]
         if fourcc_int == 113:
@@ -109,6 +114,8 @@ def read_dds_rgba(filepath):
             raise ValueError('不支持的压缩/FourCC DDS 格式: ' + repr(pf_fourcc))
     elif (pf_flags & 0x40) and pf_bitcount == 32:  # DDPF_RGB + 32bit
         pixel_fmt = ('u1', 4)
+        if pf_rmask == 0x00FF0000 and pf_bmask == 0x000000FF:
+            swap_rb = True
     else:
         raise ValueError('不支持的未压缩 DDS 像素格式')
 
@@ -122,6 +129,8 @@ def read_dds_rgba(filepath):
     else:
         arr = np.frombuffer(raw, dtype=dtype_str).astype(np.float32)
     arr = arr.reshape(height, width, 4)
+    if swap_rb:
+        arr = arr[:, :, [2, 1, 0, 3]]
     # DDS 行序为自顶向下，Blender Image.pixels 为自底向上，翻转 Y 轴
     return np.ascontiguousarray(arr[::-1, :, :])
 

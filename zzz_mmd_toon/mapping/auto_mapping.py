@@ -65,7 +65,7 @@ from .common import (
     _base_image, _image_path, _file_size, _file_sha256,
     _build_size_hash_index, _exact_sha256_matches,
     _thumbnail, _static_image, _alpha_range, _distance,
-    detect_face_uv_anchor,
+    detect_face_uv_anchor, slot_uv_alpha_stats,
 )
 from .overlay_proof import (
     _exact_vector, _normal_corners, _material_geometry,
@@ -287,6 +287,7 @@ def _inherit_additive_overlay(rows):
         row['texture_overrides'] = dict(donor.get('texture_overrides') or {})
         row['preserve_source_texture'] = True
         row['keep_original'] = False   # the overlay now has a binding; it is no longer an unmapped slot
+        row.pop('additive_unproven', None)
         unresolved = row.get('unresolved') or {}
         row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in unresolved.values()))
         row.pop('unresolved_reason', None)
@@ -677,20 +678,12 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
             else:
                 diagnostic['blockers'].append('global exact JSON family count is %d, not 1' % len(matches))
             if not row['stem']:
-                if _additive_overlay(row.get('name')):
-                    # 资产包里没有对应物，但也没有证据证明它是无用重复层：默认渲染，
-                    # 放进“未证明”集合并提供一键关闭，避免用户看不到却无从恢复。
-                    row['keep_original'] = True
-                    row['additive_unproven'] = True
-                    row['warnings'].append('加法叠层（材质名以 + 结尾）：未证明是重复层，默认渲染；可在“高级与回退”一键关闭')
-                    additive_overlays.append({'slot': row['slot'], 'name': row['name'], 'action': 'rendered_unproven'})
-                else:
-                    # Never guessed: the slot keeps its native MMD material until the
-                    # user picks a JSON (row['choices']) or confirms keeping it.
-                    row['keep_original'] = True
-                    row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
-                    message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
-                    errors.append(message); slot_errors.append(message)
+                # Never guessed: the slot keeps its native MMD material until the
+                # user picks a JSON (row['choices']) or confirms keeping it.
+                row['keep_original'] = True
+                row['warnings'].append('精确数据绑定证据不足：默认保留MMD原材质（可在映射表手动选择JSON）；详见binding_evidence')
+                message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
+                errors.append(message); slot_errors.append(message)
         alpha_cache = {}
         for row, mat in zip(result['rows'], mats):
             if not row.get('preserve_source_texture') or not row.get('stem'): continue
@@ -765,10 +758,27 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 import logging
                 logging.getLogger(__name__).warning('face_uv_anchor 检测失败，回退默认落区', exc_info=True)
                 result['face_uv_anchor']=None
+        _inherit_additive_overlay(result['rows'])
         result['summary']={'materials':len(mats),'mapped':sum(bool(r['stem']) for r in result['rows']),
                            'unresolved':sum(not r['stem'] for r in result['rows'])}
+        # 仅对使用 PMX 源贴图（preserve_source_texture / keep_original）的槽位做 UV 区域大面积透明检测：
+        # 避免把原版游戏 _D 图数据通道误判为透明，同时精准覆盖维琳娜 腿部皮肤/发+、爱丽丝 髮+ 等整块发黑叠层。
+        uv_alpha_cache = {}
+        for row, mat in zip(result['rows'], mats):
+            if row.get('role') not in {'body', 'wing', 'stocking', 'weapon', 'hair'}:
+                continue
+            if not (row.get('preserve_source_texture') or row.get('keep_original')):
+                continue
+            eff_img = _base_image(mat)
+            stats = slot_uv_alpha_stats(meshes, mat.as_pointer(), eff_img, alpha_cache=uv_alpha_cache)
+            if stats and stats['is_sparse_alpha']:
+                row['transparent_auto'] = True
+                row['sparse_alpha_blend'] = True
+                row['evidence'].append(
+                    '贴图UV区域几乎全透明(alpha<0.1占比%.0f%%，均值%.3f)，自动启用透明混合'
+                    % (stats['frac_cutout'] * 100.0, stats['mean'])
+                )
     finally:
         for im in loaded:
             if bpy.data.images.get(im.name)==im:bpy.data.images.remove(im)
-    _inherit_additive_overlay(result['rows'])
     return result

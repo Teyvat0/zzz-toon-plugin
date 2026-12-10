@@ -281,73 +281,14 @@ from ..core.constants import is_additive_overlay
 from .common import detect_face_uv_anchor
 
 
-def _slot_uv_transparent(meshes, mat_ptr, base_img, max_samples=480):
-    """Sample static image alpha strictly at UV points used by *mat_ptr*.
-
-    Avoids false transparency when an opaque slot (shirt, metal, skin) shares an
-    atlas whose unrelated corner contains transparent lace/stockings/antialiasing.
-    Returns (has_true_alpha, all_empty, range_pair) or None if mesh/image pixels
-    are unavailable (caller falls back to whole-image range).
-    """
-    if np is None or not meshes or base_img is None:
+def _slot_uv_transparent(meshes, mat_ptr, base_img, max_samples=480, alpha_cache=None):
+    """复用 common.slot_uv_alpha_stats 采样槽位 UV 区域 Alpha，返回 (has_true_alpha, all_empty, range_pair)。"""
+    stats = common.slot_uv_alpha_stats(
+        meshes, mat_ptr, base_img, max_samples=max_samples, alpha_cache=alpha_cache,
+    )
+    if stats is None:
         return None
-    w, h = int(getattr(base_img, 'size', (0, 0))[0]), int(getattr(base_img, 'size', (0, 0))[1])
-    ch = int(getattr(base_img, 'channels', 4))
-    if w <= 0 or h <= 0 or ch != 4:
-        return None
-    try:
-        px = base_img.pixels
-        if len(px) != w * h * 4:
-            return None
-    except (AttributeError, RuntimeError, TypeError):
-        return None
-
-    uv_pts = []
-    for ob in meshes:
-        mesh = getattr(ob, 'data', None)
-        if mesh is None or not getattr(mesh, 'polygons', None):
-            continue
-        uv_layer = mesh.uv_layers.active if getattr(mesh, 'uv_layers', None) else None
-        if uv_layer is None and getattr(mesh, 'uv_layers', None) and len(mesh.uv_layers):
-            uv_layer = mesh.uv_layers[0]
-        if uv_layer is None:
-            continue
-        wanted_idx = {
-            idx for idx, m in enumerate(mesh.materials)
-            if m is not None and m.as_pointer() == mat_ptr
-        }
-        if not wanted_idx:
-            continue
-        polys = [p for p in mesh.polygons if p.material_index in wanted_idx]
-        if not polys:
-            continue
-        step = max(1, len(polys) // max_samples)
-        for poly in polys[::step]:
-            us = []
-            vs = []
-            for li in poly.loop_indices:
-                u, v = uv_layer.data[li].uv
-                us.append(float(u))
-                vs.append(float(v))
-            if us:
-                uv_pts.append((sum(us) / len(us), sum(vs) / len(vs)))
-    if not uv_pts:
-        return None
-
-    buf = np.empty(w * h * 4, dtype=np.float32)
-    if hasattr(px, 'foreach_get'):
-        px.foreach_get(buf)
-    else:
-        buf[:] = px
-    alpha_2d = buf[3::4].reshape(h, w)
-    arr_uv = np.asarray(uv_pts, dtype=np.float64)
-    # 采样每个采样点及 ±0.5px，遵循贴图 Repeat 包裹规则
-    xs = np.mod(np.floor(np.mod(arr_uv[:, 0], 1.0) * w).astype(np.int32), w)
-    ys = np.mod(np.floor(np.mod(arr_uv[:, 1], 1.0) * h).astype(np.int32), h)
-    sampled = alpha_2d[ys, xs]
-    lo, hi = float(sampled.min()), float(sampled.max())
-    frac_trans = float((sampled < 0.90).mean())
-    return (frac_trans >= 0.03), (hi < 0.02), [lo, hi]
+    return stats['has_alpha_lt90'], stats['all_empty'], stats['range']
 
 
 def _default_outline(role, *, is_additive_overlay=False, pmx_alpha=1.0):
@@ -442,6 +383,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
     # 将无描边槽降级为 face_decal，避免两套脸部光照叠加冲突。
     has_edged_face = any(item['role'] == 'face' and item['enabled_edge'] for item in raw_info)
     face_ptrs = set()
+    uv_alpha_cache = {}
 
     for item in raw_info:
         role = item['role']
@@ -456,7 +398,11 @@ def plan_pmx(materials, meshes, arm) -> dict:
             '镜片', '鏡片', '玻璃', '透明', '薄纱', 'レンズ', 'ガラス', 'lens', 'glass', 'sheer', 'transparent',
         ))
         ar = item['alpha_range']
-        uv_alpha = _slot_uv_transparent(meshes, item['mat'].as_pointer(), item['base_img'])
+        uv_stats = common.slot_uv_alpha_stats(
+            meshes, item['mat'].as_pointer(), item['base_img'], alpha_cache=uv_alpha_cache,
+        )
+        uv_alpha = (uv_stats['has_alpha_lt90'], uv_stats['all_empty'], uv_stats['range']) if uv_stats is not None else None
+        sparse_alpha = bool(uv_stats and uv_stats['is_sparse_alpha'])
         if uv_alpha is not None:
             tex_has_alpha, tex_all_empty, ar = uv_alpha
         else:
@@ -518,6 +464,7 @@ def plan_pmx(materials, meshes, arm) -> dict:
             'alpha': float(item['pmx_alpha']),
             'transparency': 'AUTO',
             'transparent_auto': transparent_auto,
+            'sparse_alpha_blend': sparse_alpha,
             'cull': 'AUTO',
             'sourceAlpha': float(item['pmx_alpha']),
             'outline': outline,

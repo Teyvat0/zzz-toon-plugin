@@ -34,9 +34,12 @@ class AdditiveOverlayName(unittest.TestCase):
 class AdditiveWiring(unittest.TestCase):
     def test_json_path_marks_additive_overlay(self):
         source = (ROOT / 'zzz_mmd_toon/shader/materials.py').read_text(encoding='utf-8')
-        self.assertIn('toon_surface.is_additive_overlay(name)', source)
+        self.assertIn('toon_surface.is_additive_overlay(overlay_name)', source)
         self.assertIn('Additive overlay slot', source)
         self.assertIn('shadow_method = "NONE"', source)
+        app_src = (ROOT / 'zzz_mmd_toon/application.py').read_text(encoding='utf-8')
+        self.assertIn("source_name=row.get('name')", app_src)
+        self.assertIn("sparse_alpha=bool(row.get('sparse_alpha_blend'))", app_src)
 
     def test_pmx_path_marks_additive_overlay(self):
         source = (ROOT / 'zzz_mmd_toon/shader/pmx_materials.py').read_text(encoding='utf-8')

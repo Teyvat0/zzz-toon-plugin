@@ -518,7 +518,8 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                    color_override=None, alpha_override=None, texture_overrides=None,
                    transparent=False, *, face_sdf_override=None,
                    math_face_sdf: bool = False, face_uv_anchor=None,
-                   source_albedo: bool = False) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
+                   source_albedo: bool = False, source_name: str | None = None,
+                   sparse_alpha: bool = False) -> tuple[bpy.types.Material, bpy.types.Material, dict]:
     """Build a fresh surface/outline pair from an exact JSON stem and role.
 
     ``color_override`` is display sRGB RGB(A); alpha_override is linear [0, 1].
@@ -696,9 +697,15 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         elif role in {"eye", "eye_highlight"}:
             tex["eye_color"] = _texture(tree, md, "_EyeColorMap", "sRGB", uv, diagnostics,
                                         paths, new_images, (-1100, -250))
-        transparent = bool(transparent) and role in _BODY_ROLES and role != "hair"
+        transparent = bool(transparent) and role in _BODY_ROLES
+        overlay_name = source_name if source_name is not None else name
+        # 仅当 '+' 叠层贴图本身大面积透明（或直接传 '+' 构造名做测试调用）时启用 Additive Mode；
+        # 绝不对不透明本体 '+' 槽（如挽昼 体肌+、克拉蕾 面具+）误开自发光加算导致过曝。
+        plus_additive = toon_surface.is_additive_overlay(overlay_name) and (
+            bool(sparse_alpha) or source_name is None
+        )
         is_additive = ((role == "fx" and float(md.get("_DstBlend", 0.0) or 0.0) == 1.0)
-                       or toon_surface.is_additive_overlay(name))
+                       or plus_additive)
         toon_surface.wire(
             tree, core, maps, role, tex, p, color, alpha, caps,
             transparent=(transparent or role == "fx"),
@@ -720,9 +727,21 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
             if role != "fx":
                 diagnostics["limits"].append(
                     "Additive overlay slot (trailing '+' in the PMX material name): rendered through "
-                    "Additive Mode with BLEND, no shadow, no painted-alpha opacity."
+                    "Additive Mode with BLEND, no shadow, painted-alpha opacity."
                 )
-        if transparent:
+        elif transparent and sparse_alpha:
+            # 几乎全透明贴图槽在 Blender 5.3 下必须走 BLEND(BLENDED)，否则 LightAccumulation
+            # 在 DITHERED 管线里会把 Alpha=0 的透明重合区域渲染成黑色不透明块。
+            backend.apply_surface_render_state(surface, "BLEND", surface.use_backface_culling, screen_refraction=False)
+            if hasattr(surface, "use_transparent_shadow"):
+                surface.use_transparent_shadow = False
+            if hasattr(surface, "shadow_method"):
+                surface.shadow_method = "NONE"
+            diagnostics["limits"].append(
+                "Sparse-alpha transparent slot: opacity = live material Alpha x painted D.alpha "
+                "(Mix of Transparent BSDF and the toon surface, BLEND); no refraction."
+            )
+        elif transparent:
             diagnostics["limits"].append(
                 "Transparent slot: opacity = live material Alpha x painted D.alpha "
                 "(Mix of Transparent BSDF and the toon surface, HASHED); no refraction."

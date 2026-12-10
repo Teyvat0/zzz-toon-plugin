@@ -250,6 +250,101 @@ def _alpha_range(image):
         return None
 
 
+CUTOUT_ALPHA_VALUE = 0.10          # 低于该阈值视为真正透明抠图像素（排除游戏数据通道的高值）
+CUTOUT_ALPHA_MIN_FRACTION = 0.05   # UV 落区内透明像素占比达到该阈值即视为含透明抠图
+SPARSE_ALPHA_MIN_FRACTION = 0.80   # 贴图 UV 落区内几乎全透明（>=80% 透明）时，必须在 5.3 走 BLENDED 防发黑
+
+
+def slot_uv_alpha_stats(meshes, mat_ptr, base_img, *, max_samples=480, alpha_cache=None):
+    """在槽位实际使用的 UV 采样点上统计静态贴图的 Alpha 分布。
+
+    只采样 mat_ptr 对应多边形的 UV 中心，避免不透明槽位因共享图集无关角落的
+    透明区域而误触发透明。返回统计字典；若网格/像素不可用则返回 None。
+    """
+    if np is None or not meshes or base_img is None:
+        return None
+    w = int(getattr(base_img, 'size', (0, 0))[0])
+    h = int(getattr(base_img, 'size', (0, 0))[1])
+    ch = int(getattr(base_img, 'channels', 4))
+    if w <= 0 or h <= 0 or ch != 4:
+        return None
+
+    alpha_2d = None
+    cache_key = base_img.as_pointer() if hasattr(base_img, 'as_pointer') else id(base_img)
+    if alpha_cache is not None and cache_key in alpha_cache:
+        alpha_2d = alpha_cache[cache_key]
+    if alpha_2d is None:
+        try:
+            px = base_img.pixels
+            if len(px) != w * h * 4:
+                return None
+            buf = np.empty(w * h * 4, dtype=np.float32)
+            if hasattr(px, 'foreach_get'):
+                px.foreach_get(buf)
+            else:
+                buf[:] = px
+            alpha_2d = buf[3::4].reshape(h, w)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+        if alpha_cache is not None:
+            alpha_cache[cache_key] = alpha_2d
+
+    uv_pts = []
+    for ob in meshes:
+        mesh = getattr(ob, 'data', None)
+        if mesh is None or not getattr(mesh, 'polygons', None):
+            continue
+        uv_layers = getattr(mesh, 'uv_layers', None)
+        uv_layer = getattr(uv_layers, 'active', None) if uv_layers else None
+        if uv_layer is None and uv_layers and len(uv_layers):
+            uv_layer = uv_layers[0]
+        if uv_layer is None:
+            continue
+        wanted_idx = {
+            idx for idx, m in enumerate(mesh.materials)
+            if m is not None and m.as_pointer() == mat_ptr
+        }
+        if not wanted_idx:
+            continue
+        polys = [p for p in mesh.polygons if getattr(p, 'material_index', None) in wanted_idx]
+        if not polys:
+            continue
+        step = max(1, len(polys) // max_samples)
+        for poly in polys[::step]:
+            loop_indices = getattr(poly, 'loop_indices', None)
+            if not loop_indices:
+                continue
+            us = []
+            vs = []
+            for li in loop_indices:
+                u, v = uv_layer.data[li].uv
+                us.append(float(u))
+                vs.append(float(v))
+            if us:
+                uv_pts.append((sum(us) / len(us), sum(vs) / len(vs)))
+    if not uv_pts:
+        return None
+
+    arr_uv = np.asarray(uv_pts, dtype=np.float64)
+    xs = np.mod(np.floor(np.mod(arr_uv[:, 0], 1.0) * w).astype(np.int32), w)
+    ys = np.mod(np.floor(np.mod(arr_uv[:, 1], 1.0) * h).astype(np.int32), h)
+    sampled = alpha_2d[ys, xs]
+    lo, hi = float(sampled.min()), float(sampled.max())
+    mean = float(sampled.mean())
+    frac_lt90 = float((sampled < 0.90).mean())
+    frac_cutout = float((sampled < CUTOUT_ALPHA_VALUE).mean())
+    return {
+        'has_alpha_lt90': frac_lt90 >= 0.03,
+        'has_cutout_alpha': frac_cutout >= CUTOUT_ALPHA_MIN_FRACTION,
+        'is_sparse_alpha': frac_cutout >= SPARSE_ALPHA_MIN_FRACTION or (hi < 0.02),
+        'all_empty': hi < 0.02,
+        'range': [lo, hi],
+        'mean': mean,
+        'frac_lt90': frac_lt90,
+        'frac_cutout': frac_cutout,
+    }
+
+
 def _distance(a, b):
     if not a or not b:
         return math.inf
@@ -275,9 +370,10 @@ def detect_face_uv_anchor(meshes, face_mat_pointers):
         mesh = getattr(ob, 'data', None)
         if mesh is None or not getattr(mesh, 'polygons', None):
             continue
-        uv_layer = mesh.uv_layers.active if getattr(mesh, 'uv_layers', None) else None
-        if uv_layer is None and getattr(mesh, 'uv_layers', None) and len(mesh.uv_layers):
-            uv_layer = mesh.uv_layers[0]
+        uv_layers = getattr(mesh, 'uv_layers', None)
+        uv_layer = getattr(uv_layers, 'active', None) if uv_layers else None
+        if uv_layer is None and uv_layers and len(uv_layers):
+            uv_layer = uv_layers[0]
         if uv_layer is None:
             continue
         mats = mesh.materials

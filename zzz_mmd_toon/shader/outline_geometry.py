@@ -45,7 +45,7 @@ def _small_islands(nodes, links, frame):
     return small.outputs[0]
 
 
-def attach(ob, slot_specs, light_group, owner):
+def attach(ob, slot_specs, light_group, owner, camera=None):
     tree = bpy.data.node_groups.new('ZZZ_PerFace_' + ob.name, 'GeometryNodeTree')
     tree['zzz_owner'] = owner
     tree['zzz_outline_policy'] = 'per original face material index; same material/live Morph alpha'
@@ -72,10 +72,12 @@ def attach(ob, slot_specs, light_group, owner):
     join = nodes.new('GeometryNodeJoinGeometry'); links.new(original, join.inputs['Geometry'])
     material_index = nodes.new('GeometryNodeInputMaterialIndex')
     pos = nodes.new('GeometryNodeInputPosition')
-    camera = nodes.new('GeometryNodeObjectInfo'); camera.transform_space = 'RELATIVE'
-    camera.inputs['Object'].default_value = bpy.context.scene.camera
+    cam_obj = camera or getattr(bpy.context.scene, 'camera', None)
+    camera_node = nodes.new('GeometryNodeObjectInfo'); camera_node.transform_space = 'RELATIVE'
+    if cam_obj is not None:
+        camera_node.inputs['Object'].default_value = cam_obj
     distance = nodes.new('ShaderNodeVectorMath'); distance.operation = 'DISTANCE'
-    links.new(pos.outputs['Position'], distance.inputs[0]); links.new(camera.outputs['Location'], distance.inputs[1])
+    links.new(pos.outputs['Position'], distance.inputs[0]); links.new(camera_node.outputs['Location'], distance.inputs[1])
     frame = nodes.new('ShaderNodeMath'); frame.operation = 'MULTIPLY'   # world size of the whole frame at this vertex
     links.new(distance.outputs['Value'], frame.inputs[0]); links.new(src.outputs['Frame Scale'], frame.inputs[1])
     scaled_frame = nodes.new('ShaderNodeMath'); scaled_frame.operation = 'MULTIPLY'
@@ -114,7 +116,8 @@ def attach(ob, slot_specs, light_group, owner):
                         'width': float(spec['width']), 'role': spec['role'], 'live_alpha': True})
     links.new(join.outputs['Geometry'], out.inputs['Geometry'])
     mod = ob.modifiers.new('仿ZZZ渲染_逐面描边与灯光', 'NODES'); mod.node_group = tree
-    _drive(ob, mod, tree, bpy.context.scene.camera)
+    if cam_obj is not None and getattr(cam_obj, 'data', None) is not None:
+        _drive(ob, mod, tree, cam_obj)
     ob['zzz_outline'] = bool(emitted)
     return {'source_mesh_unchanged': True, 'source_material_slots_unchanged': True,
             'shell_attribute': SHELL_ATTRIBUTE, 'slots': emitted,

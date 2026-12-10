@@ -56,7 +56,7 @@ class Goo44Backend:
             mat.blend_method = blend_method
             applied = mat.blend_method
         elif hasattr(mat, 'surface_render_method'):
-            mat.surface_render_method = 'BLENDED' if blend_method == 'BLEND' else 'DITHERED'
+            mat.surface_render_method = 'BLENDED' if blend_method in ('BLEND', 'BLENDED') else 'DITHERED'
             applied = mat.surface_render_method
         else:
             applied = str(blend_method)

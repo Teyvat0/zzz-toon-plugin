@@ -400,7 +400,7 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
                 return False
             try:
                 src_vals = values[d_ids]
-                if typ == 'INT16_2D' and hasattr(me, 'normals_split_custom_set'):
+                if name == 'custom_normal' and typ == 'INT16_2D' and hasattr(me, 'normals_split_custom_set'):
                     # custom_normal 是八面体量化的 2×int16，不能直接当 3 分量用；
                     # 用拆分前捕获的逐角实际法线回写，量化误差只会落在 0.05° 内。
                     src_normals = normals3[d_ids] if normals3 is not None else None
@@ -422,6 +422,8 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
                 attr.data.foreach_set(field, flat)
                 return True
             except Exception:
+                import logging
+                logging.getLogger(__name__).warning('回写拆分后角属性失败: %s (%s/%s)', name, domain, typ, exc_info=True)
                 return False
         for name,(domain,typ,values) in attrs.items():
             old_domain,old_typ,old_values=r['attributes'][name]

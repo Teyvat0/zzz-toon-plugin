@@ -86,7 +86,7 @@ def set_main_light(gn, light):
         owner = gn.get('zzz_owner')
         for sc in bpy.data.scenes:
             if not owner or sc.get('zzz_owner') == owner:
-                light_rig.sync_shadow_sun_target(sc, light)
+                light_rig.sync_shadow_sun_target(sc, light, previous_sun=previous)
     except Exception:
         # 阴影太阳同步失败不应阻止换主光，但必须留痕，否则阴影方向与主光不一致时无从排查
         _log.warning('阴影太阳未能同步到新主光 %s', getattr(light, 'name', light), exc_info=True)

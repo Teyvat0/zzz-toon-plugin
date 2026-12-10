@@ -332,7 +332,7 @@ def _existing(context, root, resource_dir, outline_scale, *, mode=None):
         raise RuntimeError('资源目录已改变，请文件回退再配置')
     if abs(float(outline_scale)-data['outline_scale']) > 1e-6:
         raise RuntimeError('描边参数改变，请文件回退重新配置，不重复叠加')
-    if 'chrome_hsv' in data and any(abs(float(a)-float(b)) > 1e-6 for a, b in zip(data['chrome_hsv'], _chrome_hsv(bpy.context))):
+    if 'chrome_hsv' in data and any(abs(float(a)-float(b)) > 1e-6 for a, b in zip(data['chrome_hsv'], _chrome_hsv(context))):
         raise RuntimeError('镀铬金色参数改变，请文件回退重新配置')
     for path, expected in data['resource_hashes'].items():
         if not Path(path).is_file() or validation.file_hash(path) != expected:
@@ -384,10 +384,10 @@ def _preflight_meshes(context, root, arm, meshes):
 
 
 def _apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
-           *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0):
+           *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0, camera=None):
     from .application import apply
     return apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
-                 mode=mode, face_uv_anchor=face_uv_anchor, model_scale=model_scale)
+                 mode=mode, face_uv_anchor=face_uv_anchor, model_scale=model_scale, camera=camera)
 
 
 def _render(scene, output, samples, resolution, *, aspect_ratio=None):
@@ -425,7 +425,7 @@ def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=No
 def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution,
                 eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
                 stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
-                stage_options=None):
+                stage_options=None, chrome_hsv=None, show_unproven_overlays=None):
     if not hasattr(scene,'zzz_toon'):return
     settings=scene.zzz_toon
     ui_hooks.set_populating(True)
@@ -433,6 +433,15 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
         settings.no_resource_mode = (mode == 'PMX_STYLIZED')
         settings.resource_dir,settings.output_dir=directory,str(output)
         settings.outline_scale,settings.samples,settings.resolution=outline_scale,samples,resolution
+        if chrome_hsv is not None and len(chrome_hsv) == 3:
+            if hasattr(settings, 'chrome_hue'):
+                settings.chrome_hue = float(chrome_hsv[0])
+            if hasattr(settings, 'chrome_sat'):
+                settings.chrome_sat = float(chrome_hsv[1])
+            if hasattr(settings, 'chrome_val'):
+                settings.chrome_val = float(chrome_hsv[2])
+        if show_unproven_overlays is not None and hasattr(settings, 'show_unproven_overlays'):
+            settings.show_unproven_overlays = bool(show_unproven_overlays)
         if eye_opacity is not None:
             settings.eye_opacity = float(eye_opacity)
         if brow_opacity is not None:
@@ -551,7 +560,6 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                             raise RuntimeError('原生ID初始化后的Morph数值目标冲突；请使用00回退点')
                         offset.material_id=record['after']
         transaction.material_save_state()
-        material_targets = validation.digest(validation.material_targets(root))
         _phase(source_scene,root,'preparing')
         _progress(context,25,'按材质原生拆分网格')
         parts,prep=mmd_adapter.prepare_universal(context,rig,root,arm,meshes,owner)
@@ -586,9 +594,11 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                     face_ptrs = {source_materials[s].as_pointer() for s in math_slots if 0 <= s < len(source_materials)}
                     face_uv_anchor = pmx_classify.detect_face_uv_anchor(list(parts.values()), face_ptrs)
                 except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning('face_uv_anchor 二次检测失败，回退默认落区', exc_info=True)
                     face_uv_anchor = None
         _progress(context,60,'构建游戏材质与描边')
-        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale)
+        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'])
         # 核心组可能被复用，模块常量此时不生效；构建后就地改写镀铬 HSV 节点。
         from .shader import toon_surface as _toon_surface
         _toon_surface.apply_chrome_hsv(*chrome_hsv)
@@ -611,7 +621,9 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
               'checkpoint':cp['path'],'chrome_hsv':list(chrome_hsv),'compositor':validation.digest(validation.graph_state(queries.scene_compositor_tree(scene))),
               'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options)
+        src_settings = getattr(source_scene, 'zzz_toon', None)
+        src_show_overlays = getattr(src_settings, 'show_unproven_overlays', None) if src_settings is not None else None
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays)
         stage_opts = dict(stage_options or {})
         if stage_preset is not None or floor_collider is not None:
             chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET
@@ -638,17 +650,23 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                 vmd_camera_yield=bool(stage_opts.get('vmd_camera_yield', False)),
             )
         rp_req = stage_opts.get('render_preset')
+        eff_samples = int(samples)
+        eff_resolution = int(resolution)
         if rp_req in {'PREVIEW', 'DANCE_60FPS'}:
             report['render_preset'] = stage.apply_render_preset(
                 scene, rp_req,
                 aspect_ratio=aspect_ratio,
                 video_format=stage_opts.get('video_format', stage_presets.DEFAULT_VIDEO_FORMAT),
             )
-        scene.eevee.taa_render_samples=int(samples);scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
+            eff_samples = int(getattr(scene.eevee, 'taa_render_samples', eff_samples))
+            eff_resolution = max(int(scene.render.resolution_x), int(scene.render.resolution_y))
+        else:
+            scene.eevee.taa_render_samples=eff_samples
+        scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
         _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)
         if render:_progress(context,92,'渲染中')
-        report['image']=_render_checked(scene,root,output,samples,resolution,aspect_ratio=aspect_ratio) if render else None
+        report['image']=_render_checked(scene,root,output,eff_samples,eff_resolution,aspect_ratio=aspect_ratio) if render else None
         report['status']='pass_configured_rendered' if render else 'pass_configured';transaction.write_json(output/'配置验证报告.json',report)
         return report
     except Exception as exc:

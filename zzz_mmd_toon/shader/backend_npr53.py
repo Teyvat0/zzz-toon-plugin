@@ -55,7 +55,7 @@ class NPR53Backend:
         """Blender 5.3 优先使用 surface_render_method，同时兼容旧 blend_method 属性。"""
         mat.use_backface_culling = bool(backface_culling)
         if hasattr(mat, 'surface_render_method'):
-            mat.surface_render_method = 'BLENDED' if blend_method == 'BLEND' else 'DITHERED'
+            mat.surface_render_method = 'BLENDED' if blend_method in ('BLEND', 'BLENDED') else 'DITHERED'
             applied = mat.surface_render_method
         elif hasattr(mat, 'blend_method'):
             mat.blend_method = blend_method

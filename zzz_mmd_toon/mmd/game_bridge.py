@@ -148,7 +148,7 @@ def _mask_aovs(tree, surface_factor, only=None):
                 tree.links.new(surface_factor, mul.inputs[1]); tree.links.new(mul.outputs[0], socket)
 
 
-def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True, emissive_from_base=False, cull='AUTO'):
+def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True, emissive_from_base=False, cull='AUTO', blend_mode='HASHED'):
     """Commit only predecoded/prehashed inputs; restore local original links on error."""
     if source.get('zzz_owner'):
         raise RuntimeError('原材质已有渲染挂接: ' + source.name)
@@ -297,14 +297,20 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         for link in list(out.inputs['Surface'].links): tree.links.remove(link)
         tree.links.new(wrapper.outputs['Shader'], out.inputs['Surface'])
         raster = culling_policy(source, surface, role=role, preserve_source_texture=preserve_source_texture, override=cull)
-        shader_backend.apply_surface_render_state(source, 'HASHED', raster['enabled'])
+        target_blend = 'BLEND' if blend_mode in ('BLEND', 'BLENDED') else 'HASHED'
+        shader_backend.apply_surface_render_state(source, target_blend, raster['enabled'])
+        if target_blend == 'BLEND':
+            if hasattr(source, 'use_transparent_shadow') and hasattr(surface, 'use_transparent_shadow'):
+                source.use_transparent_shadow = bool(surface.use_transparent_shadow)
+            if hasattr(source, 'shadow_method') and hasattr(surface, 'shadow_method'):
+                source.shadow_method = surface.shadow_method
         source['zzz_render_policy'] = RENDER_POLICY
         source['zzz_owner'] = owner; source['zzz_owned'] = True; source['zzz_game_bridge'] = True
         source['zzz_generic'] = False; source['preview_role'] = role
         source['zzz_native_tree_ref'] = owned_native; source['zzz_native_baseline_diffuse'] = list(baseline)
         return {'original_material_id_preserved': True, 'native_morph_inputs_live': True,
                 'outline_same_material_live_alpha': True, 'shell_aovs_suppressed': True,
-                'baseline_diffuse': list(baseline), 'state': 'HASHED', 'render_policy': RENDER_POLICY,
+                'baseline_diffuse': list(baseline), 'state': target_blend, 'render_policy': RENDER_POLICY,
                 'culling': raster, 'eye_shadow_transmittance': is_shadow,
                 'eye_shadow_tint_input': EYE_SHADOW_TINT_SOCKET if is_shadow else None,
                 'limits': ['Diffuse Color and Alpha Morphs bridged; full ambient/specular/sphere equivalence is not certified.',

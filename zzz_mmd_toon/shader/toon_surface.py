@@ -290,7 +290,7 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
     am.inputs[1].default_value = 1.0
     if dom == 2 and role != 'eye_shadow' and tex.get('main'):   # eyes: live alpha x painted alpha
         g.L(tex['main'].outputs['Alpha'], am.inputs[1])
-    elif transparent and tex.get('main'):   # glass: live alpha x painted alpha, same chain as eyes
+    elif (transparent or additive) and tex.get('main'):   # transparent / additive: live alpha x painted alpha
         g.L(tex['main'].outputs['Alpha'], am.inputs[1])
     g.L(am.outputs[0], core.inputs['Alpha'])
     # Only Domain 3 (body/hair/wing) feeds tangent-space lightmap & data into Maps
@@ -352,10 +352,14 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
         core.inputs['Chrome'].default_value = 1.15
         core.inputs['Metal Diffuse Darken'].default_value = 0.94
         if not tex.get('data'):
-            core.inputs['Metal'].default_value = 0.85
-            core.inputs['Spec Mask'].default_value = 0.85
-            core.inputs['Glossiness'].default_value = 0.80
-            core.inputs['Spec Soft'].default_value = 0.06
+            # 无 _OtherDataTex 时必须先断开上面默认连入的 Maps 输出，否则 default_value 会被连线 0.0 覆盖
+            for sock_name, val in (('Metal', 0.85), ('Spec Mask', 0.85), ('Spec Soft', 0.06)):
+                sock = core.inputs[sock_name]
+                for lnk in list(sock.links):
+                    tree.links.remove(lnk)
+                sock.default_value = val
+            if not tex.get('data2'):
+                core.inputs['Glossiness'].default_value = 0.80
     elif role == 'fx':
         if tex.get('main') and not am.inputs[1].is_linked:
             g.L(tex['main'].outputs['Alpha'], am.inputs[1])

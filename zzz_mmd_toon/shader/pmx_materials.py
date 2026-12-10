@@ -516,18 +516,18 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
     domain = ROLE_DOMAIN[role]
     transparent = _is_transparent(row) and role in _BODY_ROLES
 
-    # 决定哪些角色/槽位采信源贴图 Alpha（防止身体 rgb/脏 alpha 误透明，同时保透明件/眼/贴花/抠图发梢/FX）
-    use_source_alpha = bool(
-        role in {'eye', 'eyebrow', 'face_decal', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
-        or transparent
-        or (role == 'hair' and bool(row.get('transparent_auto')))
-    )
+    # 决定哪些角色/槽位采信源贴图 Alpha（防止身体 rgb/脏 alpha 误透明，同时保透明件/眼/贴花/抠图发梢/FX/+叠层）
     is_additive_slot = bool(
         (role == 'fx' and row.get('fx_additive', True))
         or toon_surface.is_additive_overlay(row.get('name', ''))
         or (row.get('role') in {'body', 'wing', 'hair'} and (
             row.get('alpha_range') and row['alpha_range'][1] <= 0.45
         ))
+    )
+    use_source_alpha = bool(
+        role in {'eye', 'eyebrow', 'face_decal', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
+        or transparent
+        or is_additive_slot
     )
 
     created = []
@@ -752,14 +752,15 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             blend_mode = 'OPAQUE'
         elif is_additive_slot:
             blend_mode = 'BLEND'
-        elif role in _BLEND_DOUBLE_ROLES:
+        elif role in _BLEND_DOUBLE_ROLES or transparent:
             blend_mode = 'BLEND'
         else:
             blend_mode = 'HASHED'
         backend.apply_surface_render_state(surface, blend_mode, cull_flag, screen_refraction=False)
+        no_shadow = bool(role == 'fx' or is_additive_slot or transparent)
         if hasattr(surface, 'use_transparent_shadow'):
-            surface.use_transparent_shadow = (role != 'fx' and not is_additive_slot)
-        if (role == 'fx' or is_additive_slot) and hasattr(surface, 'shadow_method'):
+            surface.use_transparent_shadow = not no_shadow
+        if no_shadow and hasattr(surface, 'shadow_method'):
             surface.shadow_method = 'NONE'
 
         # 描边构造材质
@@ -806,6 +807,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             'use_source_alpha': use_source_alpha,
             'emissive_from_base': bool(preset.get('emissive_from_base', False)),
             'transparent': transparent,
+            'additive': is_additive_slot,
             'surface': surface.name,
             'outline': outline.name,
             'custom_sdf_path': custom_sdf_path if face_mode_used == 'CUSTOM_SDF' else '',

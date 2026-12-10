@@ -22,7 +22,7 @@ def choose(row, stem):
     if offered is None:
         raise RuntimeError('%02d %s: 所选JSON「%s」缺少该材质域必需贴图，或不在资源目录中' % (row['slot'], row['name'], stem))
     row.update(stem=stem, keep_original=False, texture_overrides=dict(offered['texture_overrides']),
-               preserve_source_texture=False, confidence=.5,
+               preserve_source_texture=is_additive_overlay(row.get('name')), confidence=.5,
                math_face_sdf=bool(offered.get('math_face_sdf')),
                builtin_face_sdf=offered.get('builtin_face_sdf', ''))
     row.pop('json_path', None)

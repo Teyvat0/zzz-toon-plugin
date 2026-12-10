@@ -29,18 +29,19 @@ class ZZZ_UL_mapping(bpy.types.UIList):
         left.label(text='%02d  %s' % (item.slot, item.source_name), icon=_row_icon(item))
         if pending(item):
             right.label(text='未映射')
-        elif item.keep_original:
-            right.label(text='保留MMD原材质 · 法线已自动修正' if item.reversed_normals else '保留MMD原材质')
-        elif item.backend == 'PMX_STYLIZED':
-            right.label(text=ui_text.pmx_row_label(item.role, item.pmx_preset))
-            if ui_text.is_transparent(item.transparency, item.transparent_auto):
-                right.label(text='透明')
         else:
             if is_additive_overlay(item.source_name):
                 right.prop(item, 'render_overlay', text='')
-            right.label(text=ui_text.short_stem(item.stem))
-            if ui_text.is_transparent(item.transparency, item.transparent_auto):
-                right.label(text='透明')
+            if item.keep_original:
+                right.label(text='保留MMD原材质 · 法线已自动修正' if item.reversed_normals else '保留MMD原材质')
+            elif item.backend == 'PMX_STYLIZED':
+                right.label(text=ui_text.pmx_row_label(item.role, item.pmx_preset))
+                if ui_text.is_transparent(item.transparency, item.transparent_auto):
+                    right.label(text='透明')
+            else:
+                right.label(text=ui_text.short_stem(item.stem))
+                if ui_text.is_transparent(item.transparency, item.transparent_auto):
+                    right.label(text='透明')
 
 class ZZZ_PT_mapping(bpy.types.Panel):
     bl_label = '材质映射'
@@ -98,7 +99,7 @@ class ZZZ_PT_mapping(bpy.types.Panel):
         if not row.keep_original:
             col.label(text='背面剔除')
             col.row(align=True).prop(row, 'cull', expand=True)
-            if row.role in ('body', 'wing', 'stocking', 'weapon', 'fx'):
+            if row.role in ('body', 'hair', 'wing', 'stocking', 'weapon', 'fx'):
                 col.label(text='透明材质')
                 col.row(align=True).prop(row, 'transparency', expand=True)
         for message in (row.warning_text.splitlines() if row.warning_text else ())[:2]:
@@ -128,7 +129,7 @@ def _draw_row_diagnostics(box, context, row):
 def _draw_eye_shadow_tint(box, context, row):
     try:
         _, _, _, _, meshes = mmd_adapter.selected(context)
-        part = next((ob for ob in meshes if int(ob.get('zzz_slot', -1)) == row.slot), None)
+        part = next((ob for ob in meshes if int(ob.get('zzz_source_slot', ob.get('zzz_slot', -1))) == row.slot), None)
         material = next((mat for mat in part.data.materials if mat and mat.get('zzz_source_slot') == row.slot), None) if part else None
         socket = game_bridge.eye_shadow_tint_input(material) if material else None
         if socket is not None:

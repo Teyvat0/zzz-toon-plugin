@@ -61,7 +61,8 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             if _lc.collection == overlay_col:
                 _lc.exclude = True
                 break
-    _settings = getattr(scene, 'zzz_toon', None)
+    _src_settings = getattr(source_scene, 'zzz_toon', None) if source_scene is not None else None
+    _settings = _src_settings if (_src_settings is not None and hasattr(_src_settings, 'show_unproven_overlays')) else getattr(scene, 'zzz_toon', None)
     if _settings is not None and not getattr(_settings, 'show_unproven_overlays', True):
         overlay_col.hide_render = True
     effect_parts=[]

@@ -11,10 +11,10 @@ from . import toon_build, toon_build_npr53, toon_maps
 
 from ..core.constants import ADDITIVE_OVERLAY_MARK, is_additive_overlay  # noqa: F401  (re-exported)
 
-VERSION = '15'
+VERSION = '16'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
-HAIR_SPEC, HAIR_SATURATION = 0.16, 1.00
+HAIR_SPEC, HAIR_SATURATION = 0.24, 1.00
 FACE_GLOW, FACE_TERMINATOR = 0.3, (1.0, 0.78, 0.70, 1.0)
 STOPS = (0.0, 0.2, 0.4, 0.6, 0.8)   # floor(clamp(R*5, 0, 4)) = 0..4 -> id = 4 - f
 

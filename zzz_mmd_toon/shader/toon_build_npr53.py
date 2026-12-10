@@ -590,8 +590,8 @@ def _build_specular(suffix, reuse_existing):
     sphere = g.math('SUBTRACT', 1.0, g.math('DIVIDE', g.math('SUBTRACT', dist, rng), fade), clamp=True)
     sphere_on = g.math('GREATER_THAN', gi_s.outputs['Head Sphere'], 1e-4)
     hair_on = g.math('GREATER_THAN', gi_s.outputs['Hair Spec'], 0.001, label='Hair Model Active')
-    # 保留约 38% 发丝细节法线（_LightTex），使丝带高光沿发束产生自然锯齿而非光滑塑料条
-    sphere_fac = g.math('MULTIPLY', g.math('MULTIPLY', sphere, sphere_on), g.math('MULTIPLY', hair_on, 0.62), label='Head Sphere Weight')
+    # 只保留约 58% 发丝细节法线（_LightTex），使丝带高光沿发束产生自然锯齿而非光滑塑料条
+    sphere_fac = g.math('MULTIPLY', g.math('MULTIPLY', sphere, sphere_on), g.math('MULTIPLY', hair_on, 0.42), label='Head Sphere Weight')
     ns = g.vmath('NORMALIZE', g.mix(sphere_fac, gi_s.outputs['Normal'], dhn, kind='VECTOR', label='Spec Normal')).outputs[0]
 
     g.parent_frame = fr_glo
@@ -614,7 +614,8 @@ def _build_specular(suffix, reuse_existing):
     H = g.vmath('NORMALIZE', g.vmath('ADD', gi_h.outputs['Light Dir'], geo.outputs['Incoming']).outputs[0], label='Half Vector').outputs[0]
     nl = g.vmath('DOT_PRODUCT', ns, gi_h.outputs['Light Dir']).outputs['Value']
     nh = g.vmath('DOT_PRODUCT', ns, H).outputs['Value']
-    # Kajiya-Kay 头发丝带高光（天使环）：沿头垂方向构造发丝切线，叠加 Spec Mask 微扰并做发色自适应染色
+    # Kajiya-Kay 头发丝带高光（天使环）：沿头垂方向构造发丝切线，叠加 Spec Mask 微扰。
+    # 深发安全：切线退化点做极点衰减，高光色只由发色乘性提亮，绝不混入白色底光。
     up_dot_n = g.vmath('DOT_PRODUCT', (0.0, 0.0, 1.0), ns, label='Up · N').outputs['Value']
     t_proj = g.vmath('SUBTRACT', (0.0, 0.0, 1.0), g.vmath('SCALE', ns, up_dot_n).outputs[0], label='Hair Tangent Raw').outputs[0]
     t_safe = g.vmath('ADD', t_proj, (0.0, 0.001, 0.0)).outputs[0]
@@ -623,33 +624,48 @@ def _build_specular(suffix, reuse_existing):
     t_bent = g.vmath('NORMALIZE', g.vmath('ADD', t_unit, g.vmath('SCALE', ns, t_shift).outputs[0]).outputs[0], label='Shifted Hair Tangent').outputs[0]
     tdh = g.vmath('DOT_PRODUCT', t_bent, H, label='T · H').outputs['Value']
     sin_th = g.math('SQRT', g.math('MAXIMUM', g.math('SUBTRACT', 1.0, g.math('MULTIPLY', tdh, tdh)), 0.0), label='sin(T, H)')
-    # 主窄丝带（精致天使环）+ 轻柔丝绸光晕，受正侧受光与正向 N·H 门控，避开眼透且不生硬
+    # 主窄丝带：指数 36→56、下限 0.32→0.45，让天使环收成一道干净的弧而不是大片半透明灰
     band_sharp = g.smooth(
-        g.math('POWER', sin_th, 36.0, label='Ribbon Core Power'),
-        0.32,
-        g.math('MULTIPLY_ADD', gi_h.outputs['Hair Soft'], 0.62, 0.36),
+        g.math('POWER', sin_th, 56.0, label='Ribbon Core Power'),
+        0.45,
+        g.math('MULTIPLY_ADD', gi_h.outputs['Hair Soft'], 0.30, 0.62),
         label='Hair Ribbon Band',
     )
-    band_soft = g.math('MULTIPLY', g.math('POWER', sin_th, 10.0), 0.10, label='Hair Silk Sheen')
+    # 次级丝绸光晕：系数 0.10→0.02、指数 10→28，只留一丝过渡，杜绝雾白糊面
+    band_soft = g.math('MULTIPLY', g.math('POWER', sin_th, 28.0), 0.02, label='Hair Silk Sheen')
+    # 头顶极点衰减：法线朝上（俯视头顶、狐耳顶面）时切线退化，按 |Up·N| 直接淡出，只在侧面发束弧面留环
+    pole_fade = g.math(
+        'SUBTRACT', 1.0,
+        g.smooth(g.math('ABSOLUTE', up_dot_n, label='|Up · N|'), 0.62, 0.90),
+        label='Hair Top Pole Fade',
+    )
     lit_gate = g.smooth(nl, 0.0, 0.38, label='Hair Lit Gate')
-    nh_gate = g.smooth(nh, 0.28, 0.65, label='Hair Front-Facing Gate')
+    nh_gate = g.smooth(nh, 0.35, 0.75, label='Hair Front-Facing Gate')
     mask_boost = g.math('MULTIPLY_ADD', gi_h.outputs['Spec Mask'], 0.35, 1.0, label='Strand Detail Boost')
+    # 分缕切分：沿副切线方向做低频起伏，把连续长条打碎成有锯齿、有分缕感的发束高光
+    hair_binorm = g.vmath('CROSS_PRODUCT', ns, t_bent, label='Hair Binormal').outputs[0]
+    strand_coord = g.vmath('DOT_PRODUCT', geo.outputs['Position'], hair_binorm, label='Strand Coord').outputs['Value']
+    strand_freq = g.math('MULTIPLY_ADD', gi_h.outputs['Spec Mask'], 18.0, 26.0, label='Strand Frequency')
+    strand_wave = g.math('SINE', g.math('MULTIPLY', strand_coord, strand_freq), label='Strand Wave')
+    strand_gain = g.math('MULTIPLY_ADD', strand_wave, 0.18, 0.82, label='Strand Gain')
     hs = g.math(
         'MULTIPLY',
         g.math('MULTIPLY', g.math('ADD', band_sharp, band_soft), g.math('MULTIPLY', lit_gate, nh_gate)),
-        g.math('MULTIPLY', mask_boost, gi_h.outputs['Hair Spec']),
+        g.math('MULTIPLY', g.math('MULTIPLY', mask_boost, pole_fade),
+               g.math('MULTIPLY', strand_gain, gi_h.outputs['Hair Spec'])),
         label='Hair Ribbon Strength',
     )
     sp = g.math('MULTIPLY', g.mix(hair_on, sp_b, hs, kind='FLOAT', label='Select Body/Hair Spec'), gi_h.outputs['Not Eye'])
-    # 非头发走介电/金属高光色；头发走提亮发色与 Spec Color 温和融合，深发不泛灰白/紫边、浅发不过曝
+    # 非头发走介电/金属高光色；头发只用发色乘性提亮（上限约 1.9x+0.05），Spec Color 只贡献 12% 轻微色相
     body_col = g.mix(gi_h.outputs['Metal'], gi_h.outputs['Spec Color'], gi_h.outputs['Base Color'], label='Dielectric vs Metal Tint')
-    hair_lifted = g.vmath(
-        'MINIMUM',
-        g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.25).outputs[0], (0.04, 0.04, 0.04)).outputs[0],
-        (0.95, 0.95, 0.95),
-        label='Hair Base Lifted',
-    ).outputs[0]
-    hair_col = g.mix(0.28, hair_lifted, gi_h.outputs['Spec Color'], label='Hair Adaptive Ribbon Tint')
+    hair_lift = g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.35).outputs[0],
+                        (0.02, 0.02, 0.02), label='Hair Base Lift').outputs[0]
+    hair_cap = g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.90).outputs[0],
+                       (0.05, 0.05, 0.05), label='Hair Lift Cap').outputs[0]
+    hair_capped = g.vmath('MINIMUM', hair_lift, hair_cap, label='Hair Base Lifted').outputs[0]
+    hair_base_col = g.vmath('MINIMUM', hair_capped, (0.95, 0.95, 0.95), label='Hair Lifted Clamp').outputs[0]
+    hair_spec_tint = g.vmath('SCALE', gi_h.outputs['Spec Color'], 0.45, label='Hair Spec Tint Safe').outputs[0]
+    hair_col = g.mix(0.12, hair_base_col, hair_spec_tint, label='Hair Adaptive Ribbon Tint')
     col = g.mix(hair_on, body_col, hair_col, label='Final Spec Tint')
     spec_main = g.vmath('SCALE', g.vmath('MULTIPLY', col, sp).outputs[0],
                         g.math('MULTIPLY_ADD', gi_h.outputs['Metal'], 4.0, 1.0), label='Metal HDR Boost (x5)').outputs[0]

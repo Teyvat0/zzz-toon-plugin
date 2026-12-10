@@ -19,7 +19,7 @@
 
 > 本项目为同人性质的非官方工具，与米哈游无关。仓库里**不包含**任何角色模型、游戏贴图或解包数据，请自行准备。
 
-当前版本 **0.8.24**，安装包请到 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases) 下载。着色器节点部分另行开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+当前版本 **0.8.25**，安装包请到 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases) 下载。着色器节点部分另行开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
 
 ## 这个插件能帮你做什么
 

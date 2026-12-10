@@ -714,7 +714,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
 
         elif domain == 3:
             if role == 'hair':
-                core.inputs['Hair Spec'].default_value = preset.get('HairSpec', 0.16)
+                core.inputs['Hair Spec'].default_value = preset.get('HairSpec', 0.24)
                 core.inputs['Hair Soft'].default_value = preset.get('HairSoft', 0.45)
                 core.inputs['Head Sphere'].default_value = preset.get('HeadSphere', 0.30)
                 _wire_procedural_hair_spec(tree, core, uv.outputs['UV'])

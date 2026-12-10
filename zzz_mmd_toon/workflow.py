@@ -13,7 +13,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
 from .shader import materials, outline_geometry
 
-VERSION = '0.8.20'
+VERSION = '0.8.21'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -390,6 +390,8 @@ def _apply(parts, source_materials, rows, groups, directory, owner, outline_scal
 
 
 def _render(scene, output, samples, resolution, *, aspect_ratio=None):
+    from .scene import renderer as scene_renderer
+    scene_renderer.sync_eye_layer(scene)
     scene.eevee.taa_render_samples=int(samples)
     res_x, res_y = stage_presets.resolution_for_aspect(resolution, aspect_ratio)
     scene.render.resolution_x, scene.render.resolution_y = res_x, res_y

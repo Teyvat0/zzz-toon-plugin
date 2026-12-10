@@ -15,6 +15,25 @@ from .renderer_scene import build, preflight, base  # noqa: F401  (public entry 
 from .renderer_scene import KEEP  # noqa: F401
 
 
+def sync_eye_layer(scene):
+    """Eye 视图层必须排除未证明叠层集合（含旧场景）。
+
+    髮+ 之类是头发的不透明重复壳，若留在这条「去头发」通道里，眼透叠回来的
+    就是「头发盖眼的自己」，效果等于没有。旧场景没跑过 attach_model，所以渲染前
+    再同步一次。
+    """
+    layer = scene.view_layers.get('Eye') if scene is not None else None
+    if layer is None:
+        return 0
+    changed = 0
+    for item in layer.layer_collection.children:
+        name = getattr(item.collection, 'name', '')
+        if name.startswith(UNPROVEN_OVERLAY_COLLECTION) and not item.exclude:
+            item.exclude = True
+            changed += 1
+    return changed
+
+
 def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source_scene):
     # Parts were already created and proven by the native MMD material operator.
     # Keep one primary depth-tested render image; do not force through-hair eyes.
@@ -34,6 +53,14 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     # 未证明的加法叠层：默认渲染（宁可画错也别缺），但单独成集合，面板可一键关闭。
     overlay_col = bpy.data.collections.new(UNPROVEN_OVERLAY_COLLECTION + owner[:8])
     scene.collection.children.link(overlay_col)
+    # Eye 视图层必须排除叠层：髮+ 之类若进眼透用的「去头发」通道，叠回来的是
+    # 「头发盖眼的自己」，眼透等于失效（0.8.18 起叠层改为渲染后出现）。
+    _eye_layer = scene.view_layers.get('Eye')
+    if _eye_layer is not None:
+        for _lc in _eye_layer.layer_collection.children:
+            if _lc.collection == overlay_col:
+                _lc.exclude = True
+                break
     _settings = getattr(scene, 'zzz_toon', None)
     if _settings is not None and not getattr(_settings, 'show_unproven_overlays', True):
         overlay_col.hide_render = True
@@ -48,7 +75,13 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
         # 丢错了用户没法恢复，黑/多余用户可以手动关。全部放进可一键关闭的集合。
         overlay=is_additive_overlay(row.get('name'))
         role = row.get('role')
-        if overlay:
+        # 头发类加法叠层（髮+/后发+ …）是不透明重复壳，会把眼睛遮死、也让眼透失效；
+        # 它们没有任何正收益，因此回到 0.8.17 的策略：不渲染，留在保留关闭集合里，
+        # 用户随时可以手动打开。其它 + 层（衣肌+/体肌+ …）照旧渲染。
+        hair_overlay = overlay and role == 'hair'
+        if hair_overlay:
+            target = archive
+        elif overlay:
             target = overlay_col
         elif effect:
             target = archive
@@ -62,7 +95,14 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target.objects.link(ob)
         if role == 'fx' and not effect and hasattr(ob, 'visible_shadow'):
             ob.visible_shadow = False
-        if overlay:
+        if hair_overlay:
+            ob['zzz_effect_policy']='ADDITIVE_HAIR_OVERLAY_OFF'
+            ob['zzz_effect_was_hide_render']=bool(ob.hide_render)
+            ob.hide_render=True
+            effect_parts.append({'object':ob.name,'source_slot':int(row['slot']),
+                                 'policy':'ADDITIVE_HAIR_OVERLAY_OFF',
+                                 'evidence':'hair additive duplicate shell; hidden so it cannot cover eyes'})
+        elif overlay:
             ob['zzz_unproven_overlay']=True
         if effect:
             ob['zzz_effect_policy']='MME_DUPLICATE_OFF'

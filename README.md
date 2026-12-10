@@ -10,7 +10,7 @@
 
 > 同人性质的非官方项目，与米哈游无关。仓库里不含任何角色模型、游戏贴图或游戏数据，这些需要你自己准备。
 
-当前版本 **0.8.20**，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+当前版本 **0.8.21**，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
 
 ## 这个插件是干什么的
 
@@ -68,13 +68,15 @@ MMD 模型导进 Blender 以后，材质是 MMD 自带的简单卡通材质，�
 
 **挽昼（艾尔妲）**
 
-![挽昼 8 版本对比](docs/images/versions_wanzhou.jpg)
+![挽昼 12 版本对比](docs/images/versions_wanzhou.jpg)
+
+上排是全身（50 mm）、下排是面部特写（85 mm，与插件「面部特写」同机位、同灯光）。12 个版本全部由本机按同一机位重渲：Goo 时代跑在 Goo Engine 4.4.3，v0.8 起跑在 Blender 5.3。挽昼的资源包缺面部 SDF，早期版本会把脸糊成黑块，这一版统一指定了标准女性 SDF 补正。
 
 **星见雅**
 
 ![星见雅 8 版本对比](docs/images/versions_miyabi.jpg)
 
-左边 6 格是 Goo Engine 4.4.3 时代（v0.2–v0.7），右边 2 格是 Blender 5.3（v0.8 起）。图里能看出「发丝高光、脸部明暗、描边」这些是随着版本一步步成型的；v0.6.0 与 v0.7.0 是同一张图（v0.7 只是重构）。
+前 7 列是 Goo Engine 4.4.3 时代（v0.2.1–v0.7.0），后 5 列是 Blender 5.3 原生 NPR（v0.8 起）。「发丝高光、脸部明暗、描边、丝袜质感」这些是随版本一步步成型的；v0.6.0 与 v0.7.0 画面相同（v0.7 只是重构），v0.8.1 的冷色头发是当时的实验，v0.8.3 已回退。
 
 ## 0.8.20 修了什么（自 0.8.15）
 

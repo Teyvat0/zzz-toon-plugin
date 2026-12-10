@@ -97,7 +97,7 @@ class ZZZ_PT_panel(bpy.types.Panel):
         tip = layout.box()
         tip.label(text='出图后头发/部件整块发黑？', icon='INFO')
         _wrapped(tip, context,
-                 '多半是名字以 + 结尾的重复层。到「材质映射」里把那个 + 槽后面的勾去掉即可，只影响这一层；「高级与回退 → 显示未证明的加法叠层」是全部一起关的应急开关。',
+                 '先看有没有带 + 的重复层（映射表里取消它的勾即可，只影响这一层）；没有 + 层还是黑，就在映射表里把那一行的「着色来源」改成「保留MMD原材质」。',
                  'NONE', limit=4)
         if lighting.group_for(context.scene):
             layout.prop(settings, 'main_light', text='主光', icon='LIGHT_SUN')
@@ -122,7 +122,7 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         hint = layout.box()
         hint.label(text='头发或某个部位发黑？先看这里', icon='INFO')
         _wrapped(hint, context,
-                 '名字以 + 结尾的部件是模型作者的重复层（乘法/加法叠层），盖在头发、皮肤或衣服上会整块发黑。优先在「材质映射」里单独关掉那一个 + 槽；下面这个勾是全部一起关的应急开关。',
+                 '发黑两种可能：①名字以 + 结尾的重复层（映射表里单独关掉那个槽）；②该槽套错了游戏材质（把该行「着色来源」改成「保留MMD原材质」，用模型自带贴图）。下面这个勾是全部一起关 + 层的应急开关。',
                  'NONE', limit=6)
         col.prop(settings, 'chrome_hue')
         col.prop(settings, 'chrome_sat')

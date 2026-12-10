@@ -402,7 +402,7 @@ def _stocking_opaque_look(tree, core, diagnostics, *, source_albedo=False):
 
     diagnostics.setdefault('parameters', {})['ZZZ_Toon.Stocking'] = {
         'source': 'stocking game look: opaque dark fabric (HoyoToon reference palette)',
-        'value': 'no sheer, purify 0, matcap 0.08',
+        'value': 'no sheer, purify 0, matcap 0.11',
     }
 
 

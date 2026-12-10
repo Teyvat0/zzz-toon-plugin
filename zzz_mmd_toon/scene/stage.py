@@ -488,7 +488,7 @@ def apply_stage(context, scene, preset_key, *, stage_color=None, accent_color=No
             created.append(_link_stage_object(col, owner, 'ground', 'ZZZ_纯色地面', mesh, (cx, cy, ground_z - 0.001), mat))
         elif preset['id'] == 'STUDIO_CYC':
             mat = _make_cyc_material(owner, 'ZZZ_StageMat_Cyc', scol, roughness=0.92, metallic=0.0)
-            mesh = _build_cyc_material_mesh = _build_cyclorama_mesh(owner, 'ZZZ_StageMesh_Cyc', scale)
+            mesh = _build_cyclorama_mesh(owner, 'ZZZ_StageMesh_Cyc', scale)
             created.append(_link_stage_object(col, owner, 'backdrop', 'ZZZ_弧形影棚', mesh, (cx, cy, ground_z - 0.001), mat))
         elif preset['id'] == 'ZZZ_PEDESTAL':
             mat_top = _make_cyc_material(owner, 'ZZZ_StageMat_Pedestal', scol, roughness=0.42, metallic=0.35)

@@ -1061,7 +1061,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_normal.outputs['Normal'], n_rim_lit.inputs['Normal'])
     g.L(n_bands_lit.outputs['S2'], n_rim_lit.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_rim_lit.inputs['Not Eye'])
-    wire_from_map(gi3.outputs, n_rim_lit, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Strength', 'Rim Width', 'Rim Color'))
+    wire_from_map(gi3.outputs, n_rim_lit, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Strength', 'Rim Width', 'Rim Color', 'Rim Pure'))
 
     n_rim_base = grp('rim', '10b · Base Unlit Screen', fr3)
     g.L(lit_base_mixed, n_rim_base.inputs['Lit'])
@@ -1070,7 +1070,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_normal.outputs['Normal'], n_rim_base.inputs['Normal'])
     g.L(s2_base_mixed, n_rim_base.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_rim_base.inputs['Not Eye'])
-    wire_from_map(gi3.outputs, n_rim_base, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Width', 'Rim Color'))
+    wire_from_map(gi3.outputs, n_rim_base, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Width', 'Rim Color', 'Rim Pure'))
     n_rim_base.inputs['Rim Strength'].default_value = 0.0
 
     n_matcap_lit = grp('matcap', '11a · Per-Light MatCap & Chrome', fr3)

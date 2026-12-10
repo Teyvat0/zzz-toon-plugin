@@ -267,7 +267,7 @@ def scan_materials(root) -> list[MaterialData]:
 def validate_role_textures(material, index, role):
     """Side-effect-free role contract; call before any Blender preparation."""
     required = set() if role == 'eye_shadow' else {'_MainTex'}
-    if role in {'body', 'hair', 'wing'}:
+    if role in {'body', 'hair', 'wing', 'stocking'}:
         required.update(('_LightTex', '_OtherDataTex', '_OtherDataTex2'))
     elif role == 'face':
         required.add('_LightTex')

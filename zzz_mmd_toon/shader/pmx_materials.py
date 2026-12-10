@@ -531,6 +531,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
     )
 
     created = []
+    created_images = []
     try:
         surface = bpy.data.materials.new(f'ZZZ_PMX_{owner[:8]}_{int(row["slot"])}')
         created.append(surface)
@@ -646,12 +647,25 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
                 p = Path(custom_sdf_path)
                 if not p.is_file():
                     raise FileNotFoundError('自定义脸部 SDF 贴图不存在: ' + custom_sdf_path)
-                sdf_img = bpy.data.images.load(str(p.resolve()), check_existing=False)
-                sdf_img.name = f'ZZZ_CustomSDF_{owner[:6]}'
-                sdf_img.colorspace_settings.name = 'Non-Color'
-                sdf_img.alpha_mode = 'CHANNEL_PACKED'
-                sdf_img['zzz_owned'] = True
-                sdf_img['zzz_owner'] = owner
+                resolved = str(p.resolve())
+                # 同角色同路径的自定义 SDF 贴图直接复用，避免多脸槽重复 load 泄漏数据块
+                for existing in bpy.data.images:
+                    if (
+                        existing.get('zzz_owned')
+                        and existing.get('zzz_owner') == owner
+                        and existing.get('zzz_custom_sdf_path') == resolved
+                    ):
+                        sdf_img = existing
+                        break
+                if sdf_img is None:
+                    sdf_img = bpy.data.images.load(resolved, check_existing=False)
+                    created_images.append(sdf_img)
+                    sdf_img.name = f'ZZZ_CustomSDF_{owner[:6]}'
+                    sdf_img.colorspace_settings.name = 'Non-Color'
+                    sdf_img.alpha_mode = 'CHANNEL_PACKED'
+                    sdf_img['zzz_owned'] = True
+                    sdf_img['zzz_owner'] = owner
+                    sdf_img['zzz_custom_sdf_path'] = resolved
                 face_mode_used = 'CUSTOM_SDF'
             elif use_sdf_auto:
                 sdf_img = face_sdf_image(owner, face_uv_anchor)
@@ -818,4 +832,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
         for mat in reversed(created):
             if bpy is not None and bpy.data.materials.get(mat.name) == mat:
                 bpy.data.materials.remove(mat, do_unlink=True)
+        for img in reversed(created_images):
+            if bpy is not None and bpy.data.images.get(img.name) == img:
+                bpy.data.images.remove(img, do_unlink=True)
         raise

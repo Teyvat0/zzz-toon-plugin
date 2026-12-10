@@ -139,6 +139,8 @@ def _get_view_temperature(self):
     if scene is None:
         return 6500.0
     vs = scene.view_settings
+    if not hasattr(vs, 'use_white_balance') or not hasattr(vs, 'white_balance_temperature'):
+        return 6500.0
     return float(vs.white_balance_temperature) if vs.use_white_balance else 6500.0
 
 
@@ -147,6 +149,8 @@ def _set_view_temperature(self, value):
     if scene is None:
         return
     vs = scene.view_settings
+    if not hasattr(vs, 'use_white_balance') or not hasattr(vs, 'white_balance_temperature'):
+        return
     vs.use_white_balance = True
     vs.white_balance_temperature = max(4500.0, min(10000.0, float(value)))
 
@@ -156,6 +160,8 @@ def _get_view_tint(self):
     if scene is None:
         return 0.0
     vs = scene.view_settings
+    if not hasattr(vs, 'use_white_balance') or not hasattr(vs, 'white_balance_tint'):
+        return 0.0
     return float(vs.white_balance_tint) if vs.use_white_balance else 0.0
 
 
@@ -164,6 +170,8 @@ def _set_view_tint(self, value):
     if scene is None:
         return
     vs = scene.view_settings
+    if not hasattr(vs, 'use_white_balance') or not hasattr(vs, 'white_balance_tint'):
+        return
     vs.use_white_balance = True
     vs.white_balance_tint = max(-50.0, min(50.0, float(value)))
 
@@ -351,7 +359,7 @@ def _on_stage_look_change(self, context):
     if _POPULATING[0]:
         return
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+    if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
         stage.update_stage_look(
             scene,
             stage_color=self.stage_color,
@@ -412,7 +420,7 @@ def _on_camera_lens_change(self, context):
     if _POPULATING[0]:
         return
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+    if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
         try:
             stage.apply_camera_lens(scene, self.camera_lens)
         except Exception as exc:
@@ -423,7 +431,7 @@ def _on_camera_dof_change(self, context):
     if _POPULATING[0]:
         return
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+    if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
         try:
             stage.apply_camera_dof(scene, dof_enabled=self.dof_enabled, dof_fstop=self.dof_fstop)
         except Exception as exc:
@@ -434,7 +442,7 @@ def _on_light_preset_change(self, context):
     if _POPULATING[0]:
         return
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None:
+    if scene is not None and lighting.group_for(scene) is not None:
         try:
             stage.apply_light_preset(scene, self.light_preset)
         except Exception as exc:
@@ -484,7 +492,7 @@ def _on_render_preset_change(self, context):
     finally:
         _POPULATING[0] = False
     scene = _owner_scene(self)
-    if lighting.group_for(scene) is not None:
+    if scene is not None and lighting.group_for(scene) is not None:
         stage.apply_render_preset(
             scene, self.render_preset,
             aspect_ratio=self.aspect_ratio,

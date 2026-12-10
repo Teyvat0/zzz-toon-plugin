@@ -204,7 +204,10 @@ def _material_geometry(meshes, *, binding_only=False, only_pointers=None):
                             weights = ()
                         elif len(members) == 1:
                             single = members[0]
-                            weights = ((group_names[single.group], float(single.weight)),)
+                            w = float(single.weight)
+                            if not (math.isfinite(w) and 0. <= w <= 1.):
+                                raise ValueError('invalid vertex-group weight')
+                            weights = ((group_names[single.group], w),)
                         else:
                             weights = tuple(sorted((group_names[g.group], float(g.weight)) for g in members))
                             if not all(math.isfinite(w) and 0. <= w <= 1. for _, w in weights):

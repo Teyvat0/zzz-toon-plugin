@@ -6,7 +6,7 @@ from ..shader import backend as shader_backend
 from . import light_head, renderer_rim
 
 KEEP = ('Camera', 'Sun', 'HeadCenter', 'HeadForward', 'HeadRight')
-_IDS = ('scenes', 'objects', 'collections', 'node_groups', 'lights', 'cameras', 'worlds')
+_IDS = ('scenes', 'objects', 'collections', 'node_groups', 'lights', 'cameras', 'worlds', 'images')
 HEADS = {'HeadCenter': (0., 0., 1.4), 'HeadForward': (0., -.05, 1.4), 'HeadRight': (-.05, 0., 1.4)}
 
 

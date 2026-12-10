@@ -19,7 +19,7 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '4'
+VERSION = '5'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -516,9 +516,23 @@ def build_bloom_group(owner=None):
     p3 = _mix_rgb(tree, 'MULTIPLY', 1.0, l3, 0.20)
     pyramid = _mix_rgb(tree, 'ADD', 1.0, p1, _mix_rgb(tree, 'ADD', 1.0, p2, p3))
 
+    # 绝区零实机 Bloom 高光软压（x < 0.3 线性，x >= 0.3 立方根柔和压缩，在 0.3 处 C0 连续防高 HDR 死白）
+    p_sep = separate_xyz_node(tree)
+    L.new(pyramid, p_sep.inputs[0])
+    p_comb = combine_xyz_node(tree)
+    for ch in range(3):
+        x_pos = _m(tree, 'MAXIMUM', p_sep.outputs[ch], 0.0)
+        x_cbrt = _m(tree, 'POWER', x_pos, 1.0 / 3.0)
+        comp = _m(tree, 'MULTIPLY_ADD', x_cbrt, 1.49380159, -0.699999988)
+        is_hi = _m(tree, 'GREATER_THAN', x_pos, 0.300000012)
+        is_lo = _m(tree, 'SUBTRACT', 1.0, is_hi)
+        mapped = _m(tree, 'ADD', _m(tree, 'MULTIPLY', x_pos, is_lo), _m(tree, 'MULTIPLY', comp, is_hi))
+        L.new(mapped, p_comb.inputs[ch])
+    soft_pyramid = p_comb.outputs[0]
+
     on = _m(tree, 'GREATER_THAN', I['Enabled'], 0.5)
     eff_int = _m(tree, 'MULTIPLY', I['Intensity'], on)
-    scaled = _mix_rgb(tree, 'MULTIPLY', 1.0, pyramid, eff_int)
+    scaled = _mix_rgb(tree, 'MULTIPLY', 1.0, soft_pyramid, eff_int)
     lit = _mix_rgb(tree, 'ADD', 1.0, I['Image'], scaled)
     L.new(lit, gout.inputs['Image'])
     L.new(scaled, gout.inputs['Glow'])

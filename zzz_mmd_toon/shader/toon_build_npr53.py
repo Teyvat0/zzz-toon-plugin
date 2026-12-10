@@ -894,7 +894,11 @@ def _build_output_aov(suffix, reuse_existing):
     aov_rim = g.vmath('SCALE', gi_a.outputs['Rim Tint'], gate_l, label='AOV Rim').outputs[0]
     rel_hf = g.vmath('SUBTRACT', geo.outputs['Position'], gi_a.outputs['Head Center']).outputs[0]
     proj_hf = g.math('DIVIDE', g.vmath('DOT_PRODUCT', rel_hf, gi_a.outputs['Head Forward']).outputs['Value'], gi_a.outputs['Safe Scale'])
-    hair_front = g.smooth(proj_hf, -0.02, 0.06, label='Hair Front Eye-Through Mask')
+    hair_front_pos = g.smooth(proj_hf, -0.02, 0.06, label='Hair Front Pos Mask')
+    # 动态头骨视角衰减：正对面部(dot≈1)完整保留眼透，转向侧脸(dot<=0.3)平滑归 0 防侧鬓透眼
+    view_dot = g.vmath('DOT_PRODUCT', geo.outputs['Incoming'], gi_a.outputs['Head Forward'], label='View · HeadFwd').outputs['Value']
+    angle_mask = g.smooth(view_dot, 0.30, 0.95, label='Eye-Through View Fade')
+    hair_front = g.math('MULTIPLY', hair_front_pos, angle_mask, label='Hair Front Eye-Through Mask')
     g.parent_frame = None
 
     g.L(am_fx.outputs[0], go.inputs['Shader'])

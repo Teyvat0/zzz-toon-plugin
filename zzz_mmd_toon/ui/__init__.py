@@ -25,6 +25,7 @@ CLASSES = (
     operators_main.ZZZ_OT_choice,
     operators_main.ZZZ_OT_restore,
     operators_main.ZZZ_OT_load_lut,
+    operators_main.ZZZ_OT_toggle_viewport_compositor,
     operators_stage.ZZZ_OT_apply_stage,
     operators_stage.ZZZ_OT_clear_stage,
     operators_stage.ZZZ_OT_apply_framing,

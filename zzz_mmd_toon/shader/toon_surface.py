@@ -12,7 +12,7 @@ from . import toon_build, toon_build_npr53, toon_maps
 
 from ..core.constants import ADDITIVE_OVERLAY_MARK, is_additive_overlay  # noqa: F401  (re-exported)
 
-VERSION = '11'
+VERSION = '12'
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.04, 1.00

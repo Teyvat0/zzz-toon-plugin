@@ -189,3 +189,26 @@ class ZZZ_OT_load_lut(bpy.types.Operator):
         except Exception as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
+
+
+class ZZZ_OT_toggle_viewport_compositor(bpy.types.Operator):
+    bl_idname = 'zzz_toon.toggle_viewport_compositor'
+    bl_label = '切换视口实时合成预览'
+    bl_description = '开启或关闭 3D 视口的实时合成器预览（用于实时查看 3D LUT / Bloom / 屏幕边缘光）'
+
+    def execute(self, context):
+        space = getattr(context, 'space_data', None)
+        shading = getattr(space, 'shading', None) if getattr(space, 'type', '') == 'VIEW_3D' else None
+        if shading is None or not hasattr(shading, 'use_compositor'):
+            self.report({'WARNING'}, '当前区域不是 3D 视口，或此 Blender 版本不支持视口实时合成预览')
+            return {'CANCELLED'}
+        if shading.use_compositor == 'DISABLED':
+            shading.use_compositor = 'ALWAYS'
+            if getattr(shading, 'type', '') != 'RENDERED':
+                self.report({'INFO'}, '已开启视口实时合成预览；请切到渲染预览视图 (Rendered) 查看实时合成效果')
+            else:
+                self.report({'INFO'}, '已开启视口实时合成预览')
+        else:
+            shading.use_compositor = 'DISABLED'
+            self.report({'INFO'}, '已关闭视口实时合成预览')
+        return {'FINISHED'}

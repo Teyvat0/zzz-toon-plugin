@@ -10,7 +10,7 @@ EYE_THROUGH_GROUP = 'ZZZ_EyeThrough'
 DEFAULT_EYE_OPACITY = 0.30
 DEFAULT_BROW_OPACITY = 0.20
 RIM_WIDTH, RIM_FADEOUT = 6.0, 1.5   # soft ~3 px inner band
-VERSION = '3'
+VERSION = '4'
 
 
 def _math(tree, op, a=None, b=None, clamp=False):
@@ -213,7 +213,13 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
 
     base_comp = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], lut.outputs['Image'])
     final = mix('ADD', None, base_comp, bloom.outputs['Glow'])
-    set_alpha = compositor_post.set_alpha_replace_node(tree, final, body.outputs['Alpha'], name='ZZZ_PreserveAlpha')
+    # 透明底渲染时保留角色剪影外溢的 Bloom 光晕 Alpha；关闭 Bloom 或不透明背景时退化为原 body.Alpha
+    glow_sep = compositor_post.separate_xyz_node(tree)
+    L.new(bloom.outputs['Glow'], glow_sep.inputs[0])
+    glow_sum = _math(tree, 'ADD', glow_sep.outputs[0], _math(tree, 'ADD', glow_sep.outputs[1], glow_sep.outputs[2]))
+    bloom_alpha = _math(tree, 'MULTIPLY', glow_sum, 1.0 / 3.0)
+    out_alpha = _math(tree, 'ADD', body.outputs['Alpha'], bloom_alpha, clamp=True)
+    set_alpha = compositor_post.set_alpha_replace_node(tree, final, out_alpha, name='ZZZ_PreserveAlpha')
     if is_v5:
         out, view = N.new('NodeGroupOutput'), N.new('CompositorNodeViewer')
     else:

@@ -165,6 +165,20 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         if not configured:
             return
 
+        space = getattr(context, 'space_data', None)
+        shading = getattr(space, 'shading', None) if getattr(space, 'type', '') == 'VIEW_3D' else None
+        if shading is not None and hasattr(shading, 'use_compositor'):
+            vp_on = shading.use_compositor != 'DISABLED'
+            vp_box = layout.box()
+            vp_row = vp_box.row(align=True)
+            vp_row.operator(
+                'zzz_toon.toggle_viewport_compositor',
+                text='视口实时合成预览：开' if vp_on else '视口实时合成预览：关',
+                icon='SHADING_RENDERED' if vp_on else 'SHADING_SOLID',
+                depress=vp_on,
+            )
+            _wrapped(vp_box, context, '开启后在 Rendered 视口实时看到 LUT / Bloom / 屏幕边缘光；多视图层眼透仍以 F12 最终渲染为准。', 'INFO', limit=2)
+
         box = layout.box()
         box.label(text='灯光与描边', icon='LIGHT_SUN')
         box.prop(settings, 'face_light', text='面部主光')
@@ -182,7 +196,7 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         if lut is not None:
             box = layout.box()
             box.label(text='角色 3D LUT 调色', icon='COLOR')
-            _wrapped(box, context, '模拟绝区零电影感对比与高光色调（仅作用于角色，F12 渲染后实时生效）。', 'INFO', limit=2)
+            _wrapped(box, context, '模拟绝区零电影感对比与高光色调（仅作用于角色；可开启上方视口实时合成预览，或 F12 渲染查看）。', 'INFO', limit=2)
             box.prop(settings, 'lut_mode', text='模式')
             if 'Strength' in lut.inputs:
                 box.prop(settings, 'lut_strength', text='LUT 强度', slider=True)
@@ -201,7 +215,7 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         if bloom is not None:
             box = layout.box()
             box.label(text='多级金字塔 Bloom', icon='LIGHT_POINT')
-            _wrapped(box, context, '让自发光饰品、展示台光环与强高光产生柔和外溢光晕（F12 渲染后实时生效）。', 'INFO', limit=2)
+            _wrapped(box, context, '让自发光饰品、展示台光环与强高光产生柔和外溢光晕（可开启上方视口实时合成预览，或 F12 渲染查看）。', 'INFO', limit=2)
             box.prop(settings, 'bloom_enabled', text='启用 Bloom')
             if 'Threshold' in bloom.inputs:
                 box.prop(settings, 'bloom_threshold', text='阈值', slider=True)

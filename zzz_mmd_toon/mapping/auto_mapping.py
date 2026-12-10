@@ -761,6 +761,9 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
             try:
                 result['face_uv_anchor']=detect_face_uv_anchor(meshes,math_face_ptrs)
             except Exception:
+                # 锚点只是面部 SDF 的兜底线索，失败就退回默认 UV 落区，但别静默。
+                import logging
+                logging.getLogger(__name__).warning('face_uv_anchor 检测失败，回退默认落区', exc_info=True)
                 result['face_uv_anchor']=None
         result['summary']={'materials':len(mats),'mapped':sum(bool(r['stem']) for r in result['rows']),
                            'unresolved':sum(not r['stem'] for r in result['rows'])}

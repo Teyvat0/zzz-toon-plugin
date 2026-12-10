@@ -42,6 +42,11 @@
 - 命中分部归入 `ZZZ_MME重复叠层_保留关闭_...`、前缀 `MME_OFF_`，默认 `hide_render=True`；保留网格、原 Material 与 Morph，不删除、不硬改发色、不改写源贴图或输入。保留 `zzz_effect_was_hide_render` 与报告 / `zzz_effect_parts` 判据，可在该分部 Outliner 相机开关恢复**当前游戏 Forward 叠层显示**，不是恢复原 MME 原样效果。
 - 需要未挂接游戏着色的原生材质状态，应打开 `00`（原布局）或 `01`（已分离、未着色）完整文件；不是取消隐藏或切回旧 Scene。源数据保留不等于所有 MME、加算 / 混合状态已等效实现；工程携带贴图也不允许删除资源目录，重复运行仍校验原资源哈希。
 
+## 0.8.21 契约变更
+- **眼透渲染前同步**：新增 `renderer.sync_eye_layer(scene)`，每次 `workflow._render` 前把 `ZZZ_加法叠层_未证明_*` 集合从 `Eye` 视图层排除；旧场景无需重新配置即可恢复眼透。
+- **头发类加法叠层不参与渲染**：role 为 `hair` 的 `+` 层设 `hide_render=True`、进保留关闭集合，策略标记 `ADDITIVE_HAIR_OVERLAY_OFF`；其余 `+` 层行为不变。
+- **校验摘要不变**：`mesh_state` / `shader_state` 与 0.8.20 逐字节一致。
+
 ## 0.8.19–0.8.20 契约变更
 - **加法叠层不再按名称丢弃。** 名字以 `+` 结尾的分部一律参与渲染，归入 `ZZZ_加法叠层_未证明_<owner>` 集合，并以场景属性 `show_unproven_overlays`（默认 True）联动整组 `hide_render`。不再生成 `DROPPED_` 前缀对象，不写 `ADDITIVE_OVERLAY_DROPPED` 策略。已绑定底槽的叠层仍走 `_inherit_additive_overlay`（`preserve_source_texture=True` + Additive Mode）。
 - **法线朝内的槽**：`normal_audit.repair` 仍插 `ZZZ_TrueNormal`，但 `ui.state.pending` 不再把它计入待映射；E2E 判定同步放宽。

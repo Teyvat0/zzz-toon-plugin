@@ -202,6 +202,18 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     show_unproven_overlays: BoolProperty(name='显示未证明的加法叠层', default=True,
         update=_toggle_unproven_overlays,
         description='名字以 + 结尾、但无法证明是重复绘制的层。默认渲染（画错可关掉）；取消勾选可一次性隐藏，避免出现黑块')
+    skin_smooth: BoolProperty(
+        name='近景皮肤剪影平滑',
+        default=False,
+        update=live_tune._on_skin_smooth_change,
+        description='对皮肤区域启用 1 级 Phong 轮廓细分并保真原始法线，消除 85mm 特写下的肩臂折线；默认关闭（关闭时零开销），配置后可随时开关',
+    )
+    skin_smooth_strength: FloatProperty(
+        name='皮肤平滑强度',
+        min=0.0, max=1.0, default=0.65, subtype='FACTOR',
+        update=live_tune._on_skin_smooth_change,
+        description='近景皮肤 Phong 切平面圆弧投影强度（0=无平滑，默认 0.65，1.0=最大圆滑度）',
+    )
     chrome_hue: FloatProperty(name='镀铬色相', min=0.0, max=1.0, default=0.49,
         description='有色金属镀铬的色相偏移。0.49=金色(默认)，调到 0.0/0.5 附近得到其他金属色；改后需文件回退再配置')
     chrome_sat: FloatProperty(name='镀铬饱和', min=0.1, max=3.0, default=1.45,

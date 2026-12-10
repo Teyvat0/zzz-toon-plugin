@@ -221,3 +221,9 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
                 box.prop(settings, 'bloom_threshold', text='阈值', slider=True)
             if 'Intensity' in bloom.inputs:
                 box.prop(settings, 'bloom_intensity', text='强度', slider=True)
+
+        box = layout.box()
+        box.label(text='近景皮肤轮廓平滑', icon='MOD_SUBSURF')
+        box.prop(settings, 'skin_smooth', text='启用皮肤剪影平滑（特写推荐）')
+        if settings.skin_smooth:
+            box.prop(settings, 'skin_smooth_strength', text='平滑强度', slider=True)

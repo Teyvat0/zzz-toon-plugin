@@ -57,6 +57,7 @@ MODULES = (
     'shader/materials',
     'shader/outline_geometry',
     'shader/pmx_materials',
+    'shader/skin_smooth_gn',
     'shader/toon_build',
     'shader/toon_build_npr53',
     'shader/toon_core',

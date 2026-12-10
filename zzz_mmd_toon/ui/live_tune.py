@@ -5,6 +5,7 @@ import bpy
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
 from ..core.ui_hooks import _POPULATING
 from ..scene import compositor_post, lighting, stage, stage_presets
+from ..shader import skin_smooth_gn
 from . import ui_text
 
 def _is_sun(self, ob):
@@ -479,6 +480,18 @@ def _set_sun_elevation(self, value):
     if lighting.group_for(scene) is not None:
         az = stage.get_sun_angles(scene)[0]
         stage.set_sun_angles(scene, az, el)
+
+
+def _on_skin_smooth_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if scene is not None:
+        skin_smooth_gn.set_scene_state(
+            scene,
+            enabled=bool(self.skin_smooth),
+            strength=float(self.skin_smooth_strength),
+        )
 
 
 def _on_render_preset_change(self, context):

@@ -384,10 +384,12 @@ def _preflight_meshes(context, root, arm, meshes):
 
 
 def _apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
-           *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0, camera=None):
+           *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0, camera=None,
+           skin_smooth=False, skin_smooth_strength=0.65):
     from .application import apply
     return apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
-                 mode=mode, face_uv_anchor=face_uv_anchor, model_scale=model_scale, camera=camera)
+                 mode=mode, face_uv_anchor=face_uv_anchor, model_scale=model_scale, camera=camera,
+                 skin_smooth=skin_smooth, skin_smooth_strength=skin_smooth_strength)
 
 
 def _render(scene, output, samples, resolution, *, aspect_ratio=None):
@@ -425,7 +427,8 @@ def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=No
 def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution,
                 eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
                 stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
-                stage_options=None, chrome_hsv=None, show_unproven_overlays=None):
+                stage_options=None, chrome_hsv=None, show_unproven_overlays=None,
+                skin_smooth=None, skin_smooth_strength=None):
     if not hasattr(scene,'zzz_toon'):return
     settings=scene.zzz_toon
     ui_hooks.set_populating(True)
@@ -442,6 +445,10 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
                 settings.chrome_val = float(chrome_hsv[2])
         if show_unproven_overlays is not None and hasattr(settings, 'show_unproven_overlays'):
             settings.show_unproven_overlays = bool(show_unproven_overlays)
+        if skin_smooth is not None and hasattr(settings, 'skin_smooth'):
+            settings.skin_smooth = bool(skin_smooth)
+        if skin_smooth_strength is not None and hasattr(settings, 'skin_smooth_strength'):
+            settings.skin_smooth_strength = float(skin_smooth_strength)
         if eye_opacity is not None:
             settings.eye_opacity = float(eye_opacity)
         if brow_opacity is not None:
@@ -598,7 +605,10 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                     logging.getLogger(__name__).warning('face_uv_anchor 二次检测失败，回退默认落区', exc_info=True)
                     face_uv_anchor = None
         _progress(context,60,'构建游戏材质与描边')
-        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'])
+        _src_ui = getattr(source_scene, 'zzz_toon', None)
+        _skin_smooth = bool(getattr(_src_ui, 'skin_smooth', False)) if _src_ui is not None else False
+        _skin_smooth_strength = float(getattr(_src_ui, 'skin_smooth_strength', 0.65)) if _src_ui is not None else 0.65
+        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'],skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
         # 核心组可能被复用，模块常量此时不生效；构建后就地改写镀铬 HSV 节点。
         from .shader import toon_surface as _toon_surface
         _toon_surface.apply_chrome_hsv(*chrome_hsv)
@@ -623,7 +633,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
         src_settings = getattr(source_scene, 'zzz_toon', None)
         src_show_overlays = getattr(src_settings, 'show_unproven_overlays', None) if src_settings is not None else None
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays)
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays,skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
         stage_opts = dict(stage_options or {})
         if stage_preset is not None or floor_collider is not None:
             chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET

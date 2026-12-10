@@ -118,6 +118,9 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         layout.use_property_decorate = False
         col = layout.column(align=True)
         col.prop(settings, 'outline_scale')
+        col.prop(settings, 'skin_smooth')
+        if settings.skin_smooth:
+            col.prop(settings, 'skin_smooth_strength', slider=True)
         col.prop(settings, 'show_unproven_overlays')
         hint = layout.box()
         hint.label(text='头发或某个部位发黑？先看这里', icon='INFO')

@@ -5,7 +5,7 @@ import bpy
 from .core import validation
 from .mapping import resources
 from .mmd import game_bridge, normal_audit
-from .shader import materials, outline_geometry, pmx_materials, toon_surface
+from .shader import materials, outline_geometry, pmx_materials, skin_smooth_gn, toon_surface
 
 NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
 PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37),
@@ -41,13 +41,15 @@ def _record_source_image_hash(image, used_hashes, checked_images, label):
 
 
 def apply(parts, source_materials, rows, groups, directory, owner, outline_scale, root,
-          *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0, camera=None):
+          *, mode='GAME_JSON', face_uv_anchor=None, model_scale=1.0, camera=None,
+          skin_smooth=False, skin_smooth_strength=skin_smooth_gn.DEFAULT_STRENGTH):
     if mode == 'GAME_JSON':
         materials.configure(directory, groups, owner)
     pending = []
     used_hashes = {}
     diagnostics = []
     checked_images = set()
+    skin_smooth_targets = {}
     # Nothing touches original materials until ALL selected JSON/data images have
     # decoded and ALL used file hashes are readable. No false generic fallback.
     try:
@@ -146,6 +148,25 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
         for row, source, surface, outline, info in pending:
             use_blend = bool(row.get('sparse_alpha_blend') or info.get('additive') or row['role'] == 'fx')
             target_blend = 'BLEND' if use_blend else 'HASHED'
+            # 记录具备皮肤剪影平滑资格的身体槽（须在 surface 释放前提取 _OtherDataTex 引用）
+            if (
+                row['role'] == 'body'
+                and not is_transparent(row)
+                and not info.get('additive')
+                and not toon_surface.is_additive_overlay(row.get('name'))
+            ):
+                if mode == 'PMX_STYLIZED':
+                    if info.get('pmx_preset') == 'skin':
+                        skin_smooth_targets[source.as_pointer()] = (None, None)
+                else:
+                    skin_param = (info.get('parameters') or {}).get('ZZZ_Toon.SkinMatId')
+                    skin_id = int(round(float(skin_param['value']))) if skin_param is not None else 5
+                    if 0 <= skin_id <= 4:
+                        s_tree = getattr(surface, 'node_tree', None)
+                        m_node = s_tree.nodes.get('_OtherDataTex') if s_tree else None
+                        m_img = getattr(m_node, 'image', None)
+                        if m_img is not None:
+                            skin_smooth_targets[source.as_pointer()] = (m_img, skin_id)
             if mode == 'PMX_STYLIZED':
                 info['bridge'] = game_bridge.attach(
                     source, surface, outline, owner,
@@ -210,8 +231,27 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     'role': row['role'],
                     'enabled': outline_ok,
                 }
+            # 皮肤轮廓平滑修改器须挂在描边 GN 之前，使描边壳随平滑后的皮肤剪影贴合
+            smooth_info = None
+            for mat in ob.data.materials:
+                if mat is None:
+                    continue
+                target = skin_smooth_targets.get(mat.as_pointer())
+                if target is not None:
+                    skin_img, skin_id = target
+                    smooth_info = skin_smooth_gn.attach(
+                        ob, owner,
+                        skin_image=skin_img,
+                        skin_id=skin_id,
+                        enabled=bool(skin_smooth),
+                        strength=float(skin_smooth_strength),
+                    )
+                    break
             info = outline_geometry.attach(ob, specs, groups['LightHead'], owner, camera=camera)
-            diagnostics.append({'object': ob.name, 'per_face_outline': info})
+            entry = {'object': ob.name, 'per_face_outline': info}
+            if smooth_info is not None:
+                entry['skin_smooth'] = smooth_info
+            diagnostics.append(entry)
         return diagnostics, used_hashes
     finally:
         # Detached construction materials are NOT source IDs and no longer needed.

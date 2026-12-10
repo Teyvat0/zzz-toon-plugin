@@ -251,10 +251,19 @@ class NPR53BackendUnitTests(unittest.TestCase):
         self.assertFalse(ok_nan)
         self.assertEqual(stats_nan['reason'], 'non-finite')
 
+        # 拆分后新出现的零长度法线 = 损坏，仍然拒绝。
         zero_v = np.zeros((1, 3), dtype=np.float32)
         ok_zero, stats_zero = native_split._custom_normal_reencode_ok(zero_v, old_oct)
         self.assertFalse(ok_zero)
         self.assertEqual(stats_zero['reason'], 'zero-length')
+
+        # 原作者数据本身就是零长度（退化面，如 3.0 绳匠 哲 的 7 个角）：这些角没有方向
+        # 可比，跳过而不是判损坏，并在 stats 里记账。
+        old_zero = np.zeros((1, 3), dtype=np.float32)
+        part_valid = np.array([[0.0, 0.0, 1.0]], dtype=np.float32)
+        ok_degen, stats_degen = native_split._custom_normal_reencode_ok(part_valid, old_zero)
+        self.assertTrue(ok_degen)
+        self.assertEqual(stats_degen['degenerate_loops_skipped'], 1)
 
     def test_action_fcurves_cross_version(self):
         self.assertEqual(queries.action_fcurves(None), [])

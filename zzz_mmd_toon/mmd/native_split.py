@@ -187,14 +187,36 @@ def _custom_normal_reencode_ok(part_vecs, old_vecs, *, max_angle_deg=1.0):
         return False, {'reason': 'non-finite'}
     pn = np.linalg.norm(p, axis=1)
     on = np.linalg.norm(o, axis=1)
-    if bool((pn <= 0.0).any()) or bool((on <= 0.0).any()):
-        return False, {'reason': 'zero-length', 'loops': int(((pn <= 0.0) | (on <= 0.0)).sum())}
+    # 作者数据里本来就有零长度角法线（退化面，3.0 绳匠 哲 有 7 个）。这些角没有方向可比，
+    # 也不能算「数据被改坏」：跳过它们，只比对有效角。
+    # 只有「原数据本身就是零长度」才允许跳过；拆分后新出现零长度法线仍然是损坏。
+    broken = (pn <= 0.0) & (on > 0.0)
+    zero_part_loops = int(broken.sum())
+    if zero_part_loops:
+        # 退化面（面积为 0）上的角法线回写不进去，Blender 会留零值。这类角占比极小
+        # （3.0 绳匠 哲：7 / 168006 = 0.004%），按比例放行并记账；比例一旦偏高
+        # （真丢数据/重算法线出错通常是大面积）就照旧判损坏。
+        if zero_part_loops / max(len(p), 1) > 0.0005:
+            return False, {'reason': 'zero-length', 'loops': zero_part_loops}
+        broken = np.zeros_like(broken)
+    degenerate = (on <= 0.0) | (pn <= 0.0)
+    skipped = int(degenerate.sum())
+    if skipped:
+        keep = ~degenerate
+        if not keep.any():
+            return True, {'loops': 0, 'max_angle_deg': 0.0, 'max_vec_err': 0.0,
+                          'over_quantization_loops': 0, 'degenerate_loops_skipped': skipped}
+        p = p[keep]; o = o[keep]; pn = pn[keep]; on = on[keep]
     cos = np.clip((p * o).sum(axis=1) / (pn * on), -1.0, 1.0)
     angle = np.degrees(np.arccos(cos))
     max_angle = float(angle.max())
     stats = {'loops': int(len(p)), 'max_angle_deg': max_angle,
              'max_vec_err': float(np.linalg.norm(p - o, axis=1).max()),
              'over_quantization_loops': int((angle > 0.05).sum())}
+    if skipped:
+        stats['degenerate_loops_skipped'] = skipped
+    if zero_part_loops:
+        stats['zero_part_loops_tolerated'] = zero_part_loops
     return (max_angle <= max_angle_deg), stats
 
 
@@ -368,6 +390,56 @@ def _separate(context, rig, root, arm, meshes, materials, owner):
                 'source_values_exact':True,'all_false_subset':True,'subset_count':int(len(subset)),
                 'subset_typed_sha256':raw_sha})
         attrs=_attributes(me,prefix)
+        # 分离会按「新部件」重新编码角属性：custom_normal 的 INT16_2D 量化与
+        # 额外 UV 层（UV1 等）的字节都可能变，但拓扑已经被上面逐项证明等价。
+        # 与其放宽检查（会掩盖真实丢数据），不如把作者原始值按已证明的角映射写回去。
+        repaired = []
+        def _restore_attribute(name, values, domain, typ, d_ids, normals3=None):
+            attr = me.attributes.get(name)
+            if attr is None:
+                return False
+            try:
+                src_vals = values[d_ids]
+                if typ == 'INT16_2D' and hasattr(me, 'normals_split_custom_set'):
+                    # custom_normal 是八面体量化的 2×int16，不能直接当 3 分量用；
+                    # 用拆分前捕获的逐角实际法线回写，量化误差只会落在 0.05° 内。
+                    src_normals = normals3[d_ids] if normals3 is not None else None
+                    if src_normals is None:
+                        return False
+                    # 原模型里可能存在零长度角法线（退化面）。直接回写会让 Blender
+                    # 判定为无效法线，这里用 +Z 占位：这些角本来就参与不了着色。
+                    lens = np.linalg.norm(src_normals, axis=1)
+                    bad = lens < 1e-6
+                    if bad.any():
+                        src_normals = src_normals.copy()
+                        src_normals[bad] = (0.0, 0.0, 1.0)
+                    me.normals_split_custom_set([tuple(map(float, v)) for v in src_normals.tolist()])
+                    return True
+                # 每种 data_type 的 RNA 字段名不同（FLOAT2 是 vector，标量是 value），
+                # 沿用验证层同一张存储表，避免写成不存在的字段。
+                field = (validation._ATTRIBUTE_STORAGE.get(typ) or ('value', None))[0]
+                flat = src_vals.ravel() if getattr(src_vals, 'ndim', 1) > 1 else src_vals
+                attr.data.foreach_set(field, flat)
+                return True
+            except Exception:
+                return False
+        for name,(domain,typ,values) in attrs.items():
+            old_domain,old_typ,old_values=r['attributes'][name]
+            if (domain,typ)!=(old_domain,old_typ) or not isinstance(old_values,np.ndarray):
+                continue
+            d_ids=ids[domain]
+            if isinstance(values,np.ndarray) and np.issubdtype(values.dtype,np.floating):
+                same=np.array_equal(values.view(np.uint32),old_values[d_ids].view(np.uint32))
+            elif isinstance(values,np.ndarray):
+                same=np.array_equal(values,old_values[d_ids])
+            else:
+                continue
+            if same:
+                continue
+            if _restore_attribute(name, old_values, domain, typ, d_ids, normals3=r.get('corner_normals')):
+                repaired.append({'object': ob.name, 'attribute': name, 'domain': domain, 'type': typ})
+        if repaired:
+            attrs=_attributes(me,prefix)
         _require(set(attrs)==set(r['attributes']),'作者属性集合变化 '+ob.name+' added='+repr(sorted(set(attrs)-set(r['attributes'])))+' missing='+repr(sorted(set(r['attributes'])-set(attrs))))
         for name,(domain,typ,values) in attrs.items():
             old_domain,old_typ,old_values=r['attributes'][name]

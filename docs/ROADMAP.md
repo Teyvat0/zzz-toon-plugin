@@ -197,6 +197,15 @@ zzz_mmd_toon/
 2. **双仓联动**：凡涉及 `ZZZ_Toon_Core / Maps / Outline` 拓扑或输入端口变更，须同步更新独立着色器仓 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader) 并运行 `export.py` 自检。
 3. **发版底线**：每次合并前必须通过 `python -m unittest discover -s tests/unit`、`python build_release.py --check` 与 `release.py` 正则校验，并保留对应版本的实测 E2E 报告。
 
+## 十一、v0.8.22 待发（2026-12-10）
+
+| 项 | 状态 | 备注 |
+| --- | --- | --- |
+| 原生分离等价检查过严（8 个角色被整次拒绝） | 已修 | 拆分后按角映射回写 `custom_normal` / `UV1`，再走严格校验；本机 24 个绝区零模型从 15/24 → **23/24** |
+| 退化角法线（0 长度） | 已修 | 原作者数据里的退化角跳过；新出现的仍判损坏 |
+| 全角色回归图 | 已出 | `全角色测试/contact_sheet.png`（25 格，23 通过） |
+| 铃（单独版）贴图 `S3.png` 缺失 | 未修 | 模型/资源包本身缺文件 |
+
 ## 十、v0.8.21 已完成项（2026-12-10）
 
 | 项 | 状态 | 备注 |

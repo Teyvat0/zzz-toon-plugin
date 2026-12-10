@@ -94,6 +94,11 @@ class ZZZ_PT_panel(bpy.types.Panel):
         big.scale_y = 1.7
         big.operator('zzz_toon.run', text='3  一键配置并渲染', icon='RENDER_STILL')
         _draw_status(layout, context, settings)
+        tip = layout.box()
+        tip.label(text='出图后头发/部件整块发黑？', icon='INFO')
+        _wrapped(tip, context,
+                 '多半是名字以 + 结尾的加法叠层。展开「高级与回退」，取消勾选「显示未证明的加法叠层」即可，不用重新配置。',
+                 'NONE', limit=4)
         if lighting.group_for(context.scene):
             layout.prop(settings, 'main_light', text='主光', icon='LIGHT_SUN')
 
@@ -114,6 +119,11 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         col = layout.column(align=True)
         col.prop(settings, 'outline_scale')
         col.prop(settings, 'show_unproven_overlays')
+        hint = layout.box()
+        hint.label(text='头发或某个部位发黑？先看这里', icon='INFO')
+        _wrapped(hint, context,
+                 '名字以 ' + '`+`' + ' 结尾的部件是模型作者的重复层（乘法/加法叠层），盖在头发、皮肤或衣服上会整块发黑。上面把「显示未证明的加法叠层」取消勾选就能一键隐藏，不用重新配置、也不影响其它材质。',
+                 'NONE', limit=6)
         col.prop(settings, 'chrome_hue')
         col.prop(settings, 'chrome_sat')
         col.prop(settings, 'chrome_val')

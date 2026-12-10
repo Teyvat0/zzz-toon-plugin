@@ -12,6 +12,10 @@
 |:---:|:---:|:---:|
 | ![伊芙琳](docs/images/evelyn.jpg) | ![克拉蕾](docs/images/claret.jpg) | ![挽昼](docs/images/eldreda.jpg) |
 
+> [!TIP]
+> **出图后头发、脸或某个部位整块发黑？** 先试这个：展开「高级与回退」，把 **「显示未证明的加法叠层」取消勾选**。
+> 名字以 `+` 结尾的部件是模型作者留的重复层（例如 `髮+`、`后发+`、`外套+`），盖在原部件上经常就整块变黑。这一项改完不用重新配置，也不影响其它材质。
+
 > 同人性质的非官方项目，与米哈游无关。仓库里不含任何角色模型、游戏贴图或游戏数据，这些需要你自己准备。
 
 当前版本 **0.8.21**，下载见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。着色器部分单独开源：[zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。

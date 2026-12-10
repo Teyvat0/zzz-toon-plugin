@@ -109,8 +109,8 @@ def main():
     check('render_scene_active', scene.get('zzz_owner') == data.get('owner'), scene.name)
     rows = data.get('mapping') or []
     check('mapping_rows', bool(rows) and all(r.get('slot') is not None and r.get('name') for r in rows), len(rows))
-    # Additive overlay passes (trailing '+', e.g. 髮+) are dropped from the render by
-    # design: the asset pack has no counterpart, so they are not 'unresolved'.
+    # 名字以 '+' 结尾的加法叠层不参与 '未解析' 判定：0.8.21 起头发类（髮+/后发+）
+    # 默认不渲染，其余 '+' 层照常渲染但归入可一键关闭的集合。
     missing = [{'name': r.get('name'), 'stem': r.get('stem'), 'keep': r.get('keep_original'),
                'preserve': r.get('preserve_source_texture')} for r in rows if not r.get('stem')
                and not is_additive_overlay(r.get('name'))
@@ -137,6 +137,10 @@ def main():
     eye_aovs = {(a.name, a.type) for a in eye.aovs}
     check('main_aovs', {('Normal', 'COLOR'), ('Rim', 'COLOR'), ('Hair', 'VALUE'), ('Avatar', 'VALUE')} <= main_aovs, sorted(map(list, main_aovs)))
     check('eye_aovs', {('Eye', 'VALUE'), ('Eyebrow', 'VALUE')} <= eye_aovs, sorted(map(list, eye_aovs)))
+    # 0.8.21 修复：叠层集合若留在 Eye 通道里，眼透叠回来的是「头发盖眼的自己」，效果等于没有。
+    leaked = [lc.collection.name for lc in eye.layer_collection.children
+              if lc.collection.name.startswith('ZZZ_加法叠层_未证明_') and not lc.exclude]
+    check('eye_layer_excludes_overlays', not leaked, leaked)
     comp = getattr(scene, 'compositing_node_group', None)
     check('compositor_group', comp is not None, getattr(comp, 'name', None))
 

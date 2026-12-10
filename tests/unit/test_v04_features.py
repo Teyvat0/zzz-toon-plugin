@@ -173,15 +173,15 @@ class Phase4LutDdsAndCwdTests(unittest.TestCase):
             struct.pack_into('<I4sI', hdr, 80, 0x4, b'DX10', 0)
             dx10 = struct.pack('<5I', 10, 3, 0, 1, 0)
             pixels = np.zeros((h, w, 4), dtype='<f2')
-            # DDS 第 0 行（顶部）写入标记值 [0.25, 0.5, 0.75, 1.0]；翻转后应落到返回数组最后一行
+            # DirectX/Unity 3D LUT DDS 第 0 行对应 Green=0.0，与 Blender v=0 直接对齐，不做 Y 轴翻转
             pixels[0, 0] = np.array([0.25, 0.5, 0.75, 1.0], dtype='<f2')
             pixels[h - 1, 10] = np.array([1.5, 0.1, 0.2, 1.0], dtype='<f2')
             p.write_bytes(bytes(hdr) + dx10 + pixels.tobytes())
 
             decoded = compositor_post.read_dds_rgba(p)
             self.assertEqual(decoded.shape, (h, w, 4))
-            self.assertTrue(np.allclose(decoded[h - 1, 0], [0.25, 0.5, 0.75, 1.0], atol=1e-3))
-            self.assertTrue(np.allclose(decoded[0, 10], [1.5, 0.1, 0.2, 1.0], atol=1e-3))
+            self.assertTrue(np.allclose(decoded[0, 0], [0.25, 0.5, 0.75, 1.0], atol=1e-3))
+            self.assertTrue(np.allclose(decoded[h - 1, 10], [1.5, 0.1, 0.2, 1.0], atol=1e-3))
 
             # 错误尺寸或压缩格式应报错
             bad_size = Path(td) / 'bad_size.dds'

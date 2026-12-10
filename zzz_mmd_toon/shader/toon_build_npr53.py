@@ -168,7 +168,19 @@ def _build_albedo_prep(suffix, reuse_existing):
     seen = g.smooth(g.math('SUBTRACT', d_f, thr), 0.0, 0.02, label='Front Facing')
     nose = g.math('MULTIPLY', g.math('SUBTRACT', seen, gi_n.outputs['Nose Alpha'], clamp=True),
                   g.math('MULTIPLY', gi_n.outputs['Nose Line'], gi_n.outputs['Is Face']), label='Nose Line Mask')
-    base_nose = g.mix(nose, gi_n.outputs['Base Color'], gi_n.outputs['Nose Color'], label='Mix Nose Line')
+    # 鼻线基于肤色 HSV 自适应染色（PS261 nose_hsv 公式 + 与 Nose Color 温和校准混合，避免不同肤色偏红或发灰）
+    sep_hsv = g.n('ShaderNodeSeparateColor', label='Base HSV')
+    sep_hsv.mode = 'HSV'
+    g.L(gi_n.outputs['Base Color'], sep_hsv.inputs['Color'])
+    v_term = g.math('SUBTRACT', 0.8, g.math('MULTIPLY', 0.2, g.math('SUBTRACT', g.math('ADD', 1.0, sep_hsv.outputs[2]), sep_hsv.outputs[1])), clamp=True)
+    v_dark = g.math('MULTIPLY', sep_hsv.outputs[2], v_term, clamp=True, label='Nose V Dark')
+    comb_hsv = g.n('ShaderNodeCombineColor', label='Adaptive Nose Base')
+    comb_hsv.mode = 'HSV'
+    g.L(sep_hsv.outputs[0], comb_hsv.inputs[0])
+    g.L(sep_hsv.outputs[1], comb_hsv.inputs[1])
+    g.L(v_dark, comb_hsv.inputs[2])
+    nose_tint = g.mix(0.55, gi_n.outputs['Nose Color'], comb_hsv.outputs['Color'], label='Adaptive Nose Tint')
+    base_nose = g.mix(nose, gi_n.outputs['Base Color'], nose_tint, label='Mix Nose Line')
 
     g.parent_frame = fr_pur
     gi_p = g.sub_input(label='Purify Inputs')
@@ -269,6 +281,7 @@ def _build_body_lighting(suffix, reuse_existing):
             ('Shadow Softness', F, 2.0),
             ('Detail Dark', F, 0.15),
             ('Is Eye', F, 0.0),
+            ('Skin Mask', F, 0.0),
         ],
         outputs=[
             ('T Body', F),
@@ -300,7 +313,16 @@ def _build_body_lighting(suffix, reuse_existing):
     sr_soft = g.mix(0.0, 1.0, sep_sr.outputs['Red'], kind='FLOAT', label='Cast Shadow Weight (0.0 Clean NPR)')
     lit = g.math('MULTIPLY', sr_soft, g.math('SUBTRACT', 1.0, gi_l.outputs['Contact Shadow']), label='Cast x Contact')
     recv = g.mix(gi_l.outputs['Receive Shadow'], 1.0, lit, kind='FLOAT', label='Receive Shadow Gate')
-    x = g.math('ADD', g.math('MULTIPLY', hl, recv), gi_l.outputs['Shade Bias'], label='Body Term + Bias')
+    # 双面布料背面温和压暗（仅作用于非皮肤、非眼部且受光的背面，使裙摆/袖口内衬自然落入浅阴影而不发黑）
+    geo_l = g.n('ShaderNodeNewGeometry', label='Per-Light Backfacing')
+    cloth_back_l = g.math(
+        'MULTIPLY',
+        g.math('MULTIPLY', geo_l.outputs['Backfacing'], g.math('SUBTRACT', 1.0, gi_l.outputs['Skin Mask'], clamp=True)),
+        g.math('MULTIPLY', g.math('SUBTRACT', 1.0, gi_l.outputs['Is Eye'], clamp=True), g.math('MAXIMUM', gi_l.outputs['Receive Shadow'], 0.0, clamp=True)),
+        label='Cloth Backface Gate',
+    )
+    eff_bias_l = g.math('MULTIPLY_ADD', cloth_back_l, -0.22, gi_l.outputs['Shade Bias'], label='Bias + Backface Darken')
+    x = g.math('ADD', g.math('MULTIPLY', hl, recv), eff_bias_l, label='Body Term + Bias')
     t_body = g.mix(gi_l.outputs['Is Eye'], x, 2.0, kind='FLOAT', label='Eyes Force Lit (2.0)')
 
     mask_clamp = g.math('MINIMUM', le.outputs['Mask'], 1.0, clamp=True, label='Clamp Light Mask')
@@ -321,7 +343,14 @@ def _build_body_lighting(suffix, reuse_existing):
 
     lit_s = g.math('SUBTRACT', 1.0, gi_d.outputs['Contact Shadow'], label='Static Contact')
     recv_s = g.mix(gi_d.outputs['Receive Shadow'], 1.0, lit_s, kind='FLOAT', label='Static Receive Gate')
-    t_prev_raw = g.math('ADD', g.math('MULTIPLY', hl_map_s, recv_s), gi_d.outputs['Shade Bias'], label='Static Preview Term')
+    cloth_back_s = g.math(
+        'MULTIPLY',
+        g.math('MULTIPLY', geo.outputs['Backfacing'], g.math('SUBTRACT', 1.0, gi_d.outputs['Skin Mask'], clamp=True)),
+        g.math('MULTIPLY', g.math('SUBTRACT', 1.0, gi_d.outputs['Is Eye'], clamp=True), g.math('MAXIMUM', gi_d.outputs['Receive Shadow'], 0.0, clamp=True)),
+        label='Static Backface Gate',
+    )
+    eff_bias_s = g.math('MULTIPLY_ADD', cloth_back_s, -0.22, gi_d.outputs['Shade Bias'], label='Static Bias + Backface')
+    t_prev_raw = g.math('ADD', g.math('MULTIPLY', hl_map_s, recv_s), eff_bias_s, label='Static Preview Term')
     t_preview = g.mix(gi_d.outputs['Is Eye'], t_prev_raw, 2.0, kind='FLOAT', label='Preview Eyes Lit (2.0)')
     # 无光基底层：Receive Shadow=1 时阴影部分从纯暗部(0 + ShadeBias)起步，Receive Shadow=0 时保留常量亮部(1 + ShadeBias)
     t_base_body = g.math('ADD', g.math('SUBTRACT', 1.0, gi_d.outputs['Receive Shadow']), gi_d.outputs['Shade Bias'], label='Base Unlit Term')
@@ -977,7 +1006,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_entry.outputs['Light Dir'], n_body_lit.inputs['Light Dir'])
     g.L(n_albedo.outputs['Base Color'], n_body_lit.inputs['Base Color'])
     g.L(n_contact.outputs['Contact Shadow'], n_body_lit.inputs['Contact Shadow'])
-    wire_from_map(gi2.outputs, n_body_lit, ('Receive Shadow', 'Shade Bias', 'Shadow Softness', 'Detail Dark'))
+    wire_from_map(gi2.outputs, n_body_lit, ('Receive Shadow', 'Shade Bias', 'Shadow Softness', 'Detail Dark', 'Skin Mask'))
     g.L(n_entry.outputs['Is Eye'], n_body_lit.inputs['Is Eye'])
 
     n_face_sdf = grp('face_sdf', '06 · Face SDF Threshold', fr2)

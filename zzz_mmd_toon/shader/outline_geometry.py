@@ -6,7 +6,7 @@ The evaluated FACE attribute distinguishes original and generated shell branches
 import json
 import bpy
 from ..core.queries import gn_mod_input_data_path, gn_mod_set_input
-from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND
+from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND, VIEW_PLANE_FACTOR, HAIR_Z_OFFSET
 
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'
 GLOBAL_SCALE_SOCKET = 'Global Scale'
@@ -82,6 +82,20 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     links.new(distance.outputs['Value'], frame.inputs[0]); links.new(src.outputs['Frame Scale'], frame.inputs[1])
     scaled_frame = nodes.new('ShaderNodeMath'); scaled_frame.operation = 'MULTIPLY'
     links.new(frame.outputs[0], scaled_frame.inputs[0]); links.new(src.outputs[GLOBAL_SCALE_SOCKET], scaled_frame.inputs[1])
+    cam_fwd_out = None
+    view_ray_out = None
+    if cam_obj is not None and hasattr(bpy.types, 'FunctionNodeRotateVector'):
+        rot_fwd = nodes.new('FunctionNodeRotateVector')
+        rot_fwd.inputs['Vector'].default_value = (0.0, 0.0, -1.0)
+        links.new(camera_node.outputs['Rotation'], rot_fwd.inputs['Rotation'])
+        cam_fwd_out = rot_fwd.outputs['Vector']
+    if cam_obj is not None:
+        v_delta = nodes.new('ShaderNodeVectorMath'); v_delta.operation = 'SUBTRACT'
+        links.new(pos.outputs['Position'], v_delta.inputs[0])
+        links.new(camera_node.outputs['Location'], v_delta.inputs[1])
+        v_unit = nodes.new('ShaderNodeVectorMath'); v_unit.operation = 'NORMALIZE'
+        links.new(v_delta.outputs['Vector'], v_unit.inputs[0])
+        view_ray_out = v_unit.outputs['Vector']
     emitted = []
     for slot, spec in sorted(slot_specs.items()):
         # Generate shells even when initial native alpha is zero: a later native
@@ -104,12 +118,47 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         links.new(_small_islands(nodes, links, frame.outputs[0]), drop.inputs['Selection'])
         flip = nodes.new('GeometryNodeFlipFaces'); links.new(drop.outputs['Geometry'], flip.inputs['Mesh'])
         normal = nodes.new('GeometryNodeInputNormal')
+        extrude_dir = normal.outputs['Normal']
+        if cam_fwd_out is not None and VIEW_PLANE_FACTOR > 0.0:
+            # 将挤出法线向相机视平面压平（带零向量退化保护），保证斜角轮廓宽度更均匀
+            ndf = nodes.new('ShaderNodeVectorMath'); ndf.operation = 'DOT_PRODUCT'
+            links.new(extrude_dir, ndf.inputs[0]); links.new(cam_fwd_out, ndf.inputs[1])
+            proj = nodes.new('ShaderNodeVectorMath'); proj.operation = 'SCALE'
+            links.new(cam_fwd_out, proj.inputs[0]); links.new(ndf.outputs['Value'], proj.inputs['Scale'])
+            n_flat = nodes.new('ShaderNodeVectorMath'); n_flat.operation = 'SUBTRACT'
+            links.new(extrude_dir, n_flat.inputs[0]); links.new(proj.outputs['Vector'], n_flat.inputs[1])
+            n_len = nodes.new('ShaderNodeVectorMath'); n_len.operation = 'LENGTH'
+            links.new(n_flat.outputs['Vector'], n_len.inputs[0])
+            n_ok = nodes.new('ShaderNodeMath'); n_ok.operation = 'GREATER_THAN'
+            links.new(n_len.outputs['Value'], n_ok.inputs[0]); n_ok.inputs[1].default_value = 1e-4
+            vp_w = nodes.new('ShaderNodeMath'); vp_w.operation = 'MULTIPLY'
+            links.new(n_ok.outputs[0], vp_w.inputs[0]); vp_w.inputs[1].default_value = float(VIEW_PLANE_FACTOR)
+            n_flat_u = nodes.new('ShaderNodeVectorMath'); n_flat_u.operation = 'NORMALIZE'
+            links.new(n_flat.outputs['Vector'], n_flat_u.inputs[0])
+            n_mix = nodes.new('ShaderNodeMix'); n_mix.data_type = 'VECTOR'; n_mix.clamp_factor = True
+            links.new(vp_w.outputs[0], n_mix.inputs[0])
+            links.new(extrude_dir, n_mix.inputs[4])
+            links.new(n_flat_u.outputs['Vector'], n_mix.inputs[5])
+            n_out = nodes.new('ShaderNodeVectorMath'); n_out.operation = 'NORMALIZE'
+            links.new(n_mix.outputs[1], n_out.inputs[0])
+            extrude_dir = n_out.outputs['Vector']
         width = nodes.new('ShaderNodeMath'); width.operation = 'MULTIPLY'
         links.new(scaled_frame.outputs[0], width.inputs[0]); width.inputs[1].default_value = -float(spec['width']) * WIDTH_K
         offset = nodes.new('ShaderNodeVectorMath'); offset.operation = 'SCALE'
-        links.new(normal.outputs['Normal'], offset.inputs[0]); links.new(width.outputs[0], offset.inputs['Scale'])
+        links.new(extrude_dir, offset.inputs[0]); links.new(width.outputs[0], offset.inputs['Scale'])
+        final_offset = offset.outputs['Vector']
+        z_off = float(spec.get('z_offset', HAIR_Z_OFFSET if spec.get('role') == 'hair' else 0.0))
+        if view_ray_out is not None and z_off > 0.0:
+            # 头发描边壳沿视线方向微后推，减少额前多层碎发描边黑糊/穿插
+            z_mag = nodes.new('ShaderNodeMath'); z_mag.operation = 'MULTIPLY'
+            links.new(scaled_frame.outputs[0], z_mag.inputs[0]); z_mag.inputs[1].default_value = z_off
+            z_push = nodes.new('ShaderNodeVectorMath'); z_push.operation = 'SCALE'
+            links.new(view_ray_out, z_push.inputs[0]); links.new(z_mag.outputs[0], z_push.inputs['Scale'])
+            add_off = nodes.new('ShaderNodeVectorMath'); add_off.operation = 'ADD'
+            links.new(final_offset, add_off.inputs[0]); links.new(z_push.outputs['Vector'], add_off.inputs[1])
+            final_offset = add_off.outputs['Vector']
         setpos = nodes.new('GeometryNodeSetPosition')
-        links.new(flip.outputs['Mesh'], setpos.inputs['Geometry']); links.new(offset.outputs['Vector'], setpos.inputs['Offset'])
+        links.new(flip.outputs['Mesh'], setpos.inputs['Geometry']); links.new(final_offset, setpos.inputs['Offset'])
         # Retain the selected faces' ORIGINAL material index and SAME material ID.
         links.new(mark(setpos.outputs['Geometry'], True), join.inputs['Geometry'])
         emitted.append({'slot': int(slot), 'material': spec['material'].name,

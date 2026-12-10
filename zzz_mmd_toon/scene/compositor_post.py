@@ -19,7 +19,7 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '5'
+VERSION = '6'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -131,8 +131,8 @@ def read_dds_rgba(filepath):
     arr = arr.reshape(height, width, 4)
     if swap_rb:
         arr = arr[:, :, [2, 1, 0, 3]]
-    # DDS 行序为自顶向下，Blender Image.pixels 为自底向上，翻转 Y 轴
-    return np.ascontiguousarray(arr[::-1, :, :])
+    # DirectX/Unity 1024×32 3D LUT DDS 的第 0 行对应 Green=0.0，与 Blender v=0 采样坐标直接对齐，不能翻转 Y 轴
+    return np.ascontiguousarray(arr)
 
 
 def _mark_lut_image(im, owner):
@@ -382,11 +382,23 @@ def build_lut_group(owner=None):
 
     min_lin = 2.0 ** LOG_MIN
     inv_span = 1.0 / (LOG_MAX - LOG_MIN)
+    use_builtin = _m(tree, 'SUBTRACT', 1.0, use_ext)
 
-    def _encode_ch(sock):
+    def _encode_builtin(sock):
         safe = _m(tree, 'MAXIMUM', sock, min_lin)
         lg = _m(tree, 'LOGARITHM', safe, 2.0)
         return _m(tree, 'MULTIPLY', _m(tree, 'SUBTRACT', lg, LOG_MIN), inv_span, clamp=True)
+
+    def _encode_ps26(sock):
+        # 绝区零实机 PS26 Log 编码（供 Mode == 2 外部游戏 1024×32 .dds LUT 使用）
+        lin = _m(tree, 'MAXIMUM', _m(tree, 'MULTIPLY_ADD', sock, 5.55555582, 0.0479959995), 1e-30)
+        lg = _m(tree, 'LOGARITHM', lin, 2.0)
+        return _m(tree, 'MULTIPLY_ADD', lg, 0.0734997839, 0.386036009, clamp=True)
+
+    def _encode_ch(sock):
+        u_bi = _encode_builtin(sock)
+        u_ex = _encode_ps26(sock)
+        return _m(tree, 'ADD', _m(tree, 'MULTIPLY', u_bi, use_builtin), _m(tree, 'MULTIPLY', u_ex, use_ext), clamp=True)
 
     r_u = _encode_ch(sep.outputs[0])
     g_u = _encode_ch(sep.outputs[1])

@@ -14,7 +14,7 @@ EXPECTED = {
     '_ZZZ53_02_AlbedoPrep': (16, 1),
     '_ZZZ53_03_ContactShadow': (2, 1),
     '_ZZZ53_04_NormalBlend': (2, 2),
-    '_ZZZ53_05_BodyLighting': (10, 5),
+    '_ZZZ53_05_BodyLighting': (11, 5),
     '_ZZZ53_06_FaceSDF': (21, 3),
     '_ZZZ53_07_ShadePalette': (5, 3),
     '_ZZZ53_08_ToonBands': (12, 2),

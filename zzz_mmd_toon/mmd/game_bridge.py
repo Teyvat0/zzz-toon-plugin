@@ -11,7 +11,7 @@ from ..core.constants import (
 from ..core.queries import eye_shadow_tint_input
 from ..mapping import common, resources
 from ..shader import backend as shader_backend
-from ..shader import toon_surface
+from ..shader import toon_surface, viewport_preview
 from ..shader.outline_geometry import SHELL_ATTRIBUTE
 
 
@@ -149,7 +149,8 @@ def _mask_aovs(tree, surface_factor, only=None):
                 tree.links.new(surface_factor, mul.inputs[1]); tree.links.new(mul.outputs[0], socket)
 
 
-def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True, emissive_from_base=False, cull='AUTO', blend_mode='HASHED'):
+def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True,
+           emissive_from_base=False, cull='AUTO', blend_mode='HASHED', viewport_eye=False):
     """Commit only predecoded/prehashed inputs; restore local original links on error."""
     if source.get('zzz_owner'):
         raise RuntimeError('原材质已有渲染挂接: ' + source.name)
@@ -285,6 +286,8 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             shell = group.nodes.new('ShaderNodeMixShader'); shell.name = 'ZZZ_LiveAlphaOutline'
             group.links.new(shadow_mask.outputs[0], shell.inputs[0]); group.links.new(transparent.outputs[0], shell.inputs[1]); group.links.new(outline_shader, shell.inputs[2])
             final = group.nodes.new('ShaderNodeMixShader'); final.name = 'ZZZ_OriginalOrShell'
+            if role == 'hair' and viewport_eye:
+                surface_shader = viewport_preview.hair_surface(group, surface_shader)
             group.links.new(shell_factor, final.inputs[0]); group.links.new(surface_shader, final.inputs[1]); group.links.new(shell.outputs[0], final.inputs[2])
             group.links.new(final.outputs[0], output.inputs['Shader'])
             # The surface is ZZZ_Toon_Core itself; it exposes the Avatar/Normal/Rim AOV data.

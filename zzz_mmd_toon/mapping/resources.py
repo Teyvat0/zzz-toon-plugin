@@ -23,7 +23,7 @@ IMAGE_EXTS = frozenset({
 
 def preview_backface_culling(md, role):
     """Audited Goo/5.3 preview raster state; not Unity/game pass equivalence."""
-    if role in {'eye', 'mouth', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'fx'}:
+    if role in {'eye', 'mouth', 'face_decal', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'fx'}:
         return False
     cull, double = md.get('_Cull'), md.get('_DoubleSided')
     return (cull == 2) or not (double == 1 or cull == 0)
@@ -77,6 +77,22 @@ def normalize_root(root) -> str:
     """
     path = _directory(root)
     return str(path.parent if path.name.casefold() == "materials" else path)
+
+
+def discover_resource_roots(root, *, max_depth=4):
+    """枚举含 Materials 与 Textures 的外观目录，跳过贴图库内部和目录链接。"""
+    pending = [(Path(normalize_root(root)), 0)]
+    found = []
+    while pending:
+        path, depth = pending.pop()
+        children = [p for p in path.iterdir() if p.is_dir() and not p.is_symlink()
+                    and not getattr(p, 'is_junction', lambda: False)()]
+        names = {p.name.casefold() for p in children}
+        if {'materials', 'textures'} <= names:
+            found.append(str(path))
+        elif depth < max_depth:
+            pending.extend((p, depth + 1) for p in children if p.name.casefold() not in {'materials', 'textures'})
+    return sorted(found, key=str.casefold)
 
 
 def _pairs(value, label: str) -> dict:

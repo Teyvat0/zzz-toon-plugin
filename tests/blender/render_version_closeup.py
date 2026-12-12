@@ -186,6 +186,7 @@ def main():
 
     settings = bpy.context.scene.zzz_toon
     _set(settings, 'resource_dir', resource)
+    _set(settings, 'no_resource_mode', os.environ.get('ZZZ_PMX_ONLY') == '1')
     _set(settings, 'output_dir', str(out_dir))
     _set(settings, 'samples', 8)
     _set(settings, 'resolution', RENDER_SIZE)

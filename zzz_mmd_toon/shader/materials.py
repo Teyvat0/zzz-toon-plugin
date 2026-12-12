@@ -29,11 +29,11 @@ BACKEND_VERSION = "0.1.0"
 DOMAIN_SOCKET = "1: Face, 2: Eye, 3: Body"
 ROLES = frozenset((
     "face", "body", "hair", "wing", "stocking", "weapon", "fx",
-    "eye", "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight", "mouth",
+    "eye", "eyebrow", "face_decal", "eye_shadow", "eye_shadow_texture", "eye_highlight", "mouth",
 ))
 ROLE_DOMAIN = {
     "face": 1, "body": 3, "hair": 3, "wing": 3, "stocking": 3, "weapon": 3, "fx": 2,
-    "eye": 2, "eyebrow": 2, "eye_shadow": 2,
+    "eye": 2, "eyebrow": 2, "face_decal": 2, "eye_shadow": 2,
     "eye_shadow_texture": 2, "eye_highlight": 2, "mouth": 2,
 }
 _BODY_ROLES = frozenset(("body", "hair", "wing", "stocking", "weapon"))
@@ -47,7 +47,7 @@ _EYE_AOV_ROLES = frozenset((
 _BROW_AOV_ROLES = frozenset(("eyebrow",))
 _OPAQUE_DOUBLE_ROLES = frozenset(("eye", "mouth"))
 _BLEND_DOUBLE_ROLES = frozenset((
-    "eyebrow", "eye_shadow", "eye_shadow_texture", "eye_highlight", "fx",
+    "eyebrow", "face_decal", "eye_shadow", "eye_shadow_texture", "eye_highlight", "fx",
 ))
 _CONFIG = None
 _GROUPS = {}

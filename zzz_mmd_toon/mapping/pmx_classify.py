@@ -84,6 +84,13 @@ def _is_al_emissive(raw_name):
     return bool(re.search(r'(?:[\u4e00-\u9fff]|[^a-zA-Z]|^)AL\d*$', s))
 
 
+def is_lip_surface(text):
+    """唇部贴片不参与眼透。按独立词匹配，避免 clip、slip 和唇膏道具。"""
+    return bool(re.search(
+        r'(?<![a-z])lips?(?![a-z])|(?:^|[\s_.+-])(?:嘴唇|上唇|下唇|唇|唇妆|唇妝|唇彩|唇色|口紅|口红)\d*(?=$|[\s_.+-])',
+        _text(text)))
+
+
 def classify_slot_name(
     name_j,
     name_e='',
@@ -107,8 +114,10 @@ def classify_slot_name(
     # 1. 高优先级结构件归 body，避免误命中“发/眼/耳”
     if any_sub((
         '发带', '髪飾', '髮飾', '发饰', '髪飾り', '头饰', '頭飾', '发簪', '耳环', '耳飾', '眼镜', '眼鏡',
+        '发卡', '髮卡', '發卡', '发夹', '髮夾', '髪留め', '髪留', '发箍', '髮箍', '髮帶',
+        '镜框', '鏡框', '镜片', '鏡片', 'メガネ', 'めがね',
         'hair accessory', 'hair_accessory', 'hairband', 'hairpin', 'glasses', 'earring',
-    )):
+    )) or re.search(r'(?<![a-z])(?:hair[\s_-]*(?:clips?|pins?|bands?)|headband|eyewear|eyeglass(?:es)?|eye[\s_-]+(?:lens(?:es)?|frames?))(?![a-z])', t):
         return 'body'
 
     # 2. 眼高光
@@ -124,7 +133,8 @@ def classify_slot_name(
 
     # 4. 脸部贴花 / 腮红 / 表情 / 投影面片（不进 Eye 图层、不写 Eyebrow AOV）
     if (
-        any_sub(('表情', 'cheek', 'blush', '腮红', '臉紅', '脸红', 'hairshadow', 'hair_shadow', '目下'))
+        is_lip_surface(t)
+        or any_sub(('表情', 'cheek', 'blush', '腮红', '臉紅', '脸红', 'hairshadow', 'hair_shadow', '目下'))
         or _has_word(t, ('nose',))
         or ('鼻' in t and not enabled_edge)
     ):
@@ -151,6 +161,7 @@ def classify_slot_name(
     # 7. 口腔 / 舌 / 齿
     if (
         any_sub(('舌', '齿', '齒', '歯', '牙', 'mouth', 'tongue', 'tooth', 'teeth'))
+        or re.search(r'(?:^|[\s_.+-])嘴[巴内內]?\d*(?=$|[\s_.+-])', t)
         or '口' in t
         or (_has_word(t, ('kou', 'she')) and (tex_face_or_eye or not enabled_edge))
     ):

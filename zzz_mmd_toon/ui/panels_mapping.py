@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """材质映射列表、诊断面板与实时微调面板。"""
 import json
+from pathlib import Path
 import bpy
 from ..core.constants import is_additive_overlay
 from ..mmd import game_bridge, mmd_adapter
 from ..scene import compositor_post, lighting
-from . import live_tune, ui_text
+from . import live_tune, slot_highlight, ui_text
 from .panels_main import _row_icon, _wrapped
 from .state import pending
 
@@ -73,6 +74,11 @@ class ZZZ_PT_mapping(bpy.types.Panel):
             return
         row = settings.rows[settings.row_index]
         box = layout.box()
+        tools = box.row(align=True)
+        enabled = slot_highlight.active(context)
+        tools.operator('zzz_toon.slot_highlight', icon='FACESEL', depress=enabled,
+                       text='关闭高亮' if enabled else '高亮此材质槽')
+        tools.operator('zzz_toon.slot_highlight', icon='VIEWZOOM', text='定位').frame = True
         box.label(text='%02d · %s' % (row.slot, row.source_name), icon='MATERIAL')
         if row.backend == 'PMX_STYLIZED' or settings.no_resource_mode:
             col_pmx = box.column(align=True)
@@ -115,6 +121,21 @@ def _draw_row_diagnostics(box, context, row):
     src_tag = next((e for e in ev if 'sha256' in e or 'MAE' in e), '')
     if src_tag:
         _wrapped(box, context, '图集证据: ' + src_tag, 'CHECKMARK', limit=2)
+    uv = info.get('uv_match') or {}
+    if not info.get('user_selected') and uv:
+        method = uv.get('method')
+        if method == 'UV_PIXEL':
+            gap = '无' if uv['gap'] is None else f"{uv['gap']:.3f}"
+            result = '已关联数据贴图，保留 PMX 源图' if uv['accepted'] else '保留 MMD 原材质'
+            if uv.get('reason') == 'NO_COMPATIBLE_JSON':
+                result += '（无相容材质 JSON）'
+            _wrapped(box, context, f"UV 像素 · 误差 {uv['score']:.3f} · 分差 {gap} · {result}", limit=3)
+        elif method == 'UV_BOUNDARY':
+            _wrapped(box, context, f"UV 边界候选 · {Path(uv['path']).name} · 仅供手动核对", limit=3)
+        elif method == 'UV_SKIPPED':
+            _wrapped(box, context, f"UV 匹配要求 2–24 张候选贴图，当前 {uv['count']} 张", limit=2)
+        else:
+            _wrapped(box, context, 'UV 样本不足或候选分差过小，保留 MMD 原材质', limit=2)
     states = info.get('unresolved_states') or {}
     if states:
         parts = [f'{k}={states[k]}' for k in ('missing', 'ambiguous', 'outside') if states.get(k)]
@@ -149,7 +170,8 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
         layout.use_property_split = True
         layout.use_property_decorate = False
-        configured = lighting.group_for(scene) is not None
+        light_tree = lighting.group_for(scene)
+        configured = light_tree is not None
 
         et = live_tune._comp_node(scene, 'ZZZ_EyeThrough')
         rim = live_tune._comp_node(scene, 'Group')
@@ -157,6 +179,10 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         box.label(text='前刘海眼透与边缘光', icon='HIDE_OFF')
         box.prop(settings, 'eye_opacity', text='眼睛透刘海', slider=True)
         box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
+        if configured and light_tree.get('zzz_viewport_eye'):
+            box.prop(settings, 'viewport_eye_preview')
+            if settings.viewport_eye_preview:
+                box.label(text='按头部眼区近似，F12 使用双层眼透')
         if configured and rim is not None and 'Brightness' in rim.inputs:
             box.prop(settings, 'rim_brightness', text='屏幕边缘光强度', slider=True)
         if not configured:
@@ -224,6 +250,9 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
 
         box = layout.box()
         box.label(text='近景皮肤轮廓平滑', icon='MOD_SUBSURF')
+        box.prop(settings, 'fast_preview')
+        if settings.fast_preview:
+            box.label(text='播放时跳过视口皮肤细分，保留描边')
         box.prop(settings, 'skin_smooth', text='启用皮肤剪影平滑（特写推荐）')
         if settings.skin_smooth:
             box.prop(settings, 'skin_smooth_strength', text='平滑强度', slider=True)

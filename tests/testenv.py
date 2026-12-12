@@ -1,7 +1,7 @@
 """Machine-specific test configuration, read from environment variables.
 
 ZZZ_MMD_TOOLS_PARENT  directory that contains the `mmd_tools` package
-                      (default: searches the Blender 4.4 user extension repos "blender_org" then "user_default")
+                      (default: checks the running Blender's extension repositories first)
 ZZZ_GOO_EXE           path of the Goo Engine 4.4.3 executable
                       (default: the running Blender when it reports "Goo")
 ZZZ_FIXTURES          JSON file {"kind": ["path/to/model.pmx", "path/to/resource_dir"]}
@@ -62,4 +62,16 @@ def fixtures():
     if not path.is_file():
         raise RuntimeError('Fixture list missing: ' + str(path) + '. Copy tests/fixtures.example.json to tests/fixtures.json '
                            'and fill in your own PMX and resource folders, or set ZZZ_FIXTURES.')
-    return {k: (v[0], v[1]) for k, v in json.loads(path.read_text(encoding='utf-8')).items()}
+    return {k: (v[0], v[1]) for k, v in json.loads(path.read_text(encoding='utf-8-sig')).items()}
+
+
+def assets_dir():
+    """Resolve the common game asset directory without storing host paths in Git."""
+    if os.environ.get('ZZZ_ASSETS_DIR'):
+        return Path(os.environ['ZZZ_ASSETS_DIR'])
+    if os.environ.get('ZZZ_FIXTURES') or Path(__file__).with_name('fixtures.json').is_file():
+        for _, resource in fixtures().values():
+            for parent in Path(resource).parents:
+                if parent.name == 'ZZZ-Characters' and parent.is_dir():
+                    return parent
+    return Path('ZZZ-Characters')

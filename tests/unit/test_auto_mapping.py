@@ -338,6 +338,35 @@ class RequiredResourceTests(MappingTestCase):
         self.assertEqual(result["rows"], [])
         self.assertTrue(any("资源目录无法解析" in error and "missing-folder" in error for error in result["errors"]))
 
+    def test_uv_fallback_keeps_source_color_and_respects_existing_binding(self):
+        import numpy as np
+        from zzz_mmd_toon.mapping import texture_fingerprint as uv
+        mat = material('Body')
+        points = np.array([(x, y) for x in np.linspace(.1, .7, 9) for y in np.linspace(.1, .7, 9)])
+        y, x = np.meshgrid(np.linspace(0, 1, 64), np.linspace(0, 1, 64), indexing='ij')
+        source = np.stack((x, y, (x + y) * .5, np.ones_like(x)), axis=-1)
+        doc = dump('MAT_X_Body', main='Best_D.png')
+        with virtual_resources({'MAT_X_Body.json': doc},
+                               pixels={'Best_D.png': (.2, .4, .6), 'Other_D.png': (.9, .9, .9)}) as v:
+            catalog = resources.resolve_catalog(v.root)
+            best = str(Path(v.root) / 'Textures' / 'Best_D.png')
+            other = str(Path(v.root) / 'Textures' / 'Other_D.png')
+            unresolved = {'slot': 1, 'name': 'Body', 'stem': '', 'role': 'body', 'keep_original': True,
+                          'warnings': [], 'evidence': [], 'unresolved_reason': '缺证据'}
+            confirmed = {**unresolved, 'slot': 0, 'stem': 'Preexisting', 'atlas_path': other}
+            errors = ['01 Body: 缺证据']
+            slot_errors = errors[:]
+            with patch.object(uv, 'slot_samples', return_value=(points, np.empty((0, 2, 2)))), \
+                    patch.object(uv, 'read_rgba', side_effect=[source, source, np.ones_like(source)]):
+                mapping._resolve_uv_fallback([confirmed, unresolved], [mat, mat], [object()],
+                                             catalog['materials'], catalog['index'],
+                                             {best: object(), other: object()}, {}, errors, slot_errors)
+            self.assertEqual(confirmed['stem'], 'Preexisting')
+            self.assertEqual(unresolved['stem'], 'MAT_X_Body')
+            self.assertTrue(unresolved['preserve_source_texture'])
+            self.assertFalse(unresolved['keep_original'])
+            self.assertFalse(errors or slot_errors)
+
     def test_empty_resource_catalog_is_error(self):
         with virtual_resources(default_auxiliaries=False) as v:
             result = mapping.plan([material("Body")], [], armature(), v.root)
@@ -498,6 +527,16 @@ class SemanticDomainTests(MappingTestCase):
         self.assert_mapped(result, ["MAT_X_Hair"])
         self.assertEqual(result["rows"][0]["role"], "body")
         self.assertTrue(any("保留身体域" in warning for warning in result["rows"][0]["warnings"]))
+
+    def test_lips_reuse_face_atlas_without_becoming_eyebrows(self):
+        docs = {"MAT_X_Face.json": dump("MAT_X_Face", role="face"),
+                "MAT_X_Eyebrow.json": dump("MAT_X_Eyebrow", role="eyebrow")}
+        mats = [material("脸"), material("唇", edge=False), material("嘴")]
+        with virtual_resources(docs, pixels={"Atlas.png": (0.2, 0.4, 0.6)}) as v:
+            result = mapping.plan(mats, [], armature(), v.root)
+        self.assert_mapped(result, ["MAT_X_Face"] * 3)
+        self.assertEqual([r["role"] for r in result["rows"]], ["face", "face_decal", "mouth"])
+        self.assertEqual(result["rows"][1]["outline"], 0.)
 
     def test_no_edge_face_patch_uses_eyebrow_domain_json(self):
         docs = {"MAT_X_Face.json": dump("MAT_X_Face", role="face"),

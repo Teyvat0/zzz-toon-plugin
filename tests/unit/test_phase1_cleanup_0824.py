@@ -18,7 +18,7 @@ if 'bpy' not in sys.modules:
 _bpy_mod = sys.modules['bpy']
 if not hasattr(_bpy_mod, 'types'):
     _bpy_mod.types = types.SimpleNamespace()
-for _cls_name in ('Operator', 'Panel', 'UIList', 'PropertyGroup', 'AddonPreferences'):
+for _cls_name in ('Operator', 'Panel', 'UIList', 'PropertyGroup', 'AddonPreferences', 'Object'):
     if not hasattr(_bpy_mod.types, _cls_name):
         setattr(_bpy_mod.types, _cls_name, type(_cls_name, (), {}))
 if 'bpy.props' not in sys.modules:

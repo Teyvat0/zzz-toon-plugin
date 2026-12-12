@@ -7,6 +7,7 @@
 """
 import json
 import bpy
+from . import viewport_preview
 
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input
 
@@ -93,7 +94,7 @@ def _build_skin_mask(nodes, links, skin_image, skin_id, uv_name, fr):
     return cmp_n.outputs[0]
 
 
-def _build_tree(name, owner, *, skin_image=None, skin_id=None, uv_name='UVMap'):
+def _build_tree(name, owner, *, skin_image=None, skin_id=None, uv_name='UVMap', scene=None):
     """构建单部件的 Phong Tessellation 皮肤剪影平滑几何节点树。"""
     tree = bpy.data.node_groups.new(name, 'GeometryNodeTree')
     tree['zzz_owner'] = owner
@@ -248,7 +249,24 @@ def _build_tree(name, owner, *, skin_image=None, skin_id=None, uv_name='UVMap'):
 
     sw = _place(nodes.new('GeometryNodeSwitch'), 2880, 120, label='开关直通（关时零细分）', parent=fr4)
     sw.input_type = 'GEOMETRY'
-    links.new(en_bool.outputs[0], sw.inputs['Switch'])
+    smooth_enabled = en_bool.outputs[0]
+    if scene is not None:
+        viewport = _place(nodes.new('GeometryNodeIsViewport'), 2180, -420, label='视口求值', parent=fr4)
+        playing = viewport_preview.driven_toggle(tree, scene, ('fast_preview', 'preview_playing'))
+        _place(playing.node, 2180, -600, parent=fr4)
+        only_viewport = _place(nodes.new('FunctionNodeBooleanMath'), 2420, -420, label='视口快速播放', parent=fr4)
+        only_viewport.operation = 'AND'
+        links.new(viewport.outputs[0], only_viewport.inputs[0])
+        links.new(playing, only_viewport.inputs[1])
+        disable = _place(nodes.new('FunctionNodeBooleanMath'), 2640, -420, label='播放时绕过平滑', parent=fr4)
+        disable.operation = 'NOT'
+        links.new(only_viewport.outputs[0], disable.inputs[0])
+        combine = _place(nodes.new('FunctionNodeBooleanMath'), 2640, -200, label='启用细分条件', parent=fr4)
+        combine.operation = 'AND'
+        links.new(disable.outputs[0], combine.inputs[0])
+        links.new(smooth_enabled, combine.inputs[1])
+        smooth_enabled = combine.outputs[0]
+    links.new(smooth_enabled, sw.inputs['Switch'])
     links.new(src.outputs['Geometry'], sw.inputs['False'])
     links.new(set_nrm.outputs['Mesh'], sw.inputs['True'])
 
@@ -265,7 +283,7 @@ def _socket_ident(tree, name):
     return None
 
 
-def attach(ob, owner, *, skin_image=None, skin_id=None, enabled=False, strength=DEFAULT_STRENGTH):
+def attach(ob, owner, *, skin_image=None, skin_id=None, enabled=False, strength=DEFAULT_STRENGTH, scene=None):
     """在描边修改器之前为皮肤相关分部挂接 Phong 平滑修改器（默认关闭）。"""
     uv_layers = getattr(ob.data, 'uv_layers', None)
     active_uv = getattr(uv_layers, 'active', None) if uv_layers else None
@@ -277,6 +295,7 @@ def attach(ob, owner, *, skin_image=None, skin_id=None, enabled=False, strength=
         skin_image=skin_image,
         skin_id=skin_id,
         uv_name=uv_name,
+        scene=scene,
     )
     mod = ob.modifiers.new(MODIFIER_NAME, 'NODES')
     mod.node_group = tree

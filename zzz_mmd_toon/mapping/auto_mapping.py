@@ -15,7 +15,8 @@ import unicodedata
 from collections import Counter
 from . import resources
 from ..core.constants import is_additive_overlay
-from .pmx_classify import classify_slot_name
+from .pmx_classify import classify_slot_name, is_lip_surface
+from . import texture_fingerprint
 
 try:
     import numpy as np
@@ -24,6 +25,16 @@ except ImportError:
 
 ROLES = {'body','face','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 NO_EDGE = {'eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth','fx'}
+
+
+def outline_for_role(role):
+    """默认描边宽度（帧比例）；角色改写后必须一起复核，不能沿用一个域的值。"""
+    if role in NO_EDGE:
+        return 0.
+    return (.24 if role == 'weapon' else .26 if role == 'stocking' else .30 if role == 'face'
+            else .34 if role == 'hair' else .38)
+
+
 FACE_ROLES = {'face','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -34,10 +45,10 @@ def _text(value):
 def classify_name(name):
     """游戏 JSON 路径的材质语义域：与纯 PMX 路径共用 pmx_classify.classify_slot_name（B2）。
 
-    PMX 专用的 face_decal（表情/腮红/鼻）在游戏资源里没有对应 JSON 语义域，并入 face。
+    唇部保留贴花域并复用 Face 图集。其余历史表情映射沿用 face。
     """
     role = classify_slot_name(name)
-    return 'face' if role == 'face_decal' else role
+    return 'face' if role == 'face_decal' and not is_lip_surface(name) else role
 
 
 def looks_transparent(name, role, pmx_alpha=1.):
@@ -123,7 +134,7 @@ def _state_score(md,mat,role):
     name=_text(mmd.name_j or mat.name)
     transparent = bool(re.search(r'(^|_)t(_|$)',_text(md.stem))) or float(md.get('_DstBlend',0) or 0)==10
     score=0.
-    if role in {'eye','eye_highlight','eyebrow','mouth','eye_shadow','eye_shadow_texture','fx'}:return score
+    if role in {'eye','eye_highlight','eyebrow','mouth','face_decal','eye_shadow','eye_shadow_texture','fx'}:return score
     # Opaque native surface is not evidence for an alternate transparent pass.
     score += 0. if not transparent else .06
     if float(mmd.alpha)<.999:score += .04 if not transparent else 0.
@@ -177,7 +188,7 @@ def _choices(row, entries, index):
     required maps, from the slot's nearest atlas family; that is reported to the
     user as a choice, not recorded as binding evidence.
     """
-    role=row['role'];target='eye' if role in {'eye_highlight','eye_shadow','eye_shadow_texture'} else 'face' if role=='mouth' else role
+    role=row['role'];target='eye' if role in {'eye_highlight','eye_shadow','eye_shadow_texture'} else 'face' if role in {'mouth','face_decal'} else role
     fill_path=row.get('atlas_path') or next((c['path'] for c in row.get('atlas_candidates',[])),'')
     family=_family(fill_path,index) if fill_path else {}
     result=[]
@@ -439,7 +450,7 @@ def _match_slot_atlas(mat, role, row, *, size_buckets, hash_cache, ensure_thumbs
 def _find_compatible_jsons(mat, role, atlas, entries, index, row, cache, base_img, binding_candidates):
     """按语义域、图集证明、内置/数学 SDF 兜底与共用数据族规则筛选候选游戏 JSON。"""
     source_role = role
-    target_role = 'eye' if role in {'eye_highlight', 'eye_shadow', 'eye_shadow_texture'} else 'face' if role == 'mouth' else role
+    target_role = 'eye' if role in {'eye_highlight', 'eye_shadow', 'eye_shadow_texture'} else 'face' if role in {'mouth', 'face_decal'} else role
     compatible = []
     atlas_proven = bool(atlas)
 
@@ -746,6 +757,165 @@ def _evaluate_mme_archives(rows, mats, arm, entries, duplicate_proofs, geometry)
         row['warnings'].append('精确重复、全局唯一JSON族、无独立材质Morph的低Alpha加算源层：本渲染器默认关闭并归组保留。不是删除、原发色修正或原MME效果等效认证。')
 
 
+CANDIDATE_CACHE_BYTES = 64 << 20
+
+
+def _clear_unresolved_warnings(row):
+    """绑定成功后撤掉"保留 MMD 原材质"的提示，避免面板与结果自相矛盾。"""
+    row['warnings'][:] = [w for w in row['warnings'] if '精确数据绑定证据不足' not in str(w)]
+
+
+def _resolve_uv_fallback(rows, mats, meshes, entries, index, loaded_by_path, cache, errors, slot_errors):
+    """对名字/缩略图都没证明出 JSON 身份的源槽，按 UV 采样比对候选贴图。
+
+    准入只看"有没有身份"：没有 JSON、没有保留源贴图、不是加法叠层、角色属于身体族。
+    已经有最近邻 atlas 猜测但没匹配到 JSON 的槽同样要比较——那正是最缺证据的一类
+    （0.8.28 曾把这类槽整类跳过，诺姆的"扣"槽因此始终拿不到 UV 诊断）。
+    接受后只借用候选的数据贴图并保留 PMX 底色与 Alpha；解码结果在一次扫描内复用。
+    """
+    if not meshes or texture_fingerprint.np is None:
+        return
+    paths = sorted(loaded_by_path)
+    mask_paths = {}
+    decoded = {}
+    decoded_bytes = 0
+
+    def read_candidate(path):
+        nonlocal decoded_bytes
+        if path in decoded:
+            return decoded[path]
+        pixels = texture_fingerprint.read_rgba(loaded_by_path[path])
+        size = int(getattr(pixels, 'nbytes', 0) or 0)
+        if decoded_bytes + size <= CANDIDATE_CACHE_BYTES:
+            decoded[path] = pixels
+            decoded_bytes += size
+        return pixels
+
+    def read_mask(path):
+        if path not in mask_paths:
+            mask_paths[path] = _family(path, index).get('_OtherDataTex')
+        ref = mask_paths[path]
+        if not ref:
+            return None
+        images = sys.modules['bpy'].data.images
+        try:
+            image = images.load(str(ref), check_existing=False)
+        except (OSError, RuntimeError):
+            return None
+        try:
+            image.colorspace_settings.name = 'Non-Color'
+            return texture_fingerprint.read_rgba(image)
+        finally:
+            images.remove(image)
+
+    for row, mat in zip(rows, mats):
+        if (row['stem'] or row.get('preserve_source_texture')
+                or _additive_overlay(row['name'])
+                or row['role'] not in {'body', 'hair', 'wing', 'stocking', 'weapon'}):
+            continue
+        if not 2 <= len(paths) <= texture_fingerprint.MAX_CANDIDATES:
+            row['uv_match'] = {'method': 'UV_SKIPPED', 'count': len(paths)}
+            continue
+        points, border = texture_fingerprint.slot_samples(meshes, mat)
+        if not len(points) and not len(border):
+            continue
+        source = texture_fingerprint.read_rgba(_base_image(mat))
+        ranked = texture_fingerprint.rank(points, border, source, (
+            (path, read_candidate(path)) for path in paths), read_mask)
+        row['uv_match'] = ranked
+        if not ranked['accepted']:
+            continue
+        path = ranked['path']
+        previous_atlas = row.get('atlas_path')
+        trial = {**row, 'evidence': list(row['evidence']), 'warnings': []}
+        _find_compatible_jsons(mat, row['role'], path, entries, index, trial, cache, _base_image(mat), {})
+        if not trial['stem']:
+            ranked.update(accepted=False, reason='NO_COMPATIBLE_JSON')
+            continue
+        message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
+        for diagnostics in (errors, slot_errors):
+            if message in diagnostics:
+                diagnostics.remove(message)
+        row.update(trial, atlas_path=path, keep_original=False, preserve_source_texture=True, confidence=.85)
+        if path != previous_atlas:
+            row.pop('atlas_region', None)   # 旧 atlas 的空区结论对新贴图不再成立
+        row.pop('unresolved_reason', None)
+        _clear_unresolved_warnings(row)
+        row['evidence'].append('UV像素：仅借用候选数据贴图，保留 PMX 源底色及 Alpha')
+
+
+ATLAS_ROLE_MAX_DISTANCE = .003
+# 一个图集可能被多个域共用（Norma 的 Face 图集同时给 face/eye/eyebrow 用）。
+# 反推时取主域：脸部图集的域是 face，眼/眉只是它的使用者。
+ATLAS_DOMAIN_PRIORITY = (
+    'face', 'body', 'hair', 'stocking', 'weapon', 'fx',
+    'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'eyebrow', 'eye',
+)
+
+
+def _atlas_domain(path, entries, index):
+    """该图集命中的 JSON 语义域（按 ATLAS_DOMAIN_PRIORITY 取主域）；无命中返回空。"""
+    target = str(Path(path).resolve())
+    roles = set()
+    for md in entries:
+        ref = md.textures.get('_MainTex')
+        try:
+            main = str(Path(index.find(ref)).resolve()) if ref and index.find(ref) else ''
+        except (ValueError, OSError):
+            main = ''
+        if main and main == target:
+            roles.add(_json_role(md))
+    roles -= {'prop', 'hair_shadow'}
+    for role in ATLAS_DOMAIN_PRIORITY:
+        if role in roles:
+            return role
+    return ''
+
+
+def _resolve_atlas_domain(rows, mats, entries, index, cache, errors, slot_errors):
+    """名字没有证据的槽按贴图来源反推语义域，只借用数据，保留源底色与 Alpha。
+
+    准入：未解析、名字无角色证据、最近图集与源底色几乎同图（32px MAE <= .003）。
+    贴图来源本身就是域证据，比名字可靠。脸部图集被 face/eye/eyebrow 共用时按主域 face 反推；
+    主脸槽已经占用 face 域，此时同图集的其它槽只能是脸部贴花/挂件，按 face_decal 处理。
+    """
+    face_owner = any(r['role'] == 'face' and r['stem'] for r in rows)
+    for row, mat in zip(rows, mats):
+        if row['stem'] or row.get('preserve_source_texture') or _additive_overlay(row['name']):
+            continue
+        if row['role_evidence'] != 'default-unconstrained':
+            continue
+        candidates = row.get('atlas_candidates') or []
+        if not candidates or candidates[0]['distance'] > ATLAS_ROLE_MAX_DISTANCE:
+            continue
+        role = _atlas_domain(candidates[0]['path'], entries, index)
+        if not role:
+            continue
+        target_role = 'face_decal' if role == 'face' and face_owner else role
+        if target_role == row['role']:
+            continue
+        trial = {**row, 'role': target_role, 'evidence': list(row['evidence']),
+                 'warnings': list(row['warnings'])}
+        _find_compatible_jsons(mat, target_role, candidates[0]['path'], entries, index,
+                               trial, cache, _base_image(mat), {})
+        if not trial['stem']:
+            continue
+        message = '%02d %s: %s' % (row['slot'], row['name'], row.get('unresolved_reason', '无法关联'))
+        for diagnostics in (errors, slot_errors):
+            if message in diagnostics:
+                diagnostics.remove(message)
+        row.update(trial, keep_original=False, preserve_source_texture=True, confidence=.80,
+                   role=target_role, outline=outline_for_role(target_role))
+        row['role_evidence'] = 'atlas-domain'
+        row.pop('unresolved_reason', None)
+        _clear_unresolved_warnings(row)
+        row['evidence'].append(
+            '图集语义域：最近图集 %s 的 32px MAE=%.4f，按 %s 域借用数据参数；保留 PMX 源底色/Alpha'
+            % (Path(candidates[0]['path']).name, candidates[0]['distance'], target_role))
+        row['warnings'].append(
+            '名字无法推断角色，按贴图来源反推为 %s 域：仅借用数据参数，不证明原游戏绑定' % target_role)
+
+
 def _finalize_plan_rows(rows, mats, meshes, entries, index, result):
     """补齐 MatCap 兜底、候选列表、脸部数学 SDF 锚点、加法叠层继承与稀疏透明检测。"""
     entries_by_path = {str(Path(m.path).resolve()): m for m in entries}
@@ -868,7 +1038,7 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
                 'state': 'AUTO', 'alpha': float(mmd.alpha),
                 'transparency': 'AUTO', 'transparent_auto': looks_transparent(name, role, mmd.alpha),
                 'sourceAlpha': float(mmd.alpha),
-                'outline': 0. if role in NO_EDGE else .24 if role == 'weapon' else .26 if role == 'stocking' else .30 if role == 'face' else .34 if role == 'hair' else .38,
+                'outline': outline_for_role(role),
                 'palette': None, 'archive': False, 'backend': 'GAME_JSON', 'confidence': 0.,
                 'evidence': [], 'warnings': [], 'texture_overrides': {},
                 'preserve_source_texture': False, 'keep_original': False, 'choices': [],
@@ -886,6 +1056,8 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
         duplicate_proofs, geometry = _resolve_unresolved_by_geometry(
             result['rows'], mats, meshes, binding_candidates, additive_overlays, errors, slot_errors,
         )
+        _resolve_uv_fallback(result['rows'], mats, meshes, entries, index, loaded_by_path, cache, errors, slot_errors)
+        _resolve_atlas_domain(result['rows'], mats, entries, index, cache, errors, slot_errors)
         _evaluate_mme_archives(result['rows'], mats, arm, entries, duplicate_proofs, geometry)
         _finalize_plan_rows(result['rows'], mats, meshes, entries, index, result)
     finally:

@@ -3,6 +3,7 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -46,6 +47,16 @@ class ScanCacheTests(unittest.TestCase):
         self.cache.put('sig', self.plan, now=100.0)
         self.plan['rows'][0]['nested']['x'].append(3)
         self.assertEqual(self.cache.get('sig', now=101.0)['rows'][0]['nested']['x'], [1, 2])
+
+    def test_material_edits_invalidate_unchanged_slot_names(self):
+        mmd = SimpleNamespace(name_j='镜片', alpha=1., enabled_toon_edge=False)
+        mat = SimpleNamespace(name='Material', mmd_material=mmd)
+        for key, value in [('alpha', .30), ('name_j', '发夹'), ('enabled_toon_edge', True)]:
+            self.cache.put(scan_cache.material_signature(mat), self.plan)
+            self.assertEqual(self.cache.get(scan_cache.material_signature(mat)), self.plan)
+            setattr(mmd, key, value)
+            self.assertIsNone(self.cache.get(scan_cache.material_signature(mat)))
+        self.assertIsNone(scan_cache.material_signature(None))
 
     def test_clear(self):
         self.cache.put('sig', self.plan, now=100.0)

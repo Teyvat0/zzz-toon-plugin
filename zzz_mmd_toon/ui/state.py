@@ -16,7 +16,8 @@ from ..core.constants import is_additive_overlay
 from ..core.ui_hooks import _POPULATING
 from ..mapping import resources, user_mapping
 from ..scene import stage_presets
-from . import live_tune
+from ..shader import viewport_preview
+from . import live_tune, slot_highlight
 
 _ADDON_PACKAGE = (__package__ or 'zzz_mmd_toon.ui').rpartition('.')[0] or 'zzz_mmd_toon'
 
@@ -237,7 +238,10 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
                ('NONE','不保存','不写回退点，磁盘最省；插件内将无法一键回退')],
         description='每次配置写盘约61MB；缩小回退点存档可显著减少磁盘占用')
     rows: CollectionProperty(type=ZZZ_MappingRow)
-    row_index: IntProperty(default=0)
+    row_index: IntProperty(default=0, update=slot_highlight.redraw_on_row_change)
+    viewport_eye_preview: BoolProperty(name='视口近似眼透', default=False, update=viewport_preview.refresh_settings)
+    fast_preview: BoolProperty(name='播放时快速预览', default=False, update=viewport_preview.refresh_settings)
+    preview_playing: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     choice: EnumProperty(name='候选JSON', items=_choice_items)
     scan_directory: StringProperty()
     profile_label: StringProperty()
@@ -368,7 +372,7 @@ def _populate_rows(settings, plan):
         row.backend = 'MMD_ORIGINAL' if row.keep_original else ('PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON')
         row.reversed_normals = bool(data.get('reversed_normals'))
         row.warning_text = '\n'.join(str(x)[:100] for x in (data.get('warnings') or [])[:2])
-        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range','math_face_sdf','builtin_face_sdf')},ensure_ascii=False)
+        row.evidence_json = json.dumps({k:data.get(k) for k in ('confidence','evidence','warnings','texture_overrides','preserve_source_texture','resolution','unresolved','switches','unresolved_states','color_override','effect_policy','effect_evidence','choices','user_selected','reversed_normals','alpha_range','math_face_sdf','builtin_face_sdf','uv_match')},ensure_ascii=False)
     settings.scan_directory = plan.get('resource_dir','')
     kept = sum(bool(r.get('keep_original')) for r in plan['rows'])
     if mode == 'PMX_STYLIZED':

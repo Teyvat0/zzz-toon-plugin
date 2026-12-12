@@ -176,6 +176,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     emissive_from_base=bool(info.get('emissive_from_base', False)),
                     cull=row.get('cull', 'AUTO'),
                     blend_mode=target_blend,
+                    viewport_eye=bool(groups['LightHead'].get('zzz_viewport_eye')),
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['zzz_material_uid'] = owner + ':' + str(row['slot'])
@@ -190,6 +191,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     preserve_source_texture=row.get('preserve_source_texture', False),
                     cull=row.get('cull', 'AUTO'),
                     blend_mode=target_blend,
+                    viewport_eye=bool(groups['LightHead'].get('zzz_viewport_eye')),
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['source_json'] = info['resource_json']
@@ -245,6 +247,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                         skin_id=skin_id,
                         enabled=bool(skin_smooth),
                         strength=float(skin_smooth_strength),
+                        scene=bpy.context.scene,
                     )
                     break
             info = outline_geometry.attach(ob, specs, groups['LightHead'], owner, camera=camera)

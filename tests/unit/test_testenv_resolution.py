@@ -69,6 +69,16 @@ class MmdParentResolution(unittest.TestCase):
         self.assertEqual(found, override.parent)
         self.assertTrue((found / 'mmd_tools').is_dir())
 
+    def test_asset_discovery_and_explicit_override(self):
+        base = self.tmp / 'ZZZ-Characters'
+        base.mkdir()
+        data = {'sample': ('example.pmx', str(base / 'character' / 'skin'))}
+        with mock.patch.object(testenv, 'fixtures', return_value=data), mock.patch.dict(
+                os.environ, {'ZZZ_FIXTURES': 'local.json', 'ZZZ_ASSETS_DIR': ''}):
+            self.assertEqual(testenv.assets_dir(), base)
+            os.environ['ZZZ_ASSETS_DIR'] = str(self.tmp)
+            self.assertEqual(testenv.assets_dir(), self.tmp)
+
     def test_missing_raises(self):
         with self._with_bpy((5, 3, 0)):
             with self.assertRaises(RuntimeError):

@@ -115,7 +115,16 @@ def main():
                'preserve': r.get('preserve_source_texture')} for r in rows if not r.get('stem')
                and not is_additive_overlay(r.get('name'))
                and not r.get('reversed_normals')]   # B6: 法线朝内的槽已自动改用几何法线渲染，不算未解析
-    check('no_unresolved_slots', not missing, missing)
+    # 未解析槽按设计保留 MMD 原材质并在映射表/报告里标出，只有 fatal 资源错误才阻止配置
+    # （configure_finished 已覆盖）。这里改成显式预算，并要求每个未解析槽都带诊断，不是静默放过。
+    budget = int(_arg('--max-unresolved', '0'))
+    check('unresolved_within_budget', len(missing) <= budget, {'budget': budget, 'unresolved': missing})
+    unreported = [r.get('name') for r in rows
+                  if not r.get('stem') and not r.get('reversed_normals')
+                  and not is_additive_overlay(r.get('name'))
+                  and not r.get('unresolved_reason')
+                  and not (r.get('binding_evidence') or {}).get('blockers')]
+    check('unresolved_are_reported', not unreported, unreported)
 
     output = Path(data['output'])
     report_path = output / '配置验证报告.json'

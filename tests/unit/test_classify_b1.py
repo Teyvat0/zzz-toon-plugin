@@ -41,6 +41,23 @@ TRUE_POSITIVES = {
 
 
 class ClassifierFalsePositiveTests(unittest.TestCase):
+    def test_head_accessories_and_lips(self):
+        for role, names in {
+            'body': ('发卡', '发夹+', '髮夾', '髪留め', 'hairclip', 'Hair_Clip.001',
+                     'Eye_Frame', '眼鏡', '镜片', 'slip', 'clip', '唇膏', '帽嘴'),
+            'face_decal': ('唇', '嘴唇', '上唇', 'Lip', 'Lips', 'MI_Lip_01', '唇彩'),
+            'mouth': ('嘴', '嘴巴', '口舌', 'Teeth'),
+            'hair': ('前发', '后发', 'Hair', 'Bangs'),
+        }.items():
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(pmx_classify.classify_slot_name(name), role)
+                    self.assertEqual(auto_mapping.classify_name(name), role)
+
+    def test_accessory_precedes_generic_hair_hint(self):
+        self.assertEqual(pmx_classify.classify_slot_name('发夹', 'Hair', base_tex_name='Hair_D.png'), 'body')
+        self.assertEqual(pmx_classify.classify_slot_name('眼镜框', 'Eye'), 'body')
+
     def test_compound_words_are_not_misclassified(self):
         for name, role in FALSE_POSITIVES.items():
             with self.subTest(name=name):

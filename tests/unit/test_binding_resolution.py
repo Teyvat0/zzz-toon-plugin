@@ -8,7 +8,6 @@ local regression cases read the existing asset directories without copying them.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import tempfile
 import types
@@ -40,6 +39,17 @@ def _dnma(**overrides):
 
 
 class BindingTests(unittest.TestCase):
+    def test_discover_outfits_without_selecting_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for label in ('A/Default', 'A/Special', 'B'):
+                for folder in ('Materials', 'Textures'):
+                    (root / label / folder).mkdir(parents=True)
+            (root / 'incomplete' / 'Materials').mkdir(parents=True)
+            expected = [str(root / name) for name in ('A/Default', 'A/Special', 'B')]
+            self.assertEqual(resources.discover_resource_roots(root), expected)
+            self.assertEqual(resources.discover_resource_roots(root / 'A' / 'Default' / 'Materials'), expected[:1])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -363,7 +373,13 @@ class BindingTests(unittest.TestCase):
 
 class LocalAssetRegressionTests(unittest.TestCase):
     """Read-only integration evidence; names here are fixtures, never rules."""
-    base = Path(os.environ.get("ZZZ_ASSETS_DIR", "ZZZ-Characters"))
+    def setUp(self):
+        import sys
+        tests = str(_SOURCE.parents[2] / 'tests')
+        if tests not in sys.path:
+            sys.path.insert(0, tests)
+        import testenv
+        self.base = testenv.assets_dir()
 
     def test_evelyn_nameless_body_face_and_unresolved_hair_matcaps(self):
         root = self.base / "evelyn-chevalier-a-moth-to-light"

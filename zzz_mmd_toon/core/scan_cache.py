@@ -14,6 +14,16 @@ import time
 TTL_SECONDS = 600.0
 
 
+def material_signature(material):
+    """跟踪两种扫描路径使用的原生材质信息，避免复用修改前的透明度和分类。"""
+    if material is None:
+        return None
+    mmd = getattr(material, 'mmd_material', None)
+    return (material.name, tuple(getattr(mmd, key, None) for key in (
+        'name_j', 'name_e', 'alpha', 'enabled_toon_edge', 'is_double_sided', 'sphere_texture_type',
+    )))
+
+
 class ScanCache:
     def __init__(self, ttl=TTL_SECONDS):
         self.ttl = float(ttl)

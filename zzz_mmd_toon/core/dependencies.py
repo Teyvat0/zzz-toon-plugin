@@ -141,12 +141,32 @@ def _active_images(parts):
     """
     materials,_=material_dependencies(parts)
     images={};seen=set()
+    output_indices = {}
+    tree_entries = {}
+    walked_aovs = set()
     def identifier_index(collection,socket):
-        return list(collection).index(socket)
-    def enter_aovs(tree,stack):
-        for node in tree.nodes:
-            if node.type=='OUTPUT_AOV':
-                for socket in node.inputs:walk_input(tree,socket,stack)
+        key = socket.as_pointer()
+        if key not in output_indices:
+            output_indices.update((item.as_pointer(), i) for i, item in enumerate(collection))
+        return output_indices[key]
+    def tree_entry(tree):
+        key = tree.as_pointer()
+        if key not in tree_entries:
+            output = None
+            aovs = []
+            for node in tree.nodes:
+                if node.type == 'GROUP_OUTPUT' and node.is_active_output and output is None:
+                    output = node
+                elif node.type == 'OUTPUT_AOV':
+                    aovs.extend(node.inputs)
+            tree_entries[key] = (output, aovs)
+        return tree_entries[key]
+    def enter_aovs(tree,stack,path):
+        key = (tree.as_pointer(), path)
+        if key not in walked_aovs:
+            walked_aovs.add(key)
+            for socket in tree_entry(tree)[1]:
+                walk_input(tree,socket,stack,path)
     # `socket.links` scans every link of the tree on each access (quadratic on big
     # trees). Index each tree's links once; the result order is the same.
     link_index={}
@@ -158,10 +178,10 @@ def _active_images(parts):
                 table.setdefault(link.to_socket.as_pointer(),[]).append(link)
             link_index[tree.as_pointer()]=table
         return table.get(socket.as_pointer(),())
-    def walk_input(tree,socket,stack):
-        for link in incoming(tree,socket):walk_output(tree,link.from_socket,stack)
-    def walk_output(tree,socket,stack):
-        key=(tree.as_pointer(),socket.as_pointer(),tuple(n.as_pointer() for t,n in stack))
+    def walk_input(tree,socket,stack,path):
+        for link in incoming(tree,socket):walk_output(tree,link.from_socket,stack,path)
+    def walk_output(tree,socket,stack,path):
+        key=(tree.as_pointer(),socket.as_pointer(),path)
         if key in seen:return
         seen.add(key);node=socket.node
         if node.bl_idname=='NodeUndefined':raise RuntimeError('存在无法识别的Goo着色节点')
@@ -169,28 +189,30 @@ def _active_images(parts):
         if im is not None:images[im.as_pointer()]=im
         if node.type=='GROUP' and node.node_tree:
             child=node.node_tree
-            output=next((n for n in child.nodes if n.type=='GROUP_OUTPUT' and n.is_active_output),None)
+            output=tree_entry(child)[0]
             if output is None:raise RuntimeError('着色组缺少活动输出: '+child.name)
             index=identifier_index(node.outputs,socket)
             if index>=len(output.inputs):raise RuntimeError('着色组接口不匹配: '+child.name)
-            walk_input(child,output.inputs[index],stack+[(tree,node)])
-            enter_aovs(child,stack+[(tree,node)])
+            child_stack = stack + ((tree, node),)
+            child_path = path + (node.as_pointer(),)
+            walk_input(child,output.inputs[index],child_stack,child_path)
+            enter_aovs(child,child_stack,child_path)
             return
         if node.type=='GROUP_INPUT':
             if stack:
                 parent,instance=stack[-1]
                 index=identifier_index(node.outputs,socket)
-                if index<len(instance.inputs):walk_input(parent,instance.inputs[index],stack[:-1])
+                if index<len(instance.inputs):walk_input(parent,instance.inputs[index],stack[:-1],path[:-1])
             return
-        for inp in node.inputs:walk_input(tree,inp,stack)
+        for inp in node.inputs:walk_input(tree,inp,stack,path)
     for mat in materials:
         if not mat.use_nodes or not mat.node_tree:continue
         tree=mat.node_tree
         for node in tree.nodes:
             if node.type=='OUTPUT_MATERIAL' and node.is_active_output:
-                walk_input(tree,node.inputs['Surface'],[])
-                walk_input(tree,node.inputs['Displacement'],[])
-        enter_aovs(tree,[])
+                walk_input(tree,node.inputs['Surface'],(),())
+                walk_input(tree,node.inputs['Displacement'],(),())
+        enter_aovs(tree,(),())
     return list(images.values())
 
 

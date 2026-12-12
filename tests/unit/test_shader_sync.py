@@ -24,8 +24,11 @@ def shader_repo():
     env = os.environ.get('ZZZ_SHADER_REPO')
     if env:
         return Path(env)
-    sibling = ROOT.parents[1] / '8_新着色器' / 'ZZZ_Toon'
-    return sibling if sibling.is_dir() else None
+    for sibling in (ROOT.parent / 'zzz-toon-shader',
+                    ROOT.parents[1] / '8_新着色器' / 'zzz-toon-shader'):
+        if (sibling / 'zzz_toon').is_dir():
+            return sibling
+    return None
 
 
 def _inputs(path):

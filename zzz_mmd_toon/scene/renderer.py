@@ -88,7 +88,7 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
             target = overlay_col
         elif effect:
             target = archive
-        elif role in {'eye', 'eyebrow', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
+        elif role in {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight'}:
             target = cols['Eye']
         elif role == 'hair':
             target = cols['Hair']

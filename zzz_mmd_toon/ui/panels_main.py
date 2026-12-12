@@ -81,6 +81,8 @@ class ZZZ_PT_panel(bpy.types.Panel):
         else:
             _wrapped(col, context, '选这个角色的游戏资源文件夹（里面要有 Materials 和 Textures，放着材质 JSON 与贴图）。', 'INFO', limit=4)
             col.prop(settings, 'resource_dir', text='', icon='FILE_FOLDER')
+            if settings.resource_dir:
+                col.operator('zzz_toon.find_resources', icon='VIEWZOOM')
         layout.separator(factor=.4)
         box_pre = layout.box()
         box_pre.label(text='出图预设（可选）', icon='SCENE_DATA')

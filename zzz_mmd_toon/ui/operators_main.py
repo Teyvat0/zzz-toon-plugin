@@ -7,12 +7,56 @@ from bpy.props import BoolProperty, StringProperty
 from .. import workflow
 from ..core import transaction
 from ..core.queries import scene_compositor_tree
-from ..mapping import user_mapping
+from ..mapping import resources, user_mapping
 from ..mmd import fbx_transfer, mmd_adapter
 from ..scene import compositor_post
 from . import live_tune, state
 from .live_tune import _comp_node
 from .state import pending
+
+class ZZZ_OT_find_resources(bpy.types.Operator):
+    bl_idname = 'zzz_toon.find_resources'
+    bl_label = '查找资源子目录'
+    bl_description = '从已选目录中查找同时包含 Materials 和 Textures 的外观'
+    candidate: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            candidates = resources.discover_resource_roots(bpy.path.abspath(settings.resource_dir))
+        except (OSError, ValueError) as exc:
+            self.report({'WARNING'}, str(exc))
+            return {'CANCELLED'}
+        if self.candidate in candidates:
+            settings.resource_dir = self.candidate
+            return {'FINISHED'}
+        if len(candidates) == 1 and not self.candidate:
+            settings.resource_dir = candidates[0]
+            return {'FINISHED'}
+        self.report({'WARNING'}, '资源目录已变化，请重新查找' if candidates else '找不到成对的 Materials 和 Textures')
+        return {'CANCELLED'}
+
+    def invoke(self, context, event):
+        if self.candidate:
+            return self.execute(context)
+        try:
+            base = Path(resources.normalize_root(bpy.path.abspath(context.scene.zzz_toon.resource_dir)))
+            candidates = resources.discover_resource_roots(base)
+        except (OSError, ValueError) as exc:
+            self.report({'WARNING'}, str(exc))
+            return {'CANCELLED'}
+        if len(candidates) <= 1:
+            return self.execute(context)
+
+        def draw(menu, _context):
+            menu.layout.operator_context = 'EXEC_DEFAULT'
+            for path in candidates:
+                label = str(Path(path).relative_to(base))
+                menu.layout.operator('zzz_toon.find_resources', text=label, icon='FILE_FOLDER').candidate = path
+
+        context.window_manager.popup_menu(draw, title='选择角色外观')
+        return {'FINISHED'}
+
 
 class ZZZ_OT_scan(bpy.types.Operator):
     bl_idname = 'zzz_toon.scan'

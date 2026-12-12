@@ -11,9 +11,9 @@ from .core import dependencies, queries, scan_cache, transaction, ui_hooks, vali
 from .mapping import auto_mapping, pmx_classify, resources, user_mapping
 from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
-from .shader import materials, outline_geometry
+from .shader import materials, outline_geometry, viewport_preview
 
-VERSION = '0.8.25'
+VERSION = '0.8.29'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -91,7 +91,7 @@ def _scan_signature(context, resource_dir, mode):
     return (mode, str(resource_dir or ''), root.name, arm.name,
             tuple((ob.name, ob.data.as_pointer(),
                    len(ob.data.vertices), len(ob.data.loops), len(ob.data.polygons),
-                   tuple(m.name if m is not None else '' for m in ob.data.materials)) for ob in meshes),
+                   tuple(scan_cache.material_signature(m) for m in ob.data.materials)) for ob in meshes),
             _mapping_stamp(resource_dir))
 
 
@@ -428,7 +428,8 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
                 eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
                 stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
                 stage_options=None, chrome_hsv=None, show_unproven_overlays=None,
-                skin_smooth=None, skin_smooth_strength=None):
+                skin_smooth=None, skin_smooth_strength=None,
+                viewport_eye_preview=None, fast_preview=None):
     if not hasattr(scene,'zzz_toon'):return
     settings=scene.zzz_toon
     ui_hooks.set_populating(True)
@@ -449,6 +450,11 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
             settings.skin_smooth = bool(skin_smooth)
         if skin_smooth_strength is not None and hasattr(settings, 'skin_smooth_strength'):
             settings.skin_smooth_strength = float(skin_smooth_strength)
+        # 视口预览开关是渲染场景里的属性（驱动器直接读它），配置后要跟着源场景走。
+        if viewport_eye_preview is not None and hasattr(settings, 'viewport_eye_preview'):
+            settings.viewport_eye_preview = bool(viewport_eye_preview)
+        if fast_preview is not None and hasattr(settings, 'fast_preview'):
+            settings.fast_preview = bool(fast_preview)
         if eye_opacity is not None:
             settings.eye_opacity = float(eye_opacity)
         if brow_opacity is not None:
@@ -587,6 +593,11 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         row_by_slot={int(r['slot']):r for r in rows}
         face_parts=[ob for ob in parts.values() if row_by_slot[int(ob['zzz_source_slot'])]['role']=='face']
         report['head']=renderer.head_frame(context,arm,keep,controls,owner,face_parts=(face_parts if mode=='PMX_STYLIZED' else None))
+        eye_parts = [ob for ob in parts.values()
+                     if row_by_slot[int(ob['zzz_source_slot'])]['role'] == 'eye'
+                     and not ob.hide_render]
+        report['head']['viewport_eye_preview'] = viewport_preview.configure_eye_attributes(
+            groups['LightHead'], scene, keep, eye_parts)
         model_scale=renderer.estimate_model_scale(parts) if mode=='PMX_STYLIZED' else 1.0
         face_uv_anchor = plan.get('face_uv_anchor')
         if face_uv_anchor is None and mode == 'GAME_JSON':
@@ -608,6 +619,8 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         _src_ui = getattr(source_scene, 'zzz_toon', None)
         _skin_smooth = bool(getattr(_src_ui, 'skin_smooth', False)) if _src_ui is not None else False
         _skin_smooth_strength = float(getattr(_src_ui, 'skin_smooth_strength', 0.65)) if _src_ui is not None else 0.65
+        _viewport_eye = bool(getattr(_src_ui, 'viewport_eye_preview', False)) if _src_ui is not None else False
+        _fast_preview = bool(getattr(_src_ui, 'fast_preview', False)) if _src_ui is not None else False
         report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'],skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
         # 核心组可能被复用，模块常量此时不生效；构建后就地改写镀铬 HSV 节点。
         from .shader import toon_surface as _toon_surface
@@ -633,7 +646,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
         src_settings = getattr(source_scene, 'zzz_toon', None)
         src_show_overlays = getattr(src_settings, 'show_unproven_overlays', None) if src_settings is not None else None
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays,skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
+        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays,skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength,viewport_eye_preview=_viewport_eye,fast_preview=_fast_preview)
         stage_opts = dict(stage_options or {})
         if stage_preset is not None or floor_collider is not None:
             chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET

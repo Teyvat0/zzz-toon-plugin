@@ -1,4 +1,6 @@
-# 仿ZZZ渲染 · MMD 0.8.25
+# 仿ZZZ渲染 · MMD 0.8.29
+
+本版增加视口近似眼透和播放时快速预览。旧版本工程需从原始 PMX 或配置前的 `00` 回退点重新配置。
 
 在 Blender 5.3 里把 MMD Tools 导入的《绝区零》模型一键配成接近游戏实机的卡通渲染。这里是安装包内简版说明；完整效果图、版本对比和更多问答见 [GitHub 主页](https://github.com/Teyvat0/zzz-toon-plugin)。
 

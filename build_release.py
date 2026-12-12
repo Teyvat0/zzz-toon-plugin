@@ -46,6 +46,7 @@ MODULES = (
     'core/validation',
     'mapping/__init__',
     'mapping/auto_mapping',
+    'mapping/texture_fingerprint',
     'mapping/common',
     'mapping/overlay_proof',
     'mapping/pmx_classify',
@@ -59,6 +60,7 @@ MODULES = (
     'shader/outline_geometry',
     'shader/pmx_materials',
     'shader/skin_smooth_gn',
+    'shader/viewport_preview',
     'shader/toon_build',
     'shader/toon_build_npr53',
     'shader/toon_core',
@@ -92,6 +94,7 @@ MODULES = (
     'ui/panels_mapping',
     'ui/panels_stage',
     'ui/state',
+    'ui/slot_highlight',
     'ui/ui_text',
 )
 MODULE_SET = frozenset(MODULES)

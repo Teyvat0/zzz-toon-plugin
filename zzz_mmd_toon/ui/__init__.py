@@ -4,7 +4,9 @@ import bpy
 from bpy.props import PointerProperty
 from ..core import ui_hooks
 from ..core.ui_hooks import _POPULATING
+from ..shader import viewport_preview
 from . import operators_main, operators_stage, panels_main, panels_mapping, panels_stage, state
+from . import slot_highlight
 from .panels_mapping import pending
 from .state import (
     ZZZ_MappingRow,
@@ -21,6 +23,8 @@ CLASSES = (
     ZZZ_MappingRow,
     ZZZ_Settings,
     operators_main.ZZZ_OT_scan,
+    operators_main.ZZZ_OT_find_resources,
+    slot_highlight.ZZZ_OT_slot_highlight,
     operators_main.ZZZ_OT_run,
     operators_main.ZZZ_OT_choice,
     operators_main.ZZZ_OT_restore,
@@ -44,14 +48,42 @@ CLASSES = (
 )
 
 
+def _hook(handlers, function):
+    """以持久方式挂接处理器，且不会重复挂同一个函数。
+
+    Blender 打开文件时会丢掉所有非 persistent 的 load 处理器，所以 0.8.28
+    的槽高亮清理钩子在第一次载入后就消失，注销时 remove 还会抛 ValueError。
+    统一用 persistent 包装可以同时解决这两个问题。
+    """
+    function = bpy.app.handlers.persistent(function)
+    if function not in handlers:
+        handlers.append(function)
+    return function
+
+
+def _unhook(handlers, function):
+    """注销前先判存在：处理器可能已被 Blender 或其它调用方移除。"""
+    if function in handlers:
+        handlers.remove(function)
+
+
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.zzz_toon = PointerProperty(type=ZZZ_Settings)
     ui_hooks.register_populate(populate)
+    _hook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
+    _hook(bpy.app.handlers.animation_playback_pre, viewport_preview.playback_begin)
+    _hook(bpy.app.handlers.animation_playback_post, viewport_preview.playback_end)
+    _hook(bpy.app.handlers.load_post, viewport_preview.reset_playback)
 
 
 def unregister():
+    slot_highlight.clear()
+    _unhook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
+    _unhook(bpy.app.handlers.animation_playback_pre, viewport_preview.playback_begin)
+    _unhook(bpy.app.handlers.animation_playback_post, viewport_preview.playback_end)
+    _unhook(bpy.app.handlers.load_post, viewport_preview.reset_playback)
     ui_hooks.register_populate(None)
     if hasattr(bpy.types.Scene, 'zzz_toon'):
         del bpy.types.Scene.zzz_toon

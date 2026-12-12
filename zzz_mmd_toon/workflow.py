@@ -1,19 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """通用无角色白名单的仿ZZZ渲染主流程编排器；保持原生 MMD 数据块与 Morph 完整无损。"""
 import copy
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import bpy
+import numpy as np
 from . import application
 from .core import dependencies, queries, scan_cache, transaction, ui_hooks, validation
-from .mapping import auto_mapping, pmx_classify, resources, user_mapping
+from .mapping import auto_mapping, common, pmx_classify, resources, user_mapping
 from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import renderer, stage, stage_presets
-from .shader import materials, outline_geometry, viewport_preview
+from .shader import hair_shadow, materials, outline_geometry, viewport_preview
 
-VERSION = '0.8.29'
+VERSION = '0.8.40'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -72,39 +74,99 @@ def _scan_cache_put(signature, plan, *, now=None):
     _SCAN_CACHE.put(signature, plan, now=now)
 
 
-def _mapping_stamp(resource_dir):
-    """Cheap identity of the saved per-slot mapping so a stale plan is never reused."""
+def _file_stamp(path):
+    stat = os.stat(path)
+    return (os.path.normcase(str(path)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _resource_stamp(resource_dir):
+    """Track the JSON, textures and manual decisions read by the planner."""
+    if not resource_dir or not Path(resource_dir).is_dir():
+        return ()
+    files = []
+    for path in resources._walk_files(Path(resource_dir)):
+        if path.suffix.casefold() in resources.IMAGE_EXTS or path.suffix.casefold() == '.json':
+            stamp = _file_stamp(path)
+            if path.name.casefold() == user_mapping.FILE:
+                stamp += (hashlib.sha256(path.read_bytes()).digest(),)
+            files.append(stamp)
+    return tuple(files)
+
+
+def _scan_signature(selection, resource_dir, mode, source):
+    """Hash live buffers used by classification, without reloading user images."""
+    _, _, root, arm, meshes = selection
     try:
-        path = Path(resource_dir) / 'zzz_mapping.json'
-        stat = os.stat(path)
-        return (str(path), stat.st_size, stat.st_mtime_ns)
-    except (OSError, TypeError, ValueError):
+        images = {}
+        material_keys = []
+        for material in source:
+            image = common._base_image(material)
+            image_key = None
+            if image is not None:
+                if not common._static_image(image):
+                    return None
+                ptr = image.as_pointer()
+                if ptr not in images:
+                    path = common._image_path(image)
+                    stamp = _file_stamp(path) if path and os.path.isfile(path) else None
+                    pixels = np.empty(len(image.pixels), dtype=np.float32)
+                    if len(pixels):
+                        image.pixels.foreach_get(pixels)
+                    images[ptr] = (ptr, path, stamp, tuple(image.size), image.channels,
+                                   image.colorspace_settings.name, image.alpha_mode,
+                                   hashlib.sha256(pixels).digest())
+                image_key = images[ptr]
+            tex_names = tuple(pmx_classify._tex_basename(material, name)
+                              for name in ('mmd_base_tex', 'mmd_sphere_tex', 'mmd_toon_tex'))
+            material_keys.append((material.as_pointer(), scan_cache.material_signature(material), image_key, tex_names))
+
+        mesh_keys = []
+        for obj in meshes:
+            mesh = obj.data
+            if obj.mode != 'OBJECT':
+                return None
+            digest = hashlib.blake2b(digest_size=16)
+            arrays = [(mesh.polygons, 'material_index', len(mesh.polygons), np.int32),
+                      (mesh.polygons, 'loop_total', len(mesh.polygons), np.int32),
+                      (mesh.loops, 'vertex_index', len(mesh.loops), np.int32),
+                      (mesh.vertices, 'co', len(mesh.vertices) * 3, np.float32),
+                      (mesh.corner_normals, 'vector', len(mesh.loops) * 3, np.float32)]
+            uv = mesh.uv_layers.active or (mesh.uv_layers[0] if mesh.uv_layers else None)
+            if uv is not None:
+                arrays.append((uv.uv, 'vector', len(uv.uv) * 2, np.float32))
+            for collection, attribute, count, dtype in arrays:
+                data = np.empty(count, dtype=dtype)
+                if count:
+                    collection.foreach_get(attribute, data)
+                digest.update(data)
+            mesh_keys.append((obj.as_pointer(), mesh.as_pointer(), obj.name,
+                              tuple(tuple(row) for row in obj.matrix_world),
+                              tuple(slot.material.as_pointer() if slot.material else None for slot in obj.material_slots),
+                              uv.name if uv else None, len(mesh.polygons), len(mesh.loops), digest.digest()))
+        return (mode, resource_dir, bpy.data.filepath, root.as_pointer(), arm.as_pointer(), tuple(material_keys), tuple(mesh_keys),
+                len(arm.data.bones), len(root.mmd_root.material_morphs), os.environ.get('ZZZ_E2E_IGNORE_SAVED_MAPPING'),
+                _resource_stamp(resource_dir))
+    except (RuntimeError, AttributeError, ReferenceError, ValueError, OSError):
         return None
 
 
-def _scan_signature(context, resource_dir, mode):
-    """Identity of everything scan() reads from the scene; None when there is no selection."""
-    try:
-        _, _, root, arm, meshes = mmd_adapter.selected(context)
-    except (RuntimeError, AttributeError, ReferenceError, ValueError):
-        return None
-    return (mode, str(resource_dir or ''), root.name, arm.name,
-            tuple((ob.name, ob.data.as_pointer(),
-                   len(ob.data.vertices), len(ob.data.loops), len(ob.data.polygons),
-                   tuple(scan_cache.material_signature(m) for m in ob.data.materials)) for ob in meshes),
-            _mapping_stamp(resource_dir))
-
-
-def scan(context, resource_dir='', *, mode='GAME_JSON'):
+def scan(context, resource_dir='', *, mode='GAME_JSON', force=False):
     dependencies.invalidate_image_cache()
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
-    signature = _scan_signature(context, resource_dir, mode)
-    cached = _scan_cache_get(signature)
-    if cached is not None:
-        return copy.deepcopy(cached)
-    _, _, root, arm, meshes = mmd_adapter.selected(context)
+    selection = mmd_adapter.selected(context)
+    _, _, root, arm, meshes = selection
     source = mmd_adapter.original_materials(meshes)
     dir_arg = '' if mode == 'PMX_STYLIZED' else _resource_path(resource_dir)
+    signature = _scan_signature(selection, dir_arg, mode, source)
+    if not force:
+        cached = _scan_cache_get(signature)
+        if cached is not None:
+            return cached
+    else:
+        _scan_cache_clear()
+    # On a miss or an explicit scan the live image may have been painted or
+    # reloaded without changing its filepath or disk stamp.
+    common._THUMB_CACHE.clear()
     plan = auto_mapping.plan(source, meshes, arm, dir_arg, mode=mode)
     plan.update(root=root.name, arm=arm.name, mode=mode)
     plan.setdefault('warnings', [])
@@ -114,7 +176,10 @@ def scan(context, resource_dir='', *, mode='GAME_JSON'):
     # ZZZ_E2E_IGNORE_SAVED_MAPPING lets the automated E2E exercise the automatic
     # resolver even on a machine that still has an old manual choice saved.
     if mode == 'GAME_JSON' and plan['rows'] and os.environ.get('ZZZ_E2E_IGNORE_SAVED_MAPPING') != '1':
+        newly_kept = {row['slot'] for row in plan['rows'] if not row.get('keep_original')}
         user_mapping.apply_saved(plan)
+        rows = [row for row in plan['rows'] if row['slot'] in newly_kept and row.get('keep_original')]
+        auto_mapping.scan_source_alpha(rows, [source[row['slot']] for row in rows], meshes)
     plan['warnings'].extend(normal_audit.audit(meshes, source, plan['rows']))
     if len(root.mmd_root.material_morphs):
         plan['warnings'].append('保留原材质ID和原生Morph链；Diffuse/Alpha接入游戏着色，其他参数等效性不作保证。')
@@ -132,6 +197,12 @@ def _mapping(plan, mapping):
             raise RuntimeError('原始材质槽发生变化，请重新扫描')
         for override in mapping:
             row = rows[int(override['slot'])]
+            if 'special_surface' in override:
+                from .shader.special_surfaces import OPTIONS
+
+                if override['special_surface'] not in {option[0] for option in OPTIONS}:
+                    raise RuntimeError('无效特殊着色')
+                row['special_surface'] = override['special_surface']
             if mode == 'PMX_STYLIZED':
                 if 'alpha' in override and abs(float(override['alpha']) - float(row.get('alpha', 1.))) > 1e-6:
                     raise RuntimeError('原PMX Alpha由原生材质Morph控制，不能在映射表覆盖')
@@ -234,6 +305,8 @@ def _mapping_digest(rows):
                 round(float(r.get(k, 1. if k == 'alpha' else 0.)), 6) if k in {'alpha', 'outline'} else r.get(k))
             for k in ('slot', 'name', 'stem', 'role', 'backend', 'state', 'alpha', 'outline', 'palette', 'cull', 'render_overlay', 'transparency')
         }
+        if r.get('special_surface') not in (None, 'NONE'):
+            d['special_surface'] = r['special_surface']
         if r.get('backend') == 'PMX_STYLIZED':
             d['pmx_preset'] = r.get('pmx_preset')
             d['face_shade_mode'] = r.get('face_shade_mode')
@@ -315,7 +388,7 @@ def _save_new(path):
 
 def _existing(context, root, resource_dir, outline_scale, *, mode=None):
     data = json.loads(root['zzz_run'])
-    if (data.get('version') != VERSION or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
+    if (data.get('version') not in {VERSION, '0.8.39', '0.8.29'} or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
             or data.get('render_policy') != game_bridge.RENDER_POLICY):
         raise RuntimeError('这是旧版配置或旧守卫格式；请在原文件回退点/原PMX上使用新版，不能转换或重设旧基线')
     existing_mode = data.get('mode', 'GAME_JSON')
@@ -599,6 +672,10 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         report['head']['viewport_eye_preview'] = viewport_preview.configure_eye_attributes(
             groups['LightHead'], scene, keep, eye_parts)
         model_scale=renderer.estimate_model_scale(parts) if mode=='PMX_STYLIZED' else 1.0
+        compositor = queries.scene_compositor_tree(scene)
+        eye_mix = compositor.nodes.get('ZZZ_EyeThrough') if compositor else None
+        if eye_mix is not None and 'EyeDistance' in eye_mix.inputs:
+            eye_mix.inputs['EyeDistance'].default_value = max(.005, min(5.0, .20 * model_scale))
         face_uv_anchor = plan.get('face_uv_anchor')
         if face_uv_anchor is None and mode == 'GAME_JSON':
             math_slots = {
@@ -622,6 +699,22 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         _viewport_eye = bool(getattr(_src_ui, 'viewport_eye_preview', False)) if _src_ui is not None else False
         _fast_preview = bool(getattr(_src_ui, 'fast_preview', False)) if _src_ui is not None else False
         report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'],skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
+        if all(hasattr(bpy.types, node) for node in _npr53.NPR53_REQUIRED_NODES):
+            eligible_hair = []
+            for ob in parts.values():
+                row = row_by_slot[int(ob['zzz_source_slot'])]
+                if row['role'] == 'hair' and not ob.hide_render and not application.is_transparent(row):
+                    eligible_hair.append(ob)
+            report['fringe'] = hair_shadow.configure(face_parts, eligible_hair, keep, owner, scene, model_scale)
+        if mode == 'GAME_JSON':
+            from .scene.look_profiles import material_cores
+
+            radius = renderer.estimate_head_sphere(face_parts, keep, model_scale)
+            for _, material, core in material_cores(scene):
+                painted = core.inputs.get('Painted Hair')
+                if material.get('preview_role') == 'hair' and painted is not None and painted.is_linked:
+                    core.inputs['Head Sphere'].default_value = radius
+            report['head']['hair_radius'] = radius
         # 核心组可能被复用，模块常量此时不生效；构建后就地改写镀铬 HSV 节点。
         from .shader import toon_surface as _toon_surface
         _toon_surface.apply_chrome_hsv(*chrome_hsv)
@@ -685,6 +778,10 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
             eff_resolution = max(int(scene.render.resolution_x), int(scene.render.resolution_y))
         else:
             scene.eevee.taa_render_samples=eff_samples
+        if getattr(scene, 'zzz_toon', None) is not None:
+            from .scene import look_profiles
+
+            look_profiles.save(scene, '__auto__')
         scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
         _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)

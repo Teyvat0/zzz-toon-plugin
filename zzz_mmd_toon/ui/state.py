@@ -15,7 +15,7 @@ from bpy.props import (
 from ..core.constants import is_additive_overlay
 from ..core.ui_hooks import _POPULATING
 from ..mapping import resources, user_mapping
-from ..scene import stage_presets
+from ..scene import renderer, stage_presets
 from ..shader import viewport_preview
 from . import live_tune, slot_highlight
 
@@ -61,7 +61,7 @@ class ZZZ_Preferences(bpy.types.AddonPreferences):
 def _save_cull(self, context):
     if _POPULATING[0]:
         return
-    settings = context.scene.zzz_toon
+    settings = self.id_data.zzz_toon
     raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
     if settings.no_resource_mode or not raw_dir:
         return
@@ -70,15 +70,14 @@ def _save_cull(self, context):
         target_dir = bpy.path.abspath(raw_dir)
         user_mapping.save(target_dir, mapping(settings), names)
     except Exception as exc:
-        settings.status, settings.status_kind = '背面剔除/透明材质已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
+        settings.status, settings.status_kind = '材质设置已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
 
 
 def _toggle_unproven_overlays(self, context):
     """一键隐藏/显示「未证明的加法叠层」集合（默认显示）。"""
-    visible = bool(self.show_unproven_overlays)
-    for collection in bpy.data.collections:
-        if collection.name.startswith('ZZZ_加法叠层_未证明_'):
-            collection.hide_render = not visible
+    scene = self.id_data
+    if isinstance(scene, bpy.types.Scene) and renderer.set_overlay_visibility(scene, self.show_unproven_overlays):
+        self.status, self.status_kind = '叠层集合被其他场景共用，已保留集合的渲染状态。', 'warn'
 
 
 def _toggle_keep_original(self, context):
@@ -89,7 +88,11 @@ def _toggle_keep_original(self, context):
         self.backend = 'MMD_ORIGINAL' if self.keep_original else 'PMX_STYLIZED'
 
 
+from ..shader.special_surfaces import OPTIONS as SPECIAL_SURFACE_ITEMS
+
+
 class ZZZ_MappingRow(bpy.types.PropertyGroup):
+    special_surface: EnumProperty(name='特殊着色', items=SPECIAL_SURFACE_ITEMS, default='NONE', update=_save_cull)
     slot: IntProperty()
     source_name: StringProperty()
     stem: StringProperty(name='JSON stem', description='精确 JSON 文件名（不含扩展名），不可用共享主贴图代替语义')
@@ -152,6 +155,13 @@ def _choice_items(self, context):
 
 
 class ZZZ_Settings(bpy.types.PropertyGroup):
+    look_name: StringProperty(name='外观名称', default='当前外观')
+    look_categories: EnumProperty(name='外观类别', options={'ENUM_FLAG'},
+        items=[('look', '画面', '', 1), ('material', '材质', '', 2), ('light', '灯光', '', 4), ('post', '后期', '', 8)],
+        default={'look', 'material', 'light', 'post'})
+    showcase_framing: EnumProperty(name='展示构图', items=[
+        ('FACE', '面部特写', ''), ('HALF', '半身', ''), ('FULL', '全身', ''), ('BACK', '背面', ''),
+    ], default='FULL')
     main_light: PointerProperty(name='主光', type=bpy.types.Object, poll=live_tune._is_sun, update=live_tune._set_main_light,
                                 description='选一盏已有的日光灯作主光：方向、颜色、强度驱动着色；留空为内置 Sun')
     face_light: PointerProperty(name='面部主光', type=bpy.types.Object, poll=live_tune._is_sun, update=live_tune._set_face_light,
@@ -357,6 +367,7 @@ def _populate_rows(settings, plan):
         row = settings.rows.add()
         row.slot, row.source_name = data['slot'], data['name']
         row.stem, row.role = data.get('stem') or '', data.get('role') or 'body'
+        row.special_surface = data.get('special_surface', 'NONE')
         row.pmx_preset = data.get('pmx_preset') or ('hair' if row.role == 'hair' else 'skin' if row.role == 'face' else row.role if row.role in ('stocking', 'weapon', 'fx') else 'cloth')
         row.face_shade_mode = data.get('face_shade_mode') or 'AUTO'
         row.face_sdf_source = data.get('face_sdf_source') or 'AUTO'
@@ -410,7 +421,7 @@ def pending(row):
 
 def mapping(settings):
     return [{'slot': r.slot, 'name': r.source_name, 'role': 'body' if r.role == 'UNASSIGNED' else r.role,
-             'pmx_preset': r.pmx_preset, 'face_shade_mode': r.face_shade_mode,
+             'pmx_preset': r.pmx_preset, 'special_surface': r.special_surface, 'face_shade_mode': r.face_shade_mode,
              'face_sdf_source': r.face_sdf_source, 'face_sdf_path': r.face_sdf_path,
              'backend':r.backend, 'alpha': r.alpha, 'state': r.state, 'outline': r.outline, 'cull': r.cull,
              'transparency': r.transparency, 'transparent_auto': r.transparent_auto,

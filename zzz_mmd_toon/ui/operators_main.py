@@ -67,7 +67,7 @@ class ZZZ_OT_scan(bpy.types.Operator):
         settings = context.scene.zzz_toon
         try:
             mode = 'PMX_STYLIZED' if settings.no_resource_mode else 'GAME_JSON'
-            state.populate(settings, workflow.scan(context, settings.resource_dir, mode=mode))
+            state.populate(settings, workflow.scan(context, settings.resource_dir, mode=mode, force=True))
             self.report({'INFO'}, settings.status.splitlines()[0])
             return {'FINISHED'}
         except Exception as exc:

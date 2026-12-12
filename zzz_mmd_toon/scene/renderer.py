@@ -15,6 +15,34 @@ from .renderer_scene import build, preflight, base  # noqa: F401  (public entry 
 from .renderer_scene import KEEP  # noqa: F401
 
 
+def _is_scene_overlay(scene, collection):
+    owner = scene.get('zzz_owner')
+    if not owner:
+        return False
+    if collection.get('zzz_collection_role') is not None:
+        return (collection.get('zzz_collection_role') == 'unproven_overlay'
+                and collection.get('zzz_owner') == owner)
+    return collection.name == UNPROVEN_OVERLAY_COLLECTION + owner[:8]
+
+
+def set_overlay_visibility(scene, visible):
+    shared = False
+    for collection in scene.collection.children_recursive:
+        if not _is_scene_overlay(scene, collection):
+            continue
+        if any(other != scene and collection in list(other.collection.children_recursive)
+               for other in bpy.data.scenes):
+            shared = True
+            continue
+        if not visible and not collection.hide_render:
+            collection['zzz_hidden_by_overlay_switch'] = True
+            collection.hide_render = True
+        elif visible and collection.get('zzz_hidden_by_overlay_switch'):
+            collection.hide_render = False
+            del collection['zzz_hidden_by_overlay_switch']
+    return shared
+
+
 def sync_eye_layer(scene):
     """Eye 视图层必须排除未证明叠层集合（含旧场景）。
 
@@ -26,11 +54,15 @@ def sync_eye_layer(scene):
     if layer is None:
         return 0
     changed = 0
-    for item in layer.layer_collection.children:
-        name = getattr(item.collection, 'name', '')
-        if name.startswith(UNPROVEN_OVERLAY_COLLECTION) and not item.exclude:
-            item.exclude = True
-            changed += 1
+    pending = list(layer.layer_collection.children)
+    while pending:
+        item = pending.pop()
+        if _is_scene_overlay(scene, item.collection):
+            if not item.exclude:
+                item.exclude = True
+                changed += 1
+        else:
+            pending.extend(item.children)
     return changed
 
 
@@ -52,6 +84,8 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     scene.collection.children.link(archive)
     # 未证明的加法叠层：默认渲染（宁可画错也别缺），但单独成集合，面板可一键关闭。
     overlay_col = bpy.data.collections.new(UNPROVEN_OVERLAY_COLLECTION + owner[:8])
+    overlay_col['zzz_owner'] = owner
+    overlay_col['zzz_collection_role'] = 'unproven_overlay'
     scene.collection.children.link(overlay_col)
     # Eye 视图层必须排除叠层：髮+ 之类若进眼透用的「去头发」通道，叠回来的是
     # 「头发盖眼的自己」，眼透等于失效（0.8.18 起叠层改为渲染后出现）。
@@ -64,6 +98,7 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
     _src_settings = getattr(source_scene, 'zzz_toon', None) if source_scene is not None else None
     _settings = _src_settings if (_src_settings is not None and hasattr(_src_settings, 'show_unproven_overlays')) else getattr(scene, 'zzz_toon', None)
     if _settings is not None and not getattr(_settings, 'show_unproven_overlays', True):
+        overlay_col['zzz_hidden_by_overlay_switch'] = True
         overlay_col.hide_render = True
     effect_parts=[]
     row_by_slot={int(r['slot']):r for r in rows}
@@ -226,6 +261,23 @@ def head_frame(context, arm, keep, controls, owner, *, face_parts=None):
             'fallback': head is None, 'no_deform_bones_created': True}
 
 
+def estimate_head_sphere(face_parts, keep, model_scale):
+    center = keep['HeadCenter'].matrix_world.translation
+    right = (keep['HeadRight'].matrix_world.translation - center).normalized()
+    forward = (keep['HeadForward'].matrix_world.translation - center).normalized()
+    up = right.cross(forward)
+    points = [ob.matrix_world @ Vector(corner) - center for ob in face_parts if not ob.hide_render
+              for corner in ob.bound_box]
+    if not points or min(right.length, up.length) < .9:
+        return .28
+    widths = []
+    for axis in (right, up):
+        distances = [point.dot(axis) for point in points]
+        widths.append(max(distances) - min(distances))
+    radius = max(widths[0] * .85, widths[1] * .68) / model_scale
+    return max(.16, min(.46, radius))
+
+
 def estimate_model_scale(parts):
     """Estimate meter scale from visible character height relative to 1.6m reference."""
     zs = []
@@ -246,6 +298,23 @@ def estimate_model_scale(parts):
     return round(max(0.4, min(15.0, height / 1.6)), 4)
 
 
+def evaluated_vertices(objects, dg):
+    """World-space vertices of the evaluated render subjects."""
+    import numpy as np
+    chunks = []
+    for ob in objects:
+        ev = ob.evaluated_get(dg)
+        me = ev.to_mesh()
+        try:
+            co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+            me.vertices.foreach_get('co', co)
+            matrix = np.array(ev.matrix_world, dtype=np.float64)
+            chunks.append(co.reshape(-1, 3).astype(np.float64) @ matrix[:3, :3].T + matrix[:3, 3])
+        finally:
+            ev.to_mesh_clear()
+    return np.concatenate(chunks) if chunks else np.empty((0, 3))
+
+
 def fit_camera(context, scene, camera, parts, resolution, *, aspect_ratio=None,
                framing='FULL', lens=None, yaw_deg=None, pitch_deg=None, head_center=None):
     preset = stage_presets.FRAMING_PRESETS.get(framing, stage_presets.FRAMING_PRESETS['FULL'])
@@ -260,20 +329,7 @@ def fit_camera(context, scene, camera, parts, resolution, *, aspect_ratio=None,
     context.view_layer.update()
     dg = context.evaluated_depsgraph_get()
     import numpy as np
-    chunks = []
-    for ob in parts.values():
-        if ob.hide_render:
-            continue
-        ev = ob.evaluated_get(dg)
-        me = ev.to_mesh()
-        try:
-            co = np.empty(len(me.vertices) * 3, dtype=np.float32)
-            me.vertices.foreach_get('co', co)
-            matrix = np.array(ev.matrix_world, dtype=np.float64)
-            chunks.append(co.reshape(-1, 3).astype(np.float64) @ matrix[:3, :3].T + matrix[:3, 3])
-        finally:
-            ev.to_mesh_clear()
-    points = np.concatenate(chunks) if chunks else np.empty((0, 3))
+    points = evaluated_vertices((ob for ob in parts.values() if not ob.hide_render), dg)
     if not len(points):
         raise RuntimeError('没有可渲染顶点')
 

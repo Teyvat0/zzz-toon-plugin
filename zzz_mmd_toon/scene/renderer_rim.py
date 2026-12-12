@@ -4,7 +4,7 @@ import json
 import math
 import bpy
 from ..core import node_layout
-from . import compositor_post
+from . import art_grade, compositor_post
 
 GROUP = 'ZZZ_ScreenSpaceRim'
 EYE_THROUGH_GROUP = 'ZZZ_EyeThrough'
@@ -12,6 +12,7 @@ DEFAULT_EYE_OPACITY = 0.30
 DEFAULT_BROW_OPACITY = 0.20
 RIM_WIDTH, RIM_FADEOUT = 6.0, 1.5   # soft ~3 px inner band
 VERSION = '4'
+EYE_VERSION = '5'
 
 
 def _math(tree, op, a=None, b=None, clamp=False):
@@ -89,8 +90,9 @@ def rim_group(owner=None):
     return tree
 
 
-def eye_through_group(owner=None):
+def eye_through_group(owner=None, *, depth=False):
     """眼/眉分离前刘海透眼混合组，暴露 EyeOpacity 与 BrowOpacity 白名单输入。"""
+    version = EYE_VERSION if depth else VERSION
     tree = None
     for ng in bpy.data.node_groups:
         if ng.bl_idname == 'CompositorNodeTree' and ng.get('zzz_role') == EYE_THROUGH_GROUP and (owner is None or ng.get('zzz_owner') == owner):
@@ -100,23 +102,25 @@ def eye_through_group(owner=None):
         cand = bpy.data.node_groups.get(EYE_THROUGH_GROUP)
         if cand is not None and (owner is None or cand.get('zzz_owner') in (None, owner)):
             tree = cand
-    if tree is not None and tree.get('zzz_version') == VERSION and (owner is None or tree.get('zzz_owner') == owner):
+    if tree is not None and tree.get('zzz_version') == version and (owner is None or tree.get('zzz_owner') == owner):
         return tree
-    if tree is None:
-        tree = bpy.data.node_groups.new(EYE_THROUGH_GROUP, 'CompositorNodeTree')
-    else:
-        tree.nodes.clear()
-        tree.interface.clear()
-    tree['zzz_version'] = VERSION
+    tree = bpy.data.node_groups.new(EYE_THROUGH_GROUP, 'CompositorNodeTree')
+    tree['zzz_version'] = version
     tree['zzz_role'] = EYE_THROUGH_GROUP
-    tree['zzz_editable_inputs'] = json.dumps({
+    editable = {
         'EyeOpacity': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
         'BrowOpacity': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
-    }, sort_keys=True)
+    }
+    if depth:
+        editable.update(EyeDistance={'type': 'FLOAT', 'min': .005, 'max': 5.0},
+                        EyeWhiteProtection={'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
+                        EyeFalloff={'type': 'FLOAT', 'min': .25, 'max': 4.},
+                        BrowFalloff={'type': 'FLOAT', 'min': .25, 'max': 4.})
+    tree['zzz_editable_inputs'] = json.dumps(editable, sort_keys=True)
     if owner is not None:
         tree['zzz_owner'] = owner
     tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
-    for name, kind, default, lo, hi in (
+    sockets = (
         ('BodyImage', 'NodeSocketColor', (0., 0., 0., 1.), None, None),
         ('EyeImage', 'NodeSocketColor', (0., 0., 0., 1.), None, None),
         ('HairMask', 'NodeSocketFloat', 0.0, 0.0, 1.0),
@@ -124,7 +128,17 @@ def eye_through_group(owner=None):
         ('BrowMask', 'NodeSocketFloat', 0.0, 0.0, 1.0),
         ('EyeOpacity', 'NodeSocketFloat', DEFAULT_EYE_OPACITY, 0.0, 1.0),
         ('BrowOpacity', 'NodeSocketFloat', DEFAULT_BROW_OPACITY, 0.0, 1.0),
-    ):
+    )
+    if depth:
+        sockets += (
+            ('BodyDepth', 'NodeSocketFloat', 0.0, None, None),
+            ('EyeDepth', 'NodeSocketFloat', 0.0, None, None),
+            ('EyeDistance', 'NodeSocketFloat', .20, .005, 5.0),
+            ('EyeWhiteProtection', 'NodeSocketFloat', .35, 0.0, 1.0),
+            ('EyeFalloff', 'NodeSocketFloat', 1., .25, 4.),
+            ('BrowFalloff', 'NodeSocketFloat', 1., .25, 4.),
+        )
+    for name, kind, default, lo, hi in sockets:
         item = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=kind)
         item.default_value = default
         if lo is not None:
@@ -133,12 +147,81 @@ def eye_through_group(owner=None):
     gin, gout = nodes.new('NodeGroupInput'), nodes.new('NodeGroupOutput')
     I = gin.outputs
     clip = lambda s: _math(tree, 'MAXIMUM', _math(tree, 'MINIMUM', s, 1.0), 0.0)
+    def m(op, a, b):
+        return _math(tree, op, a, b)
+
     h = clip(I['HairMask'])
     e = _math(tree, 'MULTIPLY', clip(I['EyeMask']), I['EyeOpacity'], True)
+    if depth:
+        delta = m('SUBTRACT', I['EyeDepth'], I['BodyDepth'])
+        ordered = m('MULTIPLY', m('GREATER_THAN', delta, .0001), m('GREATER_THAN', I['BodyDepth'], 0.))
+        fade = clip(m('MULTIPLY', m('SUBTRACT', 1., m('DIVIDE', delta, I['EyeDistance'])), 4.))
+        h = m('MULTIPLY', h, m('MULTIPLY', ordered, fade))
+        components = compositor_post.separate_xyz_node(tree)
+        links.new(I['EyeImage'], components.inputs[0])
+        white = m('MINIMUM', components.outputs[0], m('MINIMUM', components.outputs[1], components.outputs[2]))
+        white = clip(m('MULTIPLY', m('SUBTRACT', white, .55), 2.22))
+        protection = m('SUBTRACT', 1., m('MULTIPLY', white, I['EyeWhiteProtection']))
+        e = m('MULTIPLY', e, protection)
     b = _math(tree, 'MULTIPLY', clip(I['BrowMask']), I['BrowOpacity'], True)
-    mask = _math(tree, 'MULTIPLY', h, _math(tree, 'MAXIMUM', e, b, True), True)
+    if depth:
+        eye_weight = m('MULTIPLY', e, m('POWER', h, I['EyeFalloff']))
+        brow_weight = m('MULTIPLY', b, m('POWER', h, I['BrowFalloff']))
+        mask = m('MAXIMUM', eye_weight, brow_weight)
+    else:
+        mask = _math(tree, 'MULTIPLY', h, _math(tree, 'MAXIMUM', e, b, True), True)
     links.new(compositor_post.mix_rgb_node(tree, 'MIX', mask, I['BodyImage'], I['EyeImage']), gout.inputs['Image'])
     node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
+    return tree
+
+
+def rim_style_group(owner):
+    name = 'ZZZ_RimStyle'
+    tree = next((group for group in bpy.data.node_groups if group.get('zzz_role') == name
+                 and group.get('zzz_owner') == owner), None)
+    if tree is not None:
+        return tree
+    tree = bpy.data.node_groups.new(name, 'CompositorNodeTree')
+    tree['zzz_role'] = name
+    if owner:
+        tree['zzz_owner'] = owner
+    tree['zzz_editable_inputs'] = json.dumps({
+        'Mode': {'type': 'FLOAT', 'min': 0., 'max': 4.},
+        'Left Color': {'type': 'RGBA', 'min': 0., 'max': 1.},
+        'Right Color': {'type': 'RGBA', 'min': 0., 'max': 1.},
+    })
+    tree.interface.new_socket(name='Color', in_out='OUTPUT', socket_type='NodeSocketColor')
+    for label, kind, default in (
+        ('Mode', 'Float', 3.), ('Normal', 'Vector', (0., 0., 0.)),
+        ('LitRim', 'Color', (0., 0., 0., 1.)), ('Edge', 'Float', 0.),
+        ('Left Color', 'Color', (.38, .54, 1., 1.)), ('Right Color', 'Color', (1., .4, .24, 1.)),
+    ):
+        socket = tree.interface.new_socket(name=label, in_out='INPUT', socket_type='NodeSocket' + kind)
+        socket.default_value = default
+        if label == 'Mode':
+            socket.min_value, socket.max_value = 0., 4.
+    inputs = tree.nodes.new('NodeGroupInput').outputs
+    normal = compositor_post.separate_xyz_node(tree)
+    tree.links.new(inputs['Normal'], normal.inputs[0])
+    sides = _math(tree, 'ADD', normal.outputs[0], .5, True)
+    black = (0., 0., 0., 1.)
+
+    def mix(op, fac, a, b):
+        return compositor_post.mix_rgb_node(tree, op, fac, a, b)
+
+    edge = inputs['Edge']
+    soft = mix('MIX', _math(tree, 'MULTIPLY', edge, .16, True), black, (1., 1., 1., 1.))
+    hard = mix('MIX', _math(tree, 'MULTIPLY', _math(tree, 'GREATER_THAN', edge, .55), .24),
+               black, (1., 1., 1., 1.))
+    lit = mix('MULTIPLY', 1., edge, inputs['LitRim'])
+    color = mix('MIX', sides, inputs['Left Color'], inputs['Right Color'])
+    dual = mix('MIX', _math(tree, 'MULTIPLY', edge, .3, True), black, color)
+    selected = black
+    for index, look in enumerate((soft, hard, lit, dual), 1):
+        active = _math(tree, 'LESS_THAN', _math(tree, 'ABSOLUTE', _math(tree, 'SUBTRACT', inputs['Mode'], index)), .49)
+        selected = mix('MIX', active, selected, look)
+    tree.links.new(selected, tree.nodes.new('NodeGroupOutput').inputs['Color'])
+    node_layout.layout_tree(tree)
     return tree
 
 
@@ -179,7 +262,9 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
         node = N.new('CompositorNodeRLayers'); node.scene = scene; node.layer = name
         return node
     body, eye = rl('ViewLayer'), rl('Eye')
-    et = N.new('CompositorNodeGroup'); et.node_tree = eye_through_group(owner); et.name = EYE_THROUGH_GROUP
+    et = N.new('CompositorNodeGroup')
+    et.node_tree = eye_through_group(owner, depth=is_v5)
+    et.name = EYE_THROUGH_GROUP
     et.inputs['EyeOpacity'].default_value = eye_val
     et.inputs['BrowOpacity'].default_value = brow_val
     L.new(body.outputs['Image'], et.inputs['BodyImage'])
@@ -187,6 +272,9 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     L.new(body.outputs['Hair'], et.inputs['HairMask'])
     L.new(eye.outputs['Eye'], et.inputs['EyeMask'])
     L.new(eye.outputs['Eyebrow'], et.inputs['BrowMask'])
+    if is_v5:
+        L.new(body.outputs['Depth'], et.inputs['BodyDepth'])
+        L.new(eye.outputs['Depth'], et.inputs['EyeDepth'])
 
     group = N.new('CompositorNodeGroup'); group.node_tree = rim_group(owner); group.name = 'Group'
     group.inputs['Width'].default_value, group.inputs['Fadeout'].default_value = RIM_WIDTH, RIM_FADEOUT
@@ -195,6 +283,18 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     def mix(blend, fac, a, b):
         return compositor_post.mix_rgb_node(tree, blend, 1.0 if fac is None else fac, a, b)
     rim = mix('MULTIPLY', None, group.outputs[0], body.outputs['Rim'])
+    grade = None
+    if is_v5:
+        grade = N.new('CompositorNodeGroup')
+        grade.node_tree, grade.name = art_grade.build(owner), art_grade.GROUP
+        # The mode socket lives on its own group instance so the grade can read
+        # the rimmed image without introducing a compositor dependency cycle.
+        mode_group = N.new('CompositorNodeGroup')
+        mode_group.node_tree, mode_group.name = rim_style_group(owner), 'ZZZ_RimStyle'
+        L.new(body.outputs['Normal'], mode_group.inputs['Normal'])
+        L.new(body.outputs['Rim'], mode_group.inputs['LitRim'])
+        L.new(group.outputs[0], mode_group.inputs['Edge'])
+        rim = mode_group.outputs[0]
     # 先在线性 HDR 空间合并角色与屏幕边缘光，提取未被 LUT 压缩的自发光/高光辉光
     hdr_avatar = mix('ADD', None, et.outputs['Image'], rim)
     pre_bloom = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], hdr_avatar)
@@ -215,6 +315,11 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     L.new(hdr_avatar, lut.inputs['Image'])
 
     base_comp = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], lut.outputs['Image'])
+    if grade is not None:
+        for target, src in (('Avatar Image', lut.outputs['Image']), ('Background Image', body.outputs['Image']),
+                            ('Original Image', pre_bloom), ('Avatar Mask', body.outputs['Avatar'])):
+            L.new(src, grade.inputs[target])
+        base_comp = grade.outputs['Image']
     final = mix('ADD', None, base_comp, bloom.outputs['Glow'])
     # 透明底渲染时保留角色剪影外溢的 Bloom 光晕 Alpha；关闭 Bloom 或不透明背景时退化为原 body.Alpha
     glow_sep = compositor_post.separate_xyz_node(tree)

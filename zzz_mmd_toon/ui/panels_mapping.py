@@ -116,6 +116,8 @@ class ZZZ_PT_mapping(bpy.types.Panel):
 
 
 def _draw_row_diagnostics(box, context, row):
+    if not row.keep_original and not context.scene.get('zzz_run'):
+        box.prop(row, 'special_surface')
     info = json.loads(row.evidence_json or '{}')
     ev = info.get('evidence') or []
     src_tag = next((e for e in ev if 'sha256' in e or 'MAE' in e), '')
@@ -136,6 +138,17 @@ def _draw_row_diagnostics(box, context, row):
             _wrapped(box, context, f"UV 匹配要求 2–24 张候选贴图，当前 {uv['count']} 张", limit=2)
         else:
             _wrapped(box, context, 'UV 样本不足或候选分差过小，保留 MMD 原材质', limit=2)
+    for candidate in uv.get('candidates', ())[:3]:
+        scores = []
+        if candidate.get('pixel_error') is not None:
+            scores.append(f"像素误差 {candidate['pixel_error']:.3f}")
+        if candidate.get('boundary') is not None:
+            scores.append(f"边界 {candidate['boundary']:.3f}")
+        if candidate.get('compatible_json'):
+            scores.append('相容 JSON ' + ', '.join(candidate['compatible_json']))
+        if candidate.get('conflicting_slots'):
+            scores.append('跨域候选冲突 ' + ', '.join(map(str, candidate['conflicting_slots'])))
+        _wrapped(box, context, Path(candidate['path']).name + ' · ' + ' / '.join(scores), limit=3)
     states = info.get('unresolved_states') or {}
     if states:
         parts = [f'{k}={states[k]}' for k in ('missing', 'ambiguous', 'outside') if states.get(k)]
@@ -170,6 +183,9 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
         layout.use_property_split = True
         layout.use_property_decorate = False
+        tools = layout.row(align=True)
+        tools.operator('zzz_toon.mapping_unresolved', icon='VIEWZOOM')
+        tools.operator('zzz_toon.mapping_report', icon='EXPORT')
         light_tree = lighting.group_for(scene)
         configured = light_tree is not None
 

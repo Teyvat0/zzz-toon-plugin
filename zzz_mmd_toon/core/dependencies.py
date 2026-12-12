@@ -53,6 +53,10 @@ def pack_retained_images(parts):
         needed=image.as_pointer() in required
         row={'name':image.name_full,'source_path':path,'required_for_current_render':needed,
              'source_file_sha256':None,'packed_sha256':[]}
+        if image.get('zzz_dynamic_fringe_depth') and image.get('zzz_owner') and image.source == 'GENERATED':
+            row.update(status='generated_runtime', reason='Regenerated from evaluated fringe slots')
+            result.append(row)
+            continue
         valid=image.size[0]>0 and image.size[1]>0 and len(image.pixels)>0
         if not valid or image.source not in {'FILE','GENERATED'}:
             row.update(status='skipped_unusable_disconnected',reason='undecodable or unsupported image source: '+image.source)

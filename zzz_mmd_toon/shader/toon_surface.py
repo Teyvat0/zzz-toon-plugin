@@ -4,14 +4,27 @@
 `materials.build_material` 负责创建节点与图像；本模块管理共享核心/解码组、参数默认值与连线规则。
 """
 import sys
+import json
 
 import bpy
 from .toon_lib import G
+from .toon_core import INPUTS, NPR_EXTENSION_INPUTS, F, C, I, V
 from . import toon_build, toon_build_npr53, toon_maps
 
 from ..core.constants import ADDITIVE_OVERLAY_MARK, is_additive_overlay  # noqa: F401  (re-exported)
 
 VERSION = '16'
+NPR_VERSION = '17'
+_LIVE_CORE = {
+    'Hair Spec', 'Hair Soft', 'Head Sphere', 'Hair Mode', 'Hair Width', 'Hair Tint',
+    'Hair Offset', 'Hair Ellipsoid', 'Hair Debug', 'Hair Shadow Tint', 'Hair Light Tint',
+    'Hair Color Curve', 'Light Edge', 'Softness', 'Face Bias', 'Face Soft', 'Face Spec Strength',
+    'Cheek Fill', 'Shallow Tint', 'Deep Tint', 'Eye Front Min', 'Eye Look Up', 'Eye Look Down',
+    'Fringe Mode', 'Fringe Strength', 'Fringe Offset', 'Fringe Softness', 'Fringe Color', 'Fringe Debug',
+    'Additional Band', 'Skin Protection', 'Reflection Tint', 'Material Anisotropy', 'Shadow Depth', 'Glossiness',
+    'Spec Size', 'Spec Soft', 'Spec Color', 'MatCap Alpha', 'Chrome', 'Stocking Amount',
+    'Stocking Density', 'Stocking Power', 'Emission Strength', 'Emission Color', 'Rim Strength', 'Rim Color',
+}
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
 HAIR_SPEC, HAIR_SATURATION = 0.24, 1.00
@@ -25,6 +38,7 @@ DEFAULTS = {
     'NoseLineLkDnDisp': 0.62,
     'AlbedoSmoothness': 0.03,
     'Glossiness': 0.5,
+    'SpecIntensity': 0.1,
     'Emission': 0.0,
     'SkinMatId': 5,
     'SpecularColor': (1.0, 1.0, 1.0, 1.0),
@@ -42,24 +56,19 @@ for _k in range(1, 6):
         'EmissionColor' + _s: (0.0, 0.0, 0.0, 1.0),
         'MatCapColorTint' + _s: (1.0, 1.0, 1.0, 1.0),
         'MatCapColorBurst' + _s: 1.0, 'MatCapAlphaBurst' + _s: 1.0, 'MatCapBlendMode' + _s: 0,
-        'HighlightShape' + _s: 0.6,
+        'HighlightShape' + _s: 0.0,
+        'SpecularColor' + _s: (1.0, 1.0, 1.0, 1.0),
+        'SpecularRange' + _s: 0.35,
+        'ToonSpecular' + _s: 1.0,
+        'ModelSize' + _s: 5.0,
         'ShapeSoftness' + _s: 0.1,
     })
+    COLORS.add('SpecularColor' + _s)
     COLORS.update(('ShallowColor' + _s, 'ShadowColor' + _s, 'OutlineColor' + _s, 'EmissionColor' + _s, 'MatCapColorTint' + _s))
 
 
 def suffix(index):
     return str(index) if index > 1 else ''
-
-
-def _find_owned_group(role, owner):
-    for ng in bpy.data.node_groups:
-        if ng.bl_idname == 'ShaderNodeTree' and ng.get('zzz_toon_role') == role and ng.get('zzz_owner') == owner:
-            return ng
-    cand = bpy.data.node_groups.get(role)
-    if cand is not None and cand.get('zzz_owner') in (None, owner):
-        return cand
-    return None
 
 
 def _default_core_builder():
@@ -81,19 +90,25 @@ def core_groups(owner, *, core_builder=None, backend_tag=None):
         (toon_build.NAME, core_fn, active_tag),
         (toon_maps.NAME, toon_maps.build, None),
     ):
-        tree = _find_owned_group(role_name, owner)
-        backend_ok = (tag is None) or (tree is not None and tree.get('zzz_toon_backend') == tag)
-        if tree is None or tree.get('zzz_toon_version') != VERSION or tree.get('zzz_owner') != owner or not backend_ok:
-            if tree is None:
-                # Avoid clobbering an existing group belonging to a different owner
-                reuse = bpy.data.node_groups.get(role_name) is None
-                tree = build_fn(name=role_name, reuse_existing=reuse)
-            else:
-                tree = build_fn(name=tree.name, reuse_existing=True)
+        version = NPR_VERSION if tag == 'npr53' else VERSION
+        tree = next((group for group in bpy.data.node_groups
+                     if group.bl_idname == 'ShaderNodeTree'
+                     and group.get('zzz_toon_role') == role_name
+                     and group.get('zzz_owner') == owner
+                     and group.get('zzz_toon_version') == version
+                     and group.get('zzz_toon_backend') == tag), None)
+        if tree is None:
+            tree = build_fn(name=role_name, reuse_existing=False)
             tree['zzz_toon_role'] = role_name
-            tree['zzz_toon_version'], tree['zzz_owner'] = VERSION, owner
+            tree['zzz_toon_version'], tree['zzz_owner'] = version, owner
             if tag is not None:
                 tree['zzz_toon_backend'] = tag
+            if tag == 'npr53':
+                types = {F: 'FLOAT', C: 'RGBA', I: 'INT', V: 'VECTOR'}
+                tree['zzz_editable_inputs'] = json.dumps({
+                    name: {'type': types[kind], 'min': lo, 'max': hi}
+                    for _, name, kind, _, lo, hi in INPUTS + NPR_EXTENSION_INPUTS if name in _LIVE_CORE
+                }, sort_keys=True)
             tree.use_fake_user = True
         pair.append(tree)
     return pair
@@ -109,19 +124,19 @@ def nodes(tree, owner, output, x=200, y=200):
     return core, maps
 
 
-def ramp(g, fac, p, base, x, y):
+def ramp(g, fac, p, base, x, y, *, discrete=False):
     """Per-material-id colour via a ColorRamp (id k <-> suffix k+1).
 
     LINEAR 让 id 落在两槽之间时平滑混合；CONSTANT 会把整片面（裙褶）硬切到某个槽的
     色相上，出现整片偏黄。"""
     r = g.n('ShaderNodeValToRGB', x, y)
     # id 落在两槽之间时 CONSTANT 会把整片面（裙褶）硬切到某个槽色相；改 LINEAR 平滑混合。
-    r.color_ramp.interpolation = 'LINEAR'
+    r.color_ramp.interpolation = 'CONSTANT' if discrete else 'LINEAR'
     el = r.color_ramp.elements
-    while len(el) < 5:
-        el.new(0.5)
+    el[1].position = STOPS[-1]
+    for stop in STOPS[1:-1]:
+        el.new(stop)
     for f, e in enumerate(el):
-        e.position = STOPS[f]
         e.color = p[base + suffix(4 - f + 1)]
     g.set(r.inputs[0], fac)
     return r.outputs[0]
@@ -132,10 +147,10 @@ def _scalar_ramp(g, fac, p, base, x, y, *, lo=0.0, hi=10.0):
     r = g.n('ShaderNodeValToRGB', x, y)
     r.color_ramp.interpolation = 'CONSTANT'
     el = r.color_ramp.elements
-    while len(el) < 5:
-        el.new(0.5)
+    el[1].position = STOPS[-1]
+    for stop in STOPS[1:-1]:
+        el.new(stop)
     for f, e in enumerate(el):
-        e.position = STOPS[f]
         val = max(lo, min(hi, float(p[base + suffix(4 - f + 1)])))
         e.color = (val, val, val, 1.0)
     g.set(r.inputs[0], fac)
@@ -345,6 +360,34 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
         spec_col = p.get('SpecularColor')
         if spec_col is not None and 'Spec Color' in core.inputs:
             core.inputs['Spec Color'].default_value = tuple(spec_col[:3]) + (1.0,)
+        if 'Hair Mode' in core.inputs and tex.get('data'):
+            # Only fields supplied by the resource can enable the painted branch.
+            fields = p.get('_provided', ())
+            if any('HighlightShape' + suffix(i) in fields for i in range(1, 6)):
+                provided = {
+                    'Painted' + suffix(i): float('HighlightShape' + suffix(i) in fields)
+                    for i in range(1, 6)
+                }
+                g.L(_scalar_ramp(g, maps.outputs['ID'], provided, 'Painted', x - 650, y - 2200, hi=1.),
+                    core.inputs['Painted Hair'])
+                keys = ('HighlightShape', 'SpecularRange', 'ShapeSoftness', 'ModelSize', 'ToonSpecular')
+                sockets = ('Sphere Shape', 'Hair Range', 'Hair Segment Softness',
+                           'Hair Segment Radius', 'Hair Game Strength')
+                ranges = ((0, 1), (.01, 1), (.01, 1), (.1, 8), (0, 4))
+                intensity = max(0.0, min(4.0, p['SpecIntensity'] * 10.0))
+                core.inputs['Hair Sphere Strength'].default_value = intensity
+                material_id = maps.outputs['ID']
+                g.L(material_id, core.inputs['Hair Material ID'])
+                for i, (key, socket, (lo, hi)) in enumerate(zip(keys, sockets, ranges)):
+                    selected = _scalar_ramp(g, material_id, p, key, x - 640, y - 820 - i * 190,
+                                            lo=lo, hi=hi)
+                    if key == 'ToonSpecular':
+                        selected = g.math('MULTIPLY', selected, intensity)
+                    if key == 'ModelSize':
+                        selected = g.math('MULTIPLY', selected, .2)
+                    g.L(selected, core.inputs[socket])
+                g.L(ramp(g, material_id, p, 'SpecularColor', x - 640, y - 1830, discrete=True),
+                    core.inputs['Spec Color'])
     if role == 'stocking' and dom == 3:
         # 游戏丝袜是不透肉深色织物：默认关闭菲涅尔透肉；纯 PMX 预设自行开启。
         if 'Stocking Amount' in core.inputs:
@@ -379,3 +422,9 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
         core.inputs['Rim AOV Strength'].default_value = 0.0
     if dom == 3:
         wire_caps(tree, core, maps, caps)
+        if 'Additional Band' in core.inputs and role in ('body', 'weapon') and tex.get('data'):
+            g.L(ramp(g, maps.outputs['ID'], p, 'SpecularColor', x - 420, y - 1900, discrete=True),
+                core.inputs['Spec Color'])
+            if any('SpecularRange' + suffix(i) in p.get('_provided', ()) for i in range(1, 6)):
+                g.L(_scalar_ramp(g, maps.outputs['ID'], p, 'SpecularRange', x - 650, y - 2050, lo=.01, hi=1.),
+                    core.inputs['Spec Size'])

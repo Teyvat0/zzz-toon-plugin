@@ -246,7 +246,7 @@ def _alpha_range(image):
         if not alpha or not all(math.isfinite(x) and 0. <= x <= 1. for x in alpha):
             return None
         return [float(min(alpha)), float(max(alpha))]
-    except (RuntimeError, ValueError, TypeError):
+    except (AttributeError, RuntimeError, ValueError, TypeError):
         return None
 
 
@@ -283,7 +283,7 @@ def slot_uv_alpha_stats(meshes, mat_ptr, base_img, *, max_samples=480, alpha_cac
                 px.foreach_get(buf)
             else:
                 buf[:] = px
-            alpha_2d = buf[3::4].reshape(h, w)
+            alpha_2d = np.ascontiguousarray(buf[3::4]).reshape(h, w)
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return None
         if alpha_cache is not None:

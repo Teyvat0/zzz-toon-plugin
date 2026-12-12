@@ -133,10 +133,48 @@ DESCRIPTIONS = {
 OUTPUTS = [('Shader', 'NodeSocketShader'), ('Color', C), ('Avatar', F), ('AOV Normal', C), ('AOV Rim', C), ('Hair Front', F)]
 
 
-def make_interface(ng):
+NPR_EXTENSION_INPUTS = [
+    ('Hair Controls', 'Hair Mode', I, 0, 0, 3),
+    ('Hair Controls', 'Painted Hair', F, 0.0, 0, 1),
+    ('Hair Controls', 'Sphere Shape', F, 0.0, 0, 1),
+    ('Hair Controls', 'Hair Game Strength', F, 1.0, 0, 4),
+    ('Hair Controls', 'Hair Sphere Strength', F, 1.0, 0, 4),
+    ('Hair Controls', 'Hair Range', F, 0.35, 0.01, 1),
+    ('Hair Controls', 'Hair Segment Softness', F, 0.1, 0.01, 1),
+    ('Hair Controls', 'Hair Segment Radius', F, 1.0, 0.1, 8),
+    ('Hair Controls', 'Hair Width', F, 1.0, 0.2, 2),
+    ('Hair Controls', 'Hair Tint', F, 0.25, 0, 1),
+    ('Hair Controls', 'Hair Offset', V, (0, 0, 0), -1, 1),
+    ('Hair Controls', 'Hair Ellipsoid', V, (1, 1, 1), 0.1, 4),
+    ('Hair Controls', 'Hair Debug', I, 0, 0, 5),
+    ('Hair Controls', 'Hair Material ID', F, 0.0, 0, 1),
+    ('Hair Controls', 'Hair Shadow Tint', C, (1, 1, 1, 1), 0, 1),
+    ('Hair Controls', 'Hair Light Tint', C, (1, 1, 1, 1), 0, 1),
+    ('Hair Controls', 'Hair Color Curve', F, 1.0, 0.5, 2),
+    ('Hair Controls', 'Eye Front Min', F, 0.30, .1, .95),
+    ('Hair Controls', 'Eye Look Up', F, 1., 0, 1),
+    ('Hair Controls', 'Eye Look Down', F, 1., 0, 1),
+    ('Face Controls', 'Fringe Mode', I, 0, 0, 2),
+    ('Face Controls', 'Fringe Strength', F, .45, 0, 1),
+    ('Face Controls', 'Fringe Offset', F, .03, -.3, .3),
+    ('Face Controls', 'Fringe Softness', F, .04, .005, .15),
+    ('Face Controls', 'Fringe Color', C, (.47, .40, .52, 1), 0, 1),
+    ('Face Controls', 'Fringe Debug', I, 0, 0, 1),
+    ('Face Controls', 'Fringe Raster Distance', F, 0., -10, 10),
+    ('Face Controls', 'Fringe Raster Coverage', F, 0., 0, 1),
+    ('Face Controls', 'Fringe Raster Active', F, 0., 0, 1),
+    ('Face Controls', 'Cheek Fill', F, 0.0, 0, 1),
+    ('Material Controls', 'Additional Band', F, 0., 0, 1),
+    ('Material Controls', 'Skin Protection', F, 0., 0, 1),
+    ('Material Controls', 'Material Anisotropy', F, 0., 0, 1),
+    ('Material Controls', 'Reflection Tint', C, (1., 1., 1., 1.), 0, 1),
+]
+
+
+def make_interface(ng, *, npr=False):
     ng.interface.clear()
     panels = {}
-    for pn, name, st, dv, lo, hi in INPUTS:
+    for pn, name, st, dv, lo, hi in INPUTS + (NPR_EXTENSION_INPUTS if npr else []):
         if pn not in panels:
             panels[pn] = ng.interface.new_panel(pn, default_closed=pn != 'Surface')
         s = ng.interface.new_socket(name, in_out='INPUT', socket_type=st,

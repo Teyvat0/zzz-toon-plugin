@@ -29,3 +29,13 @@ LIGHT_CHANNELS = frozenset({'color.r', 'color.g', 'color.b', 'energy'})
 FBX_SMOOTH_NORMAL_LOCAL_ATTR = 'ZZZ_OutlineSmoothLocal'
 FBX_OUTLINE_WIDTH_MASK_ATTR = 'ZZZ_OutlineWidthMask'
 FBX_OUTLINE_ZOFFSET_MASK_ATTR = 'ZZZ_OutlineZOffsetMask'
+
+
+SPECIAL_SURFACE_OPTIONS = (
+    ('NONE', '标准 Toon', ''),
+    ('CLOTH_BACK', '织物背面 UV', '背面颜色使用网格第二 UV'),
+    ('LEATHER', '方向性皮革', '窄高光沿网格切线分布'),
+    ('GLASS', '折射玻璃', '透明槽使用折射与边缘反光'),
+    ('FLOW', '饰品流光', '使用 UV 与帧号驱动的自发光条纹'),
+    ('MATCAP_ROLL', '滚动 MatCap', '沿 UV 横向滚动已配置的 MatCap'),
+)

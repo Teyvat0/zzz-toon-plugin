@@ -11,13 +11,15 @@ every non-persistent load handler when a file is opened, so this script proves
 the slot-highlight clear hook survives a load, actually clears the highlight,
 and that unregister() still succeeds afterwards.
 """
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import bpy
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+sys.path[:0] = [os.environ.get('ZZZ_PLUGIN_ROOT') or str(ROOT), str(ROOT / 'tests')]
 import zzz_mmd_toon  # noqa: E402
 from zzz_mmd_toon.ui import slot_highlight, _hook, _unhook  # noqa: E402
 from zzz_mmd_toon.shader import viewport_preview  # noqa: E402
@@ -60,7 +62,7 @@ def main():
     # test_outputs/ is gitignored; a sandboxed TEMP is not always writable.
     scratch = ROOT / 'test_outputs' / 'lifecycle'
     scratch.mkdir(parents=True, exist_ok=True)
-    path = scratch / 'lifecycle.blend'
+    path = Path(tempfile.mkdtemp(dir=scratch)) / 'lifecycle.blend'
     bpy.ops.wm.save_as_mainfile(filepath=str(path), check_existing=False)
     # Pretend the user highlighted a slot in the old file.
     slot_highlight._target = (bpy.context.scene.as_pointer(), 12345)

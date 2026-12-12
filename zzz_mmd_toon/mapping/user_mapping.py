@@ -4,15 +4,19 @@
 决策以纯数据文件 `zzz_mapping.json` 存储，不含硬编码角色名；手动选项必须落在
 该槽有效候选清单内，严禁无根据猜测。
 """
+from copy import deepcopy
 import json
 import re
 from pathlib import Path
 
-from ..core.constants import is_additive_overlay
+from ..core.constants import SPECIAL_SURFACE_OPTIONS, is_additive_overlay
 
 FILE = 'zzz_mapping.json'
 SCHEMA = 'zzz-user-mapping.v1'
 MAX_CHOICES = 80
+_SURFACE_CODES = tuple(code for code, *_ in SPECIAL_SURFACE_OPTIONS)
+_SDF_CODES = ('AUTO', 'BUILTIN_FEMALE_01', 'BUILTIN_FEMALE_02', 'BUILTIN_FEMALE_03',
+              'BUILTIN_MALE_01', 'CUSTOM_SDF', 'MATH_SDF')
 
 
 def choose(row, stem):
@@ -52,16 +56,22 @@ def save(directory, rows, material_names):
     for r in rows:
         sdf_src = r.get('face_sdf_source') or 'AUTO'
         sdf_path = str(r.get('face_sdf_path') or '').strip()
-        if (r.get('user_selected')
+        special = r.get('special_surface', 'NONE')
+        if (r.get('user_selected') or special in _SURFACE_CODES[1:]
                 or r.get('cull') in ('ON', 'OFF')
                 or r.get('transparency') in ('ON', 'OFF')
                 or sdf_src != 'AUTO'):
             item = {
                 'slot': int(r['slot']), 'name': material_names[int(r['slot'])],
                 'keep_original': bool(r.get('keep_original')) and bool(r.get('user_selected')),
-                'stem': r.get('stem') or '', 'cull': r.get('cull') or 'AUTO',
+                'cull': r.get('cull') or 'AUTO',
                 'transparency': r.get('transparency') or 'AUTO',
             }
+            if r.get('user_selected') and not item['keep_original'] and r.get('stem'):
+                item['stem'] = r['stem']
+                item['user_selected'] = True
+            if special in _SURFACE_CODES[1:]:
+                item['special_surface'] = special
             if sdf_src != 'AUTO':
                 item['face_sdf_source'] = sdf_src
                 if sdf_path:
@@ -96,43 +106,66 @@ def apply_saved(plan):
         return plan
     names = plan['material_names']
     applied = 0
-    for item in data['slots']:
+    accepted = set()
+    for index, item in enumerate(data['slots'], 1):
+        slot = item.get('slot') if isinstance(item, dict) else None
+        note = None
         try:
-            slot = int(item['slot'])
-            row = plan['rows'][slot]
-            if names[slot] != item.get('name'):
-                raise ValueError('name')
-            flag_changed = False
-            if item.get('cull') in ('ON', 'OFF'):
-                row['cull'] = item['cull']
-                flag_changed = True
-            if item.get('transparency') in ('ON', 'OFF'):
-                row['transparency'] = item['transparency']
-                flag_changed = True
-            if item.get('face_sdf_source') in {'BUILTIN_FEMALE_01', 'BUILTIN_FEMALE_02', 'BUILTIN_FEMALE_03', 'BUILTIN_MALE_01', 'CUSTOM_SDF', 'MATH_SDF'}:
-                row['face_sdf_source'] = item['face_sdf_source']
-                if item.get('face_sdf_path'):
-                    row['face_sdf_path'] = str(item['face_sdf_path'])
-                flag_changed = True
-            if item.get('keep_original'):
-                stale_additive = is_additive_overlay(row.get('name')) and bool(row.get('stem'))
+            if type(slot) is not int or not 0 <= slot < len(plan['rows']) or slot in accepted:
+                raise ValueError('槽号无效或重复')
+            original = plan['rows'][slot]
+            if names[slot] != item.get('name') or original.get('slot') != slot:
+                raise ValueError('槽名已变化')
+            row = deepcopy(original)
+            stem, use_original = item.get('stem', ''), item.get('keep_original', False)
+            explicit = item.get('user_selected', False)
+            if (not isinstance(stem, str) or not isinstance(use_original, bool)
+                    or not isinstance(explicit, bool) or (stem and use_original)):
+                raise ValueError('材质选择无效')
+            changed = False
+            for field, choices, default in (
+                ('cull', ('AUTO', 'ON', 'OFF'), 'AUTO'),
+                ('transparency', ('AUTO', 'ON', 'OFF'), 'AUTO'),
+                ('face_sdf_source', _SDF_CODES, 'AUTO'),
+                ('special_surface', _SURFACE_CODES, 'NONE'),
+            ):
+                if field not in item:
+                    continue
+                value = item[field]
+                if value not in choices:
+                    raise ValueError(f'{field} 无效')
+                if value != default or field == 'special_surface':
+                    row[field] = value
+                    changed = True
+            if 'face_sdf_path' in item:
+                if not isinstance(item['face_sdf_path'], str):
+                    raise ValueError('SDF 路径无效')
+                if row.get('face_sdf_source') not in (None, 'AUTO'):
+                    row['face_sdf_path'] = item['face_sdf_path']
+            if use_original:
+                if is_additive_overlay(row.get('name')) and row.get('stem'):
+                    note = (f'槽 {slot}（{names[slot]}）此前被手动设为「保留MMD原材质」；'
+                            '当前已能自动绑定加法叠层，若要恢复请改回自动或重新选择 JSON。')
                 keep(row)
-                applied += 1
-                if stale_additive:
-                    note = ('槽 %s（%s）此前被手动设为「保留MMD原材质」；当前版本已能自动绑定加法叠层，'
-                            '若要恢复请在该行改回自动或重新选择 JSON。' % (slot, item.get('name')))
-                    plan.setdefault('warnings', []).append(note)
-                    row.setdefault('warnings', []).append(note)
-            elif item.get('stem'):
-                if row.get('stem') != item['stem'] or row.get('keep_original'):
-                    choose(row, item['stem'])
-                    applied += 1
-                elif flag_changed:
-                    applied += 1
-            elif flag_changed:
-                applied += 1
-        except (KeyError, IndexError, ValueError, TypeError, RuntimeError):
-            plan['warnings'].append('已保存的映射不再适用，已忽略: 槽 %s / %s' % (item.get('slot'), item.get('name')))
+                changed = True
+            elif stem:
+                if row.get('stem') != stem or row.get('keep_original'):
+                    choose(row, stem)
+                    changed = True
+                elif explicit:
+                    row['user_selected'] = True
+                    changed = True
+        except (KeyError, IndexError, ValueError, TypeError, RuntimeError) as exc:
+            plan['warnings'].append(f'已保存的映射不再适用，已忽略第 {index} 条记录（槽 {slot}） · {exc}')
+            continue
+        accepted.add(slot)
+        if changed:
+            if note:
+                row.setdefault('warnings', []).append(note)
+                plan['warnings'].append(note)
+            original.clear()
+            original.update(row)
+            applied += 1
     if applied:
         decided = {r['slot'] for r in plan['rows'] if r.get('stem') or r.get('user_selected')}
         def _err_slot(msg):

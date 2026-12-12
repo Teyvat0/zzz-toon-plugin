@@ -340,6 +340,21 @@ def _find_or_reset_group(role, owner, version):
     return tree, False
 
 
+def external_lut_image(node):
+    """Return the bound LUT only when the compositor can sample it."""
+    external = node.node_tree.nodes.get('ZZZ_ExternalLUT') if node and node.node_tree else None
+    image = getattr(external, 'image', None)
+    if image is None or image.source not in {'FILE', 'GENERATED'}:
+        return None
+    if (tuple(image.size) != (LUT_WIDTH, LUT_HEIGHT) or not image.has_data
+            or image.colorspace_settings.name != 'Non-Color'):
+        return None
+    if image.source == 'FILE' and not image.packed_file:
+        if not Path(bpy.path.abspath(image.filepath, library=image.library)).is_file():
+            return None
+    return image
+
+
 def build_lut_group(owner=None):
     """构建 Goo 4.4 原生 8 角 NEAREST 精确三线性 3D LUT 合成器节点组。"""
     tree, cached = _find_or_reset_group(LUT_GROUP, owner, VERSION)

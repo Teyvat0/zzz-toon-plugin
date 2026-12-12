@@ -449,27 +449,45 @@ def _validate_editable_value(name, spec, value):
     lo = float(spec.get('min', -math.inf))
     hi = float(spec.get('max', math.inf))
     if kind in ('FLOAT', 'INT'):
-        num = float(value)
-        if not math.isfinite(num) or not (lo <= num <= hi):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RuntimeError(f'白名单热调参数类型无效: {name}={value}')
+        if not (lo <= value <= hi) or not math.isfinite(value):
+            raise RuntimeError(f'白名单热调参数超出安全范围: {name}={value}')
+        if kind == 'INT' and value != int(value):
             raise RuntimeError(f'白名单热调参数超出安全范围: {name}={value}')
         return
-    if kind == 'RGBA':
+    if kind == 'BOOL' and isinstance(value, bool):
+        return
+    if kind in ('RGBA', 'VECTOR'):
         try:
             vals = [float(x) for x in value]
         except TypeError as exc:
             raise RuntimeError(f'白名单热调颜色无效: {name}') from exc
-        if len(vals) != 4 or not all(math.isfinite(x) and lo <= x <= hi for x in vals):
+        if len(vals) != (4 if kind == 'RGBA' else 3) or not all(math.isfinite(x) and lo <= x <= hi for x in vals):
             raise RuntimeError(f'白名单热调颜色超出安全范围: {name}={vals}')
         return
     raise RuntimeError(f'不支持的白名单热调参数类型: {name} ({kind})')
 
 
-def graph_state(tree, seen=None):
+def graph_state(tree, seen=None, *, _contents=None):
     seen = set() if seen is None else seen
-    if tree.as_pointer() in seen:
+    cache = {} if _contents is None else _contents
+    key = tree.as_pointer()
+    if key in seen:
         return {'shared': tree.name}
-    seen.add(tree.as_pointer())
-    nodes = []
+    seen.add(key)
+    if key not in cache:
+        cache[key] = _graph_contents(tree)
+    state, children = cache[key]
+    # Sharing markers depend on traversal from this root. Only the local RNA
+    # reads are cached, so the serialized contract remains identical.
+    nodes = [dict(row, tree=graph_state(children[row['name']], seen, _contents=cache))
+             if row['name'] in children else row for row in state['nodes']]
+    return dict(state, nodes=nodes)
+
+
+def _graph_contents(tree):
+    nodes, children = [], {}
     sidxs = _socket_index_map(tree)
     is_light_head = (
         tree.get('zzz_role') == 'light_head'
@@ -545,7 +563,7 @@ def graph_state(tree, seen=None):
             image_path = str(Path(bpy.path.abspath(raw_fp, library=node.image.library)).resolve()) if raw_fp else ('GENERATED:' + node.image.name)
             row['image'] = [image_path, node.image.colorspace_settings.name, node.image.alpha_mode]
         if getattr(node, 'node_tree', None):
-            row['tree'] = graph_state(node.node_tree, seen)
+            children[row['name']] = node.node_tree
         if node.type in {'RGB', 'VALUE'}:
             row['outputs'] = [
                 (
@@ -564,7 +582,7 @@ def graph_state(tree, seen=None):
             'nodes': nodes,
             'drivers': sorted(driver_state, key=lambda item: (item[0], item[1])),
             'links': sorted((link.from_node.name, _fast_socket_key(link.from_socket, sidxs),
-                             link.to_node.name, _fast_socket_key(link.to_socket, sidxs)) for link in tree.links)}
+                             link.to_node.name, _fast_socket_key(link.to_socket, sidxs)) for link in tree.links)}, children
 
 
 def material_targets(root):
@@ -575,14 +593,14 @@ def material_targets(root):
                       for d in m.data]) for m in root.mmd_root.material_morphs]
 
 
-def _graph_cached(tree, cache):
+def _graph_cached(tree, cache, contents):
     """同一棵树在一次校验里只摘要一次（P2），结果与逐次调用 graph_state 完全一致。"""
     if tree is None:
         return None
     key = tree.as_pointer()
     hit = cache.get(key)
     if hit is None:
-        hit = graph_state(tree)
+        hit = graph_state(tree, _contents=contents)
         cache[key] = hit
     return hit
 
@@ -590,7 +608,7 @@ def _graph_cached(tree, cache):
 def shader_state_data(parts):
     """Authored renderer contract; native Morph INSTANCE inputs remain live."""
     rows = []
-    graph_cache = {}
+    graph_cache, graph_contents = {}, {}
     for slot, ob in sorted(parts.items()):
         mask_names = ('GN_Outline', 'OutlineMask')
         masks = {name: [] for name in mask_names}
@@ -631,7 +649,7 @@ def shader_state_data(parts):
                 raise RuntimeError('原生材质 Morph 桥组身份被替换: ' + mat.name)
             if native.mute:
                 raise RuntimeError('原生材质 Morph 桥组被静音: ' + mat.name)
-            rows.append((slot, mat.name, 'native_bridge_structure', _graph_cached(native.node_tree, graph_cache)))
+            rows.append((slot, mat.name, 'native_bridge_structure', _graph_cached(native.node_tree, graph_cache, graph_contents)))
             tint_control = eye_shadow_tint_input(mat)
             if tint_control is not None and not all(math.isfinite(float(x)) and 0. <= float(x) <= 1. for x in tint_control.default_value):
                 raise RuntimeError('目影透射颜色必须是有限的0..1 RGB(A): ' + mat.name)
@@ -659,7 +677,7 @@ def shader_state_data(parts):
                 props = {p:getattr(n,p) for p in ('operation','blend_type','use_clamp','convert_from','convert_to',
                          'vector_type','mute','domain','transform_space','is_active_output','attribute_name') if hasattr(n,p)}
                 authored.append((n.name, n.bl_idname, props, defaults,
-                                 _graph_cached(n.node_tree, graph_cache) if getattr(n,'node_tree',None) else None))
+                                 _graph_cached(n.node_tree, graph_cache, graph_contents) if getattr(n,'node_tree',None) else None))
             rows.append((slot, mat.name, 'live_morph_wrapper', surface_blend_mode(mat), mat.use_backface_culling,
                          authored, sorted((l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
                                            l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
@@ -671,12 +689,26 @@ def shader_state_data(parts):
                     for item in mod.node_group.interface.items_tree:
                         if getattr(item, 'in_out', '') == 'INPUT' and item.name in mod_editable and gn_mod_has_input(mod, item.identifier):
                             _validate_editable_value(item.name, mod_editable[item.name], gn_mod_get_input(mod, item.identifier))
-                rows.append((slot, 'GN', _graph_cached(mod.node_group, graph_cache), mod.show_viewport, mod.show_render))
+                rows.append((slot, 'GN', _graph_cached(mod.node_group, graph_cache, graph_contents), mod.show_viewport, mod.show_render))
     return rows
 
 
 def shader_state(parts):
     return digest(shader_state_data(parts))
+
+
+def configured_graph_matches(scene):
+    """Validate the configured graph baseline before allowing preview shortcuts."""
+    try:
+        run = json.loads(scene.get('zzz_run', '{}'))
+        owner = scene.get('zzz_owner')
+        meshes = {int(obj['zzz_slot']): obj for obj in scene.objects
+                  if obj.type == 'MESH' and obj.get('zzz_owner') == owner and 'zzz_slot' in obj}
+        comp = scene_compositor_tree(scene)
+        return bool(run.get('shader') and comp and shader_state(meshes) == run['shader']
+                    and digest(graph_state(comp)) == run.get('compositor'))
+    except (RuntimeError, ValueError, ReferenceError):
+        return False
 
 
 def active_images(parts):

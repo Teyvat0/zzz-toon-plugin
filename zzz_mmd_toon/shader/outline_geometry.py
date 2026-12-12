@@ -11,10 +11,17 @@ from ..core.constants import (
     FBX_SMOOTH_NORMAL_LOCAL_ATTR,
 )
 from ..core.queries import gn_mod_input_data_path, gn_mod_set_input
+from .toon_lib import G
 from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND, VIEW_PLANE_FACTOR, HAIR_Z_OFFSET
 
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'
 GLOBAL_SCALE_SOCKET = 'Global Scale'
+OUTLINE_CONTROLS = {
+    GLOBAL_SCALE_SOCKET: (1., .05, 5.),
+    'Pixel Width': (0., 0., 24.),
+    'Strict View Plane': (0., 0., 1.),
+    'Part Width': (1., 0., 4.),
+}
 FBX_Z_OFFSET_SCALE = 0.0020
 
 
@@ -94,7 +101,7 @@ def _capture_rebuilt_smooth_normal(nodes, links, geometry, pos_out):
     return cap.outputs['Geometry'], cap.outputs['ref_smooth_n']
 
 
-def _drive(ob, mod, tree, camera):
+def _drive(ob, mod, tree, scene):
     """Frame Scale = sensor_width / lens (long frame side per unit distance), live from the camera."""
     ident = next(s.identifier for s in tree.interface.items_tree
                  if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Frame Scale')
@@ -108,7 +115,34 @@ def _drive(ob, mod, tree, camera):
     for name, path in (('s', 'sensor_width'), ('l', 'lens')):
         var = driver.variables.new()
         var.name, var.type = name, 'SINGLE_PROP'
-        var.targets[0].id_type, var.targets[0].id, var.targets[0].data_path = 'CAMERA', camera.data, path
+        var.targets[0].id_type, var.targets[0].id, var.targets[0].data_path = 'SCENE', scene, 'camera.data.' + path
+
+    # Camera pixel dimensions are explicit driver inputs, so resolution changes
+    # and animated lens values are evaluated with the shell on every frame.
+    for socket, expression, variables in (
+        ('Pixel Frame', '100 * (h / l if f == 2 else s / l) / max(p * (y if f == 2 or (f == 0 and y*b > x*a) else x), 1)',
+         (('h', 'CAMERA', 'sensor_height'), ('s', 'CAMERA', 'sensor_width'), ('l', 'CAMERA', 'lens'),
+          ('f', 'CAMERA', 'sensor_fit'), ('x', 'SCENE', 'render.resolution_x'),
+          ('y', 'SCENE', 'render.resolution_y'), ('p', 'SCENE', 'render.resolution_percentage'),
+          ('a', 'SCENE', 'render.pixel_aspect_x'), ('b', 'SCENE', 'render.pixel_aspect_y'))),
+        ('Ortho Pixels', '100 * o / max(p * (y if f == 2 or (f == 0 and y*b > x*a) else x), 1)',
+         (('o', 'CAMERA', 'ortho_scale'), ('f', 'CAMERA', 'sensor_fit'), ('x', 'SCENE', 'render.resolution_x'),
+          ('y', 'SCENE', 'render.resolution_y'), ('p', 'SCENE', 'render.resolution_percentage'),
+          ('a', 'SCENE', 'render.pixel_aspect_x'), ('b', 'SCENE', 'render.pixel_aspect_y'))),
+        ('Orthographic', 't == 1', (('t', 'CAMERA', 'type'),)),
+        ('Ortho Size', 'o', (('o', 'CAMERA', 'ortho_scale'),)),
+    ):
+        identifier = next(item.identifier for item in tree.interface.items_tree
+                          if getattr(item, 'in_out', '') == 'INPUT' and item.name == socket)
+        gn_mod_set_input(mod, identifier, 0.)
+        curve = ob.driver_add(gn_mod_input_data_path(mod, identifier)).driver
+        curve.type, curve.expression = 'SCRIPTED', expression
+        for name, kind, path in variables:
+            variable = curve.variables.new()
+            variable.name, variable.type = name, 'SINGLE_PROP'
+            target = variable.targets[0]
+            target.id_type, target.id = 'SCENE', scene
+            target.data_path = 'camera.data.' + path if kind == 'CAMERA' else path
 
 
 def _small_islands(nodes, links, frame):
@@ -134,9 +168,14 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     tree.interface.new_socket(name='Geometry', in_out='INPUT', socket_type='NodeSocketGeometry')
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     tree.interface.new_socket(name='Frame Scale', in_out='INPUT', socket_type='NodeSocketFloat').default_value = .72
-    gs = tree.interface.new_socket(name=GLOBAL_SCALE_SOCKET, in_out='INPUT', socket_type='NodeSocketFloat')
-    gs.default_value, gs.min_value, gs.max_value = 1.0, 0.05, 5.0
-    tree['zzz_editable_inputs'] = json.dumps({GLOBAL_SCALE_SOCKET: {'type': 'FLOAT', 'min': 0.05, 'max': 5.0}}, sort_keys=True)
+    tree['zzz_editable_inputs'] = json.dumps({
+        name: {'type': 'FLOAT', 'min': lo, 'max': hi} for name, (_, lo, hi) in OUTLINE_CONTROLS.items()
+    }, sort_keys=True)
+    for name, (default, lo, hi) in OUTLINE_CONTROLS.items():
+        socket = tree.interface.new_socket(name=name, in_out='INPUT', socket_type='NodeSocketFloat')
+        socket.default_value, socket.min_value, socket.max_value = default, lo, hi
+    for name in ('Pixel Frame', 'Ortho Pixels', 'Orthographic', 'Ortho Size'):
+        tree.interface.new_socket(name=name, in_out='INPUT', socket_type='NodeSocketFloat')
     nodes, links = tree.nodes, tree.links
     src = nodes.new('NodeGroupInput'); out = nodes.new('NodeGroupOutput')
     base = nodes.new('GeometryNodeGroup'); base.node_tree = light_group   # writes light / head attributes
@@ -157,7 +196,11 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     cam_obj = camera or getattr(bpy.context.scene, 'camera', None)
     camera_node = nodes.new('GeometryNodeObjectInfo'); camera_node.transform_space = 'RELATIVE'
     if cam_obj is not None:
-        camera_node.inputs['Object'].default_value = cam_obj
+        if hasattr(bpy.types, 'GeometryNodeInputActiveCamera'):
+            active = nodes.new('GeometryNodeInputActiveCamera')
+            links.new(active.outputs['Active Camera'], camera_node.inputs['Object'])
+        else:
+            camera_node.inputs['Object'].default_value = cam_obj
     distance = nodes.new('ShaderNodeVectorMath'); distance.operation = 'DISTANCE'
     links.new(pos.outputs['Position'], distance.inputs[0]); links.new(camera_node.outputs['Location'], distance.inputs[1])
     frame = nodes.new('ShaderNodeMath'); frame.operation = 'MULTIPLY'   # world size of the whole frame at this vertex
@@ -178,6 +221,17 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         v_unit = nodes.new('ShaderNodeVectorMath'); v_unit.operation = 'NORMALIZE'
         links.new(v_delta.outputs['Vector'], v_unit.inputs[0])
         view_ray_out = v_unit.outputs['Vector']
+    g = G(tree)
+    settings = src.outputs
+    ratio_frame = g.mix(settings['Orthographic'], frame.outputs[0], settings['Ortho Size'], kind='FLOAT')
+    links.new(ratio_frame, scaled_frame.inputs[0])
+    pixel_on = g.math('GREATER_THAN', settings['Pixel Width'], 0.)
+    per_pixel = None
+    if cam_fwd_out is not None:
+        to_vertex = g.vmath('SUBTRACT', pos.outputs[0], camera_node.outputs['Location']).outputs[0]
+        depth = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', to_vertex, cam_fwd_out).outputs['Value'], 1e-5)
+        per_pixel = g.mix(settings['Orthographic'], g.math('MULTIPLY', depth, settings['Pixel Frame']),
+                          settings['Ortho Pixels'], kind='FLOAT')
     attrs = getattr(getattr(ob, 'data', None), 'attributes', None)
     has_ref_smooth = bool(attrs is not None and attrs.get(FBX_SMOOTH_NORMAL_LOCAL_ATTR) is not None)
     has_width_mask = bool(attrs is not None and attrs.get(FBX_OUTLINE_WIDTH_MASK_ATTR) is not None)
@@ -206,7 +260,7 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         links.new(weld.outputs['Geometry'], smooth_shell.inputs[0])
         drop = nodes.new('GeometryNodeDeleteGeometry'); drop.domain = 'FACE'; drop.mode = 'ALL'
         links.new(smooth_shell.outputs[0], drop.inputs['Geometry'])
-        links.new(_small_islands(nodes, links, frame.outputs[0]), drop.inputs['Selection'])
+        links.new(_small_islands(nodes, links, ratio_frame), drop.inputs['Selection'])
         flip = nodes.new('GeometryNodeFlipFaces'); links.new(drop.outputs['Geometry'], flip.inputs['Mesh'])
         normal = nodes.new('GeometryNodeInputNormal')
         extrude_dir = normal.outputs['Normal']
@@ -238,7 +292,9 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
             n_ok = nodes.new('ShaderNodeMath'); n_ok.operation = 'GREATER_THAN'
             links.new(n_len.outputs['Value'], n_ok.inputs[0]); n_ok.inputs[1].default_value = 1e-4
             vp_w = nodes.new('ShaderNodeMath'); vp_w.operation = 'MULTIPLY'
-            links.new(n_ok.outputs[0], vp_w.inputs[0]); vp_w.inputs[1].default_value = float(VIEW_PLANE_FACTOR)
+            links.new(n_ok.outputs[0], vp_w.inputs[0])
+            strict = g.math('MAXIMUM', settings['Strict View Plane'], pixel_on)
+            links.new(g.mix(strict, float(VIEW_PLANE_FACTOR), 1., kind='FLOAT'), vp_w.inputs[1])
             n_flat_u = nodes.new('ShaderNodeVectorMath'); n_flat_u.operation = 'NORMALIZE'
             links.new(n_flat.outputs['Vector'], n_flat_u.inputs[0])
             n_mix = nodes.new('ShaderNodeMix'); n_mix.data_type = 'VECTOR'; n_mix.clamp_factor = True
@@ -251,6 +307,10 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         width = nodes.new('ShaderNodeMath'); width.operation = 'MULTIPLY'
         links.new(scaled_frame.outputs[0], width.inputs[0]); width.inputs[1].default_value = -float(spec['width']) * WIDTH_K
         width_out = width.outputs[0]
+        if per_pixel is not None:
+            pixels = g.math('MULTIPLY', -1., g.math('MULTIPLY', settings['Pixel Width'], per_pixel))
+            width_out = g.mix(pixel_on, width_out, pixels, kind='FLOAT')
+        width_out = g.math('MULTIPLY', width_out, settings['Part Width'])
         if has_width_mask:
             w_attr = nodes.new('GeometryNodeInputNamedAttribute')
             w_attr.data_type = 'FLOAT'
@@ -297,7 +357,7 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     mod = ob.modifiers.new('仿ZZZ渲染_逐面描边与灯光', 'NODES'); mod.node_group = tree
     if cam_obj is not None and getattr(cam_obj, 'data', None) is not None:
-        _drive(ob, mod, tree, cam_obj)
+        _drive(ob, mod, tree, next((s for s in cam_obj.users_scene if s.get('zzz_owner') == owner), bpy.context.scene))
     ob['zzz_outline'] = bool(emitted)
     return {'source_mesh_unchanged': True, 'source_material_slots_unchanged': True,
             'shell_attribute': SHELL_ATTRIBUTE, 'slots': emitted,

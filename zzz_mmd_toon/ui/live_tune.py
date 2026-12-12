@@ -183,8 +183,7 @@ def _get_lut_mode(self):
         return 1
     mode_val = max(0, min(2, int(round(node.inputs['Mode'].default_value))))
     if mode_val == 0 and self.get('_lut_want_external'):
-        ext_node = node.node_tree.nodes.get('ZZZ_ExternalLUT') if node.node_tree else None
-        if ext_node is None or ext_node.image is None:
+        if compositor_post.external_lut_image(node) is None:
             return 2
     return mode_val
 
@@ -193,19 +192,16 @@ def _set_lut_mode(self, value):
     scene = _owner_scene(self)
     node = _comp_node(scene, 'ZZZ_ToneLUT')
     if node is not None and 'Mode' in node.inputs:
+        socket = node.inputs['Mode']
         val = int(value)
-        if val == 2:
-            ext_node = node.node_tree.nodes.get('ZZZ_ExternalLUT') if node.node_tree else None
-            if ext_node is None or ext_node.image is None:
-                # 尚未加载外部 LUT 图片时实际保持 Mode=0（原色），避免采样空图像变黑
-                self['_lut_want_external'] = True
-                node.inputs['Mode'].default_value = 0.0
-            else:
-                self['_lut_want_external'] = False
-                node.inputs['Mode'].default_value = 2.0
+        if val == 2 and compositor_post.external_lut_image(node) is None:
+            self['_lut_want_external'] = True
+            if socket.default_value > 1.5:
+                socket.default_value = 0.
+            self.status, self.status_kind = '外部 LUT 不可用，已保留安全色调模式，请先载入 LUT。', 'warn'
         else:
             self['_lut_want_external'] = False
-            node.inputs['Mode'].default_value = float(val)
+            socket.default_value = float(val)
         _tag_compositor(scene)
 
 

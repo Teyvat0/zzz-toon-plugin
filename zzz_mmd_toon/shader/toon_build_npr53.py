@@ -7,7 +7,12 @@
 """
 import bpy
 from .toon_lib import G, layout_group
-from .toon_core import NAME, make_interface
+from .toon_core import NAME, NPR_EXTENSION_INPUTS, make_interface
+from .hair_shadow import shade_fringe
+
+SPEC_HAIR_INPUTS = [entry for entry in NPR_EXTENSION_INPUTS
+                    if entry[0] == "Hair Controls" and not entry[1].startswith("Eye ")
+                    and entry[1] not in ("Hair Shadow Tint", "Hair Light Tint", "Hair Color Curve")]
 
 WHITE = (1, 1, 1, 1)
 F, C, V = 'NodeSocketFloat', 'NodeSocketColor', 'NodeSocketVector'
@@ -148,6 +153,8 @@ def _build_albedo_prep(suffix, reuse_existing):
             ('Stocking Density', F, 0.65),
             ('Stocking Skin Color', C, (0.85, 0.64, 0.56, 1.0)),
             ('Stocking Power', F, 2.2),
+            ('Hair Color Curve', F, 1.),
+            ('Cheek Fill', F, 0.),
         ],
         outputs=[('Base Color', C)],
     )
@@ -216,7 +223,16 @@ def _build_albedo_prep(suffix, reuse_existing):
     out_col = g.mix(stocking_amt, out_pur, stocking_col, label='Final Base Color')
     g.parent_frame = None
 
-    g.L(out_col, go.inputs['Base Color'])
+    gamma = g.n('ShaderNodeGamma', label='Hair Albedo Curve')
+    g.L(out_col, gamma.inputs['Color'])
+    protect = g.math('MULTIPLY', g.smooth(base_lum, .005, .06),
+                     g.math('SUBTRACT', 1., g.smooth(base_lum, .50, .95)))
+    g.L(g.mix(protect, 1., gi_s.outputs['Hair Color Curve'], kind='FLOAT'), gamma.inputs['Gamma'])
+    cheek = g.math('MULTIPLY', gi_n.outputs['Cheek Fill'], gi_n.outputs['Is Face'])
+    cheek = g.math('MULTIPLY', cheek, g.smooth(d_f, .35, 1.))
+    filled = g.mix(cheek, gamma.outputs['Color'], g.vmath('MINIMUM', (1., 1., 1.),
+                   g.vmath('SCALE', gamma.outputs['Color'], 1.22).outputs[0]).outputs[0])
+    g.L(filled, go.inputs['Base Color'])
     return _finalize_sub(ng, frame_order=[fr_nose, fr_pur, fr_stock])
 
 
@@ -509,6 +525,11 @@ def _build_toon_bands(suffix, reuse_existing):
             ('Glow Amount', F, 1.0),
             ('Terminator Glow', C, (1.0, 0.88, 0.8, 1.0)),
             ('Is Face', F, 0.0),
+            ('Hair Shadow Tint', C, WHITE),
+            ('Hair Light Tint', C, WHITE),
+            ('Additional Band', F, 0.),
+            ('Skin Protection', F, 0.),
+            ('Skin Mask', F, 0.),
         ],
         outputs=[('Lit', C), ('S2', F)],
     )
@@ -534,7 +555,15 @@ def _build_toon_bands(suffix, reuse_existing):
     far2 = g.smooth(gi_g.outputs['T'], hi, g.math('ADD', hi, g.math('MULTIPLY', s, 2.0)), label='Lit Inner Mask')
     sss = g.math('MULTIPLY', g.math('MULTIPLY', s1, g.math('SUBTRACT', 1.0, far2)), gi_g.outputs['Glow Amount'], label='Terminator Band')
     litc = g.mix(sss, gi_g.outputs['Lit Base'], gi_g.outputs['Terminator Glow'], label='Lit + Warm Glow')
+    tint = g.vmath('MULTIPLY', tint, gi_g.outputs['Hair Shadow Tint']).outputs[0]
+    litc = g.vmath('MULTIPLY', litc, gi_g.outputs['Hair Light Tint']).outputs[0]
     tint = g.mix(s1, tint, litc, label='Final Shade Tint')
+    inner = g.smooth(gi_g.outputs['T'], g.math('ADD', hi, .025), g.math('ADD', hi, .16))
+    amount = g.math('MULTIPLY', gi_g.outputs['Additional Band'], g.math('MULTIPLY', inner, .20))
+    tint = g.mix(amount, tint, WHITE, label='Additional Highlight Band')
+    protect = g.math('MULTIPLY', gi_g.outputs['Skin Protection'],
+                     g.math('MAXIMUM', gi_g.outputs['Skin Mask'], gi_g.outputs['Is Face']))
+    tint = g.mix(protect, tint, g.vmath('MAXIMUM', tint, (.36, .30, .29)).outputs[0])
     lit = g.vmath('MULTIPLY', gi_g.outputs['Base Color'], tint, label='Albedo x Shade Tint').outputs[0]
     g.parent_frame = None
 
@@ -570,8 +599,11 @@ def _build_specular(suffix, reuse_existing):
             ('Face Spec Mask', F, 0.0),
             ('Face Spec Strength', F, 0.06),
             ('Face Region', F, 0.0),
-        ],
-        outputs=[('Body Spec', C), ('Face Spec', C)],
+            ('Head Forward', V, (0, -1, 0)),
+            ('Head Right', V, (-1, 0, 0)),
+            ('Material Anisotropy', F, 0.),
+        ] + [(name, kind, default) for _, name, kind, default, _, _ in SPEC_HAIR_INPUTS],
+        outputs=[('Body Spec', C), ('Face Spec', C), ('Hair Debug Color', C), ('Hair Debug On', F)],
     )
     g = G(ng)
     fr_sph = g.frame('01 · Head Sphere Hair Normal', color=(0.14, 0.22, 0.20))
@@ -582,9 +614,26 @@ def _build_specular(suffix, reuse_existing):
     g.parent_frame = fr_sph
     gi_s = g.sub_input(label='Sphere Normal Inputs')
     geo = g.n('ShaderNodeNewGeometry')
-    dh = g.vmath('SUBTRACT', geo.outputs['Position'], gi_s.outputs['Head Center'])
-    dist = g.vmath('LENGTH', dh.outputs[0]).outputs['Value']
-    dhn = g.vmath('NORMALIZE', dh.outputs[0], label='Head Radial Normal').outputs[0]
+    head = gi_s.outputs
+    right, forward = head['Head Right'], head['Head Forward']
+    up = g.vmath('CROSS_PRODUCT', right, forward).outputs[0]
+    delta = g.vmath('SUBTRACT', geo.outputs['Position'], head['Head Center']).outputs[0]
+    coordinates = g.n('ShaderNodeCombineXYZ', label='Head-local Position')
+    for index, axis in enumerate((right, forward, up)):
+        g.L(g.vmath('DOT_PRODUCT', delta, axis).outputs['Value'], coordinates.inputs[index])
+    offset = g.vmath('SCALE', head['Hair Offset'], head['Safe Scale']).outputs[0]
+    local = g.vmath('SUBTRACT', coordinates.outputs[0], offset).outputs[0]
+    axes = g.vmath('MAXIMUM', head['Hair Ellipsoid'], (.1, .1, .1)).outputs[0]
+    ellipsoid = g.vmath('DIVIDE', local, axes).outputs[0]
+    dist = g.vmath('LENGTH', ellipsoid).outputs['Value']
+    gradient = g.vmath('DIVIDE', ellipsoid, axes).outputs[0]
+    xyz = g.n('ShaderNodeSeparateXYZ')
+    g.L(gradient, xyz.inputs[0])
+    radial = [g.vmath('SCALE', axis, xyz.outputs[index]).outputs[0]
+              for index, axis in enumerate((right, forward, up))]
+    dhn = g.vmath('NORMALIZE', g.vmath('ADD', radial[0],
+                  g.vmath('ADD', radial[1], radial[2]).outputs[0]).outputs[0],
+                  label='Head Ellipsoid Normal').outputs[0]
     rng = g.math('MULTIPLY', gi_s.outputs['Head Sphere'], gi_s.outputs['Safe Scale'])
     fade = g.math('MAXIMUM', g.math('MULTIPLY', gi_s.outputs['Safe Scale'], 0.05), 1e-4)
     sphere = g.math('SUBTRACT', 1.0, g.math('DIVIDE', g.math('SUBTRACT', dist, rng), fade), clamp=True)
@@ -600,6 +649,7 @@ def _build_specular(suffix, reuse_existing):
     rough_raw = g.math('MULTIPLY_ADD', gi_g.outputs['Glossiness'], -0.85, 1.0)
     rough = g.math('MAXIMUM', g.math('MINIMUM', rough_raw, 0.95), 0.08, label='Roughness [0.08..0.95]')
     g.L(rough, gl.inputs['Roughness'])
+    g.L(gi_g.outputs['Material Anisotropy'], gl.inputs['Anisotropy'])
     g.L(ns, gl.inputs['Normal'])
     rgb = g.n('ShaderNodeShaderToRGB')
     g.L(gl.outputs[0], rgb.inputs[0])
@@ -626,7 +676,7 @@ def _build_specular(suffix, reuse_existing):
     sin_th = g.math('SQRT', g.math('MAXIMUM', g.math('SUBTRACT', 1.0, g.math('MULTIPLY', tdh, tdh)), 0.0), label='sin(T, H)')
     # 主窄丝带：指数 36→56、下限 0.32→0.45，让天使环收成一道干净的弧而不是大片半透明灰
     band_sharp = g.smooth(
-        g.math('POWER', sin_th, 56.0, label='Ribbon Core Power'),
+        g.math('POWER', sin_th, g.math('DIVIDE', 56.0, gi_h.outputs['Hair Width']), label='Ribbon Core Power'),
         0.45,
         g.math('MULTIPLY_ADD', gi_h.outputs['Hair Soft'], 0.30, 0.62),
         label='Hair Ribbon Band',
@@ -655,7 +705,39 @@ def _build_specular(suffix, reuse_existing):
                g.math('MULTIPLY', strand_gain, gi_h.outputs['Hair Spec'])),
         label='Hair Ribbon Strength',
     )
-    sp = g.math('MULTIPLY', g.mix(hair_on, sp_b, hs, kind='FLOAT', label='Select Body/Hair Spec'), gi_h.outputs['Not Eye'])
+    hair = gi_h.outputs
+    mode = hair['Hair Mode']
+    automatic = g.math('LESS_THAN', mode, .5)
+    forced_sphere = g.math('COMPARE', mode, 1.0, .1)
+    painted = g.math('MULTIPLY', hair['Painted Hair'], g.math('MAXIMUM', automatic, forced_sphere))
+    use_sphere = g.math('MAXIMUM', forced_sphere, g.math('GREATER_THAN', hair['Sphere Shape'], .5))
+    radius = g.math('MULTIPLY', rng, hair['Hair Segment Radius'])
+    reach = g.smooth(dist, radius, g.math('ADD', radius, fade))
+    range_mask = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, reach), sphere_on)
+    radial_half = g.vmath('DOT_PRODUCT', dhn, H).outputs['Value']
+    alignment = g.math('MULTIPLY_ADD', radial_half, .5, .5)
+    width = g.math('MULTIPLY', hair['Hair Range'], hair['Hair Width'], clamp=True)
+    shaped = g.math('MULTIPLY', alignment, g.math('MULTIPLY', range_mask, width))
+    cut = g.math('SUBTRACT', g.math('ADD', hair['Spec Mask'], shaped), 1.0)
+    shape_mask = g.smooth(cut, 0., hair['Hair Segment Softness'], label='Painted Sphere Cut')
+    threshold = g.math('SUBTRACT', 1.0, width)
+    rough_nh = g.math('POWER', g.math('MAXIMUM', nh, 0.),
+                      g.math('MULTIPLY_ADD', hair['Glossiness'], 12., 1.))
+    toon_mask = g.math('MULTIPLY', hair['Spec Mask'], g.smooth(rough_nh, threshold,
+                       g.math('ADD', threshold, hair['Hair Segment Softness'])))
+    game_mask = g.mix(use_sphere, toon_mask, shape_mask, kind='FLOAT')
+    game_spec = g.math('MULTIPLY', game_mask, g.math('MULTIPLY', lit_gate, hair['Hair Spec']))
+    game_spec = g.math('MULTIPLY', game_spec, g.mix(use_sphere, hair['Hair Game Strength'],
+                       hair['Hair Sphere Strength'], kind='FLOAT'))
+    final_hair = g.math('MULTIPLY', g.mix(painted, hs, game_spec, kind='FLOAT'),
+                        g.math('LESS_THAN', mode, 2.5))
+    sp = g.math('MULTIPLY', g.mix(hair_on, sp_b, final_hair, kind='FLOAT', label='Select Body/Hair Spec'), hair['Not Eye'])
+    debug = 0.0
+    for index, value in enumerate((hair['Hair Material ID'], hair['Spec Mask'], range_mask,
+                                   game_mask, final_hair), start=1):
+        debug = g.mix(g.math('COMPARE', hair['Hair Debug'], index, .1), debug, value, kind='FLOAT')
+    g.L(debug, go.inputs['Hair Debug Color'])
+    g.L(g.math('MULTIPLY', hair_on, g.math('GREATER_THAN', hair['Hair Debug'], .5)), go.inputs['Hair Debug On'])
     # 非头发走介电/金属高光色；头发只用发色乘性提亮（上限约 1.9x+0.05），Spec Color 只贡献 12% 轻微色相
     body_col = g.mix(gi_h.outputs['Metal'], gi_h.outputs['Spec Color'], gi_h.outputs['Base Color'], label='Dielectric vs Metal Tint')
     hair_lift = g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.35).outputs[0],
@@ -666,6 +748,9 @@ def _build_specular(suffix, reuse_existing):
     hair_base_col = g.vmath('MINIMUM', hair_capped, (0.95, 0.95, 0.95), label='Hair Lifted Clamp').outputs[0]
     hair_spec_tint = g.vmath('SCALE', gi_h.outputs['Spec Color'], 0.45, label='Hair Spec Tint Safe').outputs[0]
     hair_col = g.mix(0.12, hair_base_col, hair_spec_tint, label='Hair Adaptive Ribbon Tint')
+    game_tint = g.vmath('MULTIPLY', hair_base_col,
+                        g.mix(hair['Hair Tint'], WHITE, hair['Spec Color'])).outputs[0]
+    hair_col = g.mix(painted, hair_col, game_tint, label='Painted Highlight Tint')
     col = g.mix(hair_on, body_col, hair_col, label='Final Spec Tint')
     spec_main = g.vmath('SCALE', g.vmath('MULTIPLY', col, sp).outputs[0],
                         g.math('MULTIPLY_ADD', gi_h.outputs['Metal'], 4.0, 1.0), label='Metal HDR Boost (x5)').outputs[0]
@@ -891,6 +976,10 @@ def _build_output_aov(suffix, reuse_existing):
             ('S2 Preview', F, 1.0),
             ('Rim Tint', C, WHITE),
             ('Rim AOV Strength', F, 0.18),
+            ('Head Right', V, (-1, 0, 0)),
+            ('Eye Front Min', F, .30),
+            ('Eye Look Up', F, 1.),
+            ('Eye Look Down', F, 1.),
         ],
         outputs=[
             ('Shader', 'NodeSocketShader'),
@@ -973,7 +1062,12 @@ def _build_output_aov(suffix, reuse_existing):
     hair_front_pos = g.smooth(proj_hf, -0.02, 0.06, label='Hair Front Pos Mask')
     # 动态头骨视角衰减：正对面部(dot≈1)完整保留眼透，转向侧脸(dot<=0.3)平滑归 0 防侧鬓透眼
     view_dot = g.vmath('DOT_PRODUCT', geo.outputs['Incoming'], gi_a.outputs['Head Forward'], label='View · HeadFwd').outputs['Value']
-    angle_mask = g.smooth(view_dot, 0.30, 0.95, label='Eye-Through View Fade')
+    eye_up = g.vmath('CROSS_PRODUCT', gi_a.outputs['Head Right'], gi_a.outputs['Head Forward']).outputs[0]
+    eye_pitch = g.vmath('DOT_PRODUCT', geo.outputs['Incoming'], eye_up).outputs['Value']
+    angle_mask = g.smooth(view_dot, gi_a.outputs['Eye Front Min'], .98, label='Eye-Through View Fade')
+    for direction, name in ((1., 'Eye Look Down'), (-1., 'Eye Look Up')):
+        steep = g.smooth(g.math('MULTIPLY', eye_pitch, direction), .15, .8)
+        angle_mask = g.math('MULTIPLY', angle_mask, g.mix(steep, 1., gi_a.outputs[name], kind='FLOAT'))
     hair_front = g.math('MULTIPLY', hair_front_pos, angle_mask, label='Hair Front Eye-Through Mask')
     g.parent_frame = None
 
@@ -994,7 +1088,7 @@ def build(name=NAME, reuse_existing=True):
     """在 Blender 5.3 原生 EEVEE 下构建 4 阶段模块化 ZZZ_Toon_Core 节点组。"""
     ensure_npr53_nodes()
     ng = _ensure_tree(name, reuse_existing)
-    make_interface(ng)
+    make_interface(ng, npr=True)
 
     suffix = ng.name[len(NAME):] if ng.name.startswith(NAME) else f'.{ng.name}'
     subs = {
@@ -1034,7 +1128,7 @@ def build(name=NAME, reuse_existing=True):
     wire_from_map(gi1.outputs, n_entry, ('Model Scale', 'Light Dir', 'Face Light Dir', 'Head Forward', 'Head Right', 'Domain'))
 
     n_albedo = grp('albedo', '02 · Nose Line & Albedo Purify', fr1)
-    wire_from_map(gi1.outputs, n_albedo, ('Base Color', 'Nose Line', 'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color', 'Albedo Purify', 'Skin Mask', 'Stocking Amount', 'Stocking Density', 'Stocking Skin Color', 'Stocking Power'))
+    wire_from_map(gi1.outputs, n_albedo, ('Base Color', 'Nose Line', 'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color', 'Albedo Purify', 'Skin Mask', 'Stocking Amount', 'Stocking Density', 'Stocking Skin Color', 'Stocking Power', 'Hair Color Curve', 'Cheek Fill'))
     wire_from_map(n_entry.outputs, n_albedo, ('Head Forward', 'Head Right', 'Is Face', 'Not Eye'))
 
     n_contact = grp('contact', '03 · AO Contact Shadow', fr1)
@@ -1074,7 +1168,8 @@ def build(name=NAME, reuse_existing=True):
         g.L(n_body_lit.outputs['Base Color'], nb.inputs['Base Color'])
         g.L(n_contact.outputs['Contact Shadow'], nb.inputs['Contact Shadow'])
         g.L(softness_sock, nb.inputs['Softness'])
-        wire_from_map(gi2.outputs, nb, ('Light Edge', 'Shadow Depth', 'Glow Amount', 'Terminator Glow'))
+        wire_from_map(gi2.outputs, nb, ('Light Edge', 'Shadow Depth', 'Glow Amount', 'Terminator Glow', 'Hair Shadow Tint', 'Hair Light Tint',
+                                     'Additional Band', 'Skin Protection', 'Skin Mask'))
         wire_from_map(n_palette.outputs, nb, ('Shallow', 'Deep', 'Lit Base'))
         nb.inputs['Is Face'].default_value = is_face_val
         return nb
@@ -1084,9 +1179,14 @@ def build(name=NAME, reuse_existing=True):
     n_bands_prev = _wire_band('08c · Static Preview Bands', n_body_lit.outputs['T Preview'], gi2.outputs['Softness'], 0.0)
     n_bands_face = _wire_band('08d · Face Toon Bands', n_face_sdf.outputs['T Face'], n_face_sdf.outputs['Face Soft Out'], 1.0)
 
-    lit_base_mixed = g.mix(n_face_sdf.outputs['Face Region'], n_bands_base.outputs['Lit'], n_bands_face.outputs['Lit'], label='Base Body / Face Lit')
+    fringe = shade_fringe(g, gi2.outputs, n_entry.outputs)
+    face_lit = n_bands_face.outputs['Lit']
+    fringe_tint = g.vmath('MULTIPLY', face_lit, gi2.outputs['Fringe Color']).outputs[0]
+    face_lit = g.mix(g.math('MULTIPLY', fringe, gi2.outputs['Fringe Strength']), face_lit, fringe_tint)
+    face_lit = g.mix(gi2.outputs['Fringe Debug'], face_lit, fringe)
+    lit_base_mixed = g.mix(n_face_sdf.outputs['Face Region'], n_bands_base.outputs['Lit'], face_lit, label='Base Body / Face Lit')
     s2_base_mixed = g.mix(n_face_sdf.outputs['Face Region'], n_bands_base.outputs['S2'], n_bands_face.outputs['S2'], kind='FLOAT', label='Base Body / Face S2')
-    prev_mixed = g.mix(n_face_sdf.outputs['Face Region'], n_bands_prev.outputs['Lit'], n_bands_face.outputs['Lit'], label='Preview Color')
+    prev_mixed = g.mix(n_face_sdf.outputs['Face Region'], n_bands_prev.outputs['Lit'], face_lit, label='Preview Color')
     s2_prev_mixed = g.mix(n_face_sdf.outputs['Face Region'], n_bands_prev.outputs['S2'], n_bands_face.outputs['S2'], kind='FLOAT', label='Preview S2')
 
     # ---- Stage 3 ----
@@ -1098,8 +1198,10 @@ def build(name=NAME, reuse_existing=True):
     wire_from_map(n_entry.outputs, n_spec, ('Not Eye', 'Light Dir', 'Face Light Dir', 'Safe Scale'))
     wire_from_map(gi3.outputs, n_spec, ('Head Center', 'Head Sphere', 'Hair Spec', 'Hair Soft',
                                         'Glossiness', 'Spec Size', 'Spec Soft', 'Spec Mask',
-                                        'Metal', 'Spec Color', 'Face Spec Mask', 'Face Spec Strength'))
+                                        'Metal', 'Spec Color', 'Face Spec Mask', 'Face Spec Strength', 'Material Anisotropy'))
     g.L(n_face_sdf.outputs['Face Region'], n_spec.inputs['Face Region'])
+    wire_from_map(n_entry.outputs, n_spec, ('Head Forward', 'Head Right'))
+    wire_from_map(gi3.outputs, n_spec, [name for _, name, _, _, _, _ in SPEC_HAIR_INPUTS])
 
     n_rim_lit = grp('rim', '10a · Per-Light Fresnel Rim', fr3)
     g.L(n_bands_lit.outputs['Lit'], n_rim_lit.inputs['Lit'])
@@ -1125,14 +1227,18 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_body_lit.outputs['Base Color'], n_matcap_lit.inputs['Base Color'])
     g.L(n_bands_lit.outputs['S2'], n_matcap_lit.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_matcap_lit.inputs['Not Eye'])
-    wire_from_map(gi3.outputs, n_matcap_lit, ('MatCap', 'MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint'))
+    wire_from_map(gi3.outputs, n_matcap_lit, ('MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint'))
+    g.L(g.vmath('MULTIPLY', gi3.outputs['MatCap'], gi3.outputs['Reflection Tint']).outputs[0],
+        n_matcap_lit.inputs['MatCap'])
 
     n_matcap_base = grp('matcap', '11b · Base MatCap & Chrome', fr3)
     g.L(n_rim_base.outputs['Shaded'], n_matcap_base.inputs['Shaded'])
     g.L(n_body_lit.outputs['Base Color'], n_matcap_base.inputs['Base Color'])
     g.L(s2_base_mixed, n_matcap_base.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_matcap_base.inputs['Not Eye'])
-    wire_from_map(gi3.outputs, n_matcap_base, ('MatCap', 'MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint'))
+    wire_from_map(gi3.outputs, n_matcap_base, ('MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint'))
+    g.L(g.vmath('MULTIPLY', gi3.outputs['MatCap'], gi3.outputs['Reflection Tint']).outputs[0],
+        n_matcap_base.inputs['MatCap'])
 
     # ---- Stage 4 ----
     g.parent_frame = fr4
@@ -1158,13 +1264,21 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_entry.outputs['Not Eye'], n_output.inputs['Not Eye'])
     g.L(prev_mixed, n_output.inputs['Preview Color'])
     wire_from_map(gi4.outputs, n_output, ('Alpha', 'Multiply Mode', 'Additive Mode', 'Head Center', 'Rim AOV Strength'))
-    wire_from_map(n_entry.outputs, n_output, ('Light Dir', 'Head Forward', 'Safe Scale'))
+    wire_from_map(n_entry.outputs, n_output, ('Light Dir', 'Head Forward', 'Head Right', 'Safe Scale'))
+    wire_from_map(gi4.outputs, n_output, ('Eye Front Min', 'Eye Look Up', 'Eye Look Down'))
     g.L(s2_prev_mixed, n_output.inputs['S2 Preview'])
     g.L(n_rim_lit.outputs['Rim Tint'], n_output.inputs['Rim Tint'])
     g.parent_frame = None
 
-    for out_name in ('Shader', 'Color', 'Avatar', 'AOV Normal', 'AOV Rim', 'Hair Front'):
+    for out_name in ('Color', 'Avatar', 'AOV Normal', 'AOV Rim', 'Hair Front'):
         g.L(n_output.outputs[out_name], go.inputs[out_name])
+    debug_shader = g.n('ShaderNodeEmission', label='Hair Diagnostic')
+    g.L(n_spec.outputs['Hair Debug Color'], debug_shader.inputs['Color'])
+    shader = g.n('ShaderNodeMixShader', label='Surface / Hair Diagnostic')
+    g.L(n_spec.outputs['Hair Debug On'], shader.inputs[0])
+    g.L(n_output.outputs['Shader'], shader.inputs[1])
+    g.L(debug_shader.outputs[0], shader.inputs[2])
+    g.L(shader.outputs[0], go.inputs['Shader'])
 
     layout_group(ng, frame_order=[fr1, fr2, fr3, fr4], x_gap=130.0, y_pad=64.0, frame_gap=190.0)
     return ng

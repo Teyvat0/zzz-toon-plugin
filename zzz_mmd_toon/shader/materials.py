@@ -410,6 +410,7 @@ def _stocking_opaque_look(tree, core, diagnostics, *, source_albedo=False):
 def _core_params(md, diagnostics):
     """JSON overrides for the ZZZ_Toon parameters (key = "_" + name), else the defaults."""
     p = dict(toon_surface.DEFAULTS)
+    provided = set()
     for name, default in toon_surface.DEFAULTS.items():
         key = "_" + name
         value = md.get(key)
@@ -422,7 +423,9 @@ def _core_params(md, diagnostics):
         else:
             value = _finite(value, name)
         p[name] = value
+        provided.add(name)
         diagnostics["parameters"]["ZZZ_Toon." + name] = {"source": key, "value": _plain(value)}
+    p['_provided'] = provided
     return p
 
 def _states(surface, md, role, alpha, diagnostics):
@@ -748,6 +751,9 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                 "(Mix of Transparent BSDF and the toon surface, HASHED); no refraction."
             )
         if role == "hair":
+            painted = core.inputs.get('Painted Hair')
+            if painted is not None and not painted.is_linked:
+                diagnostics["limits"].append("缺少有效 M 图或逐段高光造型字段，使用丝带高光")
             _aov(tree, "Hair", source=core.outputs["Hair Front"], location=(-360, 700))
         if role in _EYE_AOV_ROLES:
             _aov(tree, "Eye", value=1.0, location=(500, -300))

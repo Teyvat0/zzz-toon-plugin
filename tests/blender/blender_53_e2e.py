@@ -155,7 +155,10 @@ def main():
 
     core = bpy.data.node_groups.get('ZZZ_Toon_Core')
     check('core_group', core is not None)
-    check('core_inputs_78', len([i for i in core.interface.items_tree if i.item_type == 'SOCKET' and i.in_out == 'INPUT']) == 78)
+    from zzz_mmd_toon.shader.toon_core import INPUTS, NPR_EXTENSION_INPUTS
+    expected_inputs = {name for _, name, *_ in INPUTS + NPR_EXTENSION_INPUTS}
+    active_inputs = {i.name for i in core.interface.items_tree if i.item_type == 'SOCKET' and i.in_out == 'INPUT'}
+    check('core_input_contract', active_inputs == expected_inputs, sorted(active_inputs ^ expected_inputs))
     ao = [n for n in bpy.data.node_groups['_ZZZ53_03_ContactShadow'].nodes if n.bl_idname == 'ShaderNodeAmbientOcclusion'] if bpy.data.node_groups.get('_ZZZ53_03_ContactShadow') else []
     check('contact_ao_node', len(ao) == 1)
 

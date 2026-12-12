@@ -146,6 +146,19 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     _record_source_image_hash(im, used_hashes, checked_images, 'PMX叠层原图')
 
         for row, source, surface, outline, info in pending:
+            special = row.get('special_surface', 'NONE')
+            second_uv = ''
+            if special == 'CLOTH_BACK':
+                mesh_parts = [ob for ob in parts.values() if ob.get('zzz_source_slot') == row['slot']]
+                names = {ob.data.uv_layers[1].name for ob in mesh_parts if len(ob.data.uv_layers) >= 2}
+                if len(names) == 1 and all(len(ob.data.uv_layers) >= 2 for ob in mesh_parts):
+                    second_uv = names.pop()
+                else:
+                    info.setdefault('limits', []).append('织物背面第二 UV 缺失或不一致，使用原 UV')
+            if special == 'GLASS' and (not is_transparent(row) or info.get('additive')):
+                info.setdefault('limits', []).append('折射玻璃需要透明且非加法的材质槽')
+                special = 'NONE'
+            info['special_surface'] = special
             use_blend = bool(row.get('sparse_alpha_blend') or info.get('additive') or row['role'] == 'fx')
             target_blend = 'BLEND' if use_blend else 'HASHED'
             # 记录具备皮肤剪影平滑资格的身体槽（须在 surface 释放前提取 _OtherDataTex 引用）
@@ -174,9 +187,10 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     preserve_source_texture=True,
                     use_source_alpha=bool(info.get('use_source_alpha', True)),
                     emissive_from_base=bool(info.get('emissive_from_base', False)),
-                    cull=row.get('cull', 'AUTO'),
+                    cull='OFF' if special == 'CLOTH_BACK' and second_uv else row.get('cull', 'AUTO'),
                     blend_mode=target_blend,
                     viewport_eye=bool(groups['LightHead'].get('zzz_viewport_eye')),
+                    special=special, second_uv=second_uv,
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['zzz_material_uid'] = owner + ':' + str(row['slot'])
@@ -189,9 +203,10 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     source, surface, outline, owner,
                     role=row['role'],
                     preserve_source_texture=row.get('preserve_source_texture', False),
-                    cull=row.get('cull', 'AUTO'),
+                    cull='OFF' if special == 'CLOTH_BACK' and second_uv else row.get('cull', 'AUTO'),
                     blend_mode=target_blend,
                     viewport_eye=bool(groups['LightHead'].get('zzz_viewport_eye')),
+                    special=special, second_uv=second_uv,
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['source_json'] = info['resource_json']

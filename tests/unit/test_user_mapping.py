@@ -129,6 +129,46 @@ class UserMappingTests(unittest.TestCase):
             self.assertEqual(p['slot_errors'], [])
             self.assertEqual(p['errors'], [])
 
+    def test_bad_records_are_atomic_and_first_valid_duplicate_wins(self):
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as d:
+            fresh = [row(0, 'same', stem='A'), row(1, 'same', stem='A'), row(2, 'valid', stem='A')]
+            unaffected = deepcopy(fresh[1])
+            records = [
+                {'slot': 0, 'name': 'same', 'cull': 'ON'},
+                {'slot': 0, 'name': 'same', 'cull': 'OFF'},
+                {'slot': True, 'name': 'same', 'cull': 'ON'},
+                {'slot': 1.0, 'name': 'same', 'cull': 'ON'},
+                {'slot': -2, 'name': 'same', 'cull': 'ON'},
+                {'slot': 8, 'name': 'same', 'cull': 'ON'},
+                None,
+                {'slot': 1, 'name': 'same', 'stem': 'deleted', 'cull': 'ON'},
+                {'slot': 1, 'name': 'same', 'cull': 'ON', 'special_surface': 'TYPO'},
+                {'slot': 2, 'name': 'valid', 'transparency': 'ON'},
+            ]
+            (Path(d) / user_mapping.FILE).write_text(
+                json.dumps({'schema': user_mapping.SCHEMA, 'slots': records}), encoding='utf-8')
+            result = user_mapping.apply_saved(plan(fresh, d))
+            self.assertEqual(fresh[0]['cull'], 'ON')
+            self.assertEqual(fresh[1], unaffected)
+            self.assertEqual(fresh[2]['transparency'], 'ON')
+            self.assertEqual(sum('已忽略第' in msg for msg in result['warnings']), 8)
+            self.assertIn('2 个槽', result['warnings'][-1])
+
+    def test_special_surface_roundtrip_keeps_automatic_stem_unlocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            for option in ('FLOW', 'LEATHER', 'CLOTH_BACK', 'GLASS', 'MATCAP_ROLL', 'NONE'):
+                record = dict(row(0, 'a', stem='A'), special_surface=option, cull='OFF')
+                user_mapping.save(d, [record], ['a'])
+                saved = user_mapping.load(d)['slots'][0]
+                self.assertNotIn('stem', saved)
+                self.assertEqual(saved.get('special_surface', 'NONE'), option)
+                fresh = row(0, 'a', stem='B')
+                user_mapping.apply_saved(plan([fresh], d))
+                self.assertEqual(fresh['stem'], 'B')
+                self.assertEqual(fresh['cull'], 'OFF')
+                self.assertEqual(fresh.get('special_surface', 'NONE'), option)
+
     def test_save_empty_directory_is_noop(self):
         rows = [row(0, 'a', stem='A')]
         rows[0]['cull'] = 'OFF'

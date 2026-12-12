@@ -58,13 +58,13 @@ class GraphCacheTests(unittest.TestCase):
     def test_same_tree_is_digested_once(self):
         from zzz_mmd_toon.core import validation
         tree = types.SimpleNamespace(as_pointer=lambda: 7)
-        cache = {}
+        cache, contents = {}, {}
         with patch.object(validation, 'graph_state', return_value={'nodes': []}) as called:
-            first = validation._graph_cached(tree, cache)
-            second = validation._graph_cached(tree, cache)
+            first = validation._graph_cached(tree, cache, contents)
+            second = validation._graph_cached(tree, cache, contents)
         self.assertEqual(called.call_count, 1)
         self.assertIs(first, second)
-        self.assertIsNone(validation._graph_cached(None, cache))
+        self.assertIsNone(validation._graph_cached(None, cache, contents))
 
 
 class BincountTests(unittest.TestCase):

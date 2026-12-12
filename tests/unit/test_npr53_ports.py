@@ -11,17 +11,17 @@ CORE = ROOT / 'zzz_mmd_toon' / 'shader' / 'toon_core.py'
 
 EXPECTED = {
     '_ZZZ53_01_Entry': (6, 8),
-    '_ZZZ53_02_AlbedoPrep': (16, 1),
+    '_ZZZ53_02_AlbedoPrep': (18, 1),
     '_ZZZ53_03_ContactShadow': (2, 1),
     '_ZZZ53_04_NormalBlend': (2, 2),
     '_ZZZ53_05_BodyLighting': (11, 5),
     '_ZZZ53_06_FaceSDF': (21, 3),
     '_ZZZ53_07_ShadePalette': (5, 3),
-    '_ZZZ53_08_ToonBands': (12, 2),
-    '_ZZZ53_09_Specular': (19, 2),
+    '_ZZZ53_08_ToonBands': (17, 2),
+    '_ZZZ53_09_Specular': (36, 4),
     '_ZZZ53_10_FresnelRim': (13, 2),
     '_ZZZ53_12_GradeEmission': (9, 2),
-    '_ZZZ53_13_OutputAOV': (17, 6),
+    '_ZZZ53_13_OutputAOV': (21, 6),
 }
 EXPECTED['_ZZZ53_11_MatCapChrome'] = (10, 1)
 
@@ -32,7 +32,16 @@ def _ports():
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == '_sub_tree':
             kw = {k.arg: k.value for k in node.keywords}
-            found[node.args[0].value] = (len(kw['inputs'].elts), len(kw['outputs'].elts))
+            inputs = kw['inputs']
+            if isinstance(inputs, ast.BinOp):
+                extra = re.search(r'NPR_EXTENSION_INPUTS = \[(.*?)\n\]', CORE.read_text(encoding='utf-8'), re.S).group(1)
+                names = re.findall(r"\('Hair Controls', '([^']+)'", extra)
+                hair = [name for name in names if not name.startswith('Eye ')
+                        and name not in ('Hair Shadow Tint', 'Hair Light Tint', 'Hair Color Curve')]
+                count = len(inputs.left.elts) + len(hair)
+            else:
+                count = len(inputs.elts)
+            found[node.args[0].value] = (count, len(kw['outputs'].elts))
     return found
 
 

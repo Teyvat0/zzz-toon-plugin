@@ -28,6 +28,7 @@ import os
 import sys
 import traceback
 from pathlib import Path
+from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -40,7 +41,8 @@ from mathutils import Vector  # noqa: E402
 ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 KIND = ARGS[0] if len(ARGS) > 0 else 'wanzhou'
 LABEL = ARGS[1] if len(ARGS) > 1 else 'dev'
-OUT = Path(ARGS[2]) if len(ARGS) > 2 else (ROOT / 'test_outputs' / 'version_compare' / (KIND + '_' + LABEL + '.png'))
+OUT = (Path(ARGS[2]) if len(ARGS) > 2 else
+       ROOT / 'test_outputs' / 'version_compare' / (KIND + '_' + LABEL + '.png')).resolve()
 PLUGIN_ROOT = Path(os.environ.get('ZZZ_PLUGIN_ROOT') or ROOT).resolve()
 RENDER_SIZE = int(os.environ.get('ZZZ_RENDER_SIZE') or 720)
 
@@ -215,9 +217,35 @@ def main():
     head, _ = _head(scene)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     scene.render.filepath = str(OUT)
+    stats = None
+    if (PLUGIN_ROOT / 'zzz_mmd_toon' / 'scene' / 'render_metrics.py').is_file():
+        from zzz_mmd_toon.scene import look_profiles, render_metrics
+        from zzz_mmd_toon.shader import fringe_depth
+        stats = render_metrics
+        for _, material, core in look_profiles.material_cores(scene):
+            for role, env, name in (('hair', 'ZZZ_HAIR_MODE', 'Hair Mode'),
+                                    ('face', 'ZZZ_FRINGE_MODE', 'Fringe Mode')):
+                if material.get('preview_role') == role and name in core.inputs and env in os.environ:
+                    core.inputs[name].default_value = int(os.environ[env])
+        bpy.context.view_layer.update()
+        fringe_depth.refresh(scene, bpy.context.evaluated_depsgraph_get())
+    started = perf_counter()
     bpy.ops.render.render(write_still=True)
+    first = perf_counter() - started
     if not OUT.is_file() or OUT.stat().st_size < 1024:
         raise RuntimeError('render produced no image: ' + str(OUT))
+    measurements = {'first_render_seconds': first}
+    if stats is not None:
+        baseline = os.environ.get('ZZZ_COMPARE_BASELINE')
+        region = stats.projected_regions(scene, scene.camera, bpy.context.evaluated_depsgraph_get())
+        measurements.update({'node_count': stats.node_count(scene), 'fringe_raster_seconds': scene.get('zzz_fringe_raster_seconds'),
+                             'regions': stats.inspect(OUT, region, baseline=baseline)})
+    if os.environ.get('ZZZ_WARM_RENDER') == '1':
+        started = perf_counter()
+        bpy.ops.render.render(write_still=False)
+        warm = perf_counter() - started
+        measurements.update({'warm_render_seconds': warm, 'cold_minus_warm_seconds': first - warm})
+    OUT.with_suffix('.metrics.json').write_text(json.dumps(measurements, indent=2), encoding='utf-8')
     print('CMP ' + json.dumps({
         'label': LABEL, 'version': version, 'engine': bpy.app.version_string,
         'kind': KIND, 'attempts': attempts, 'image': str(OUT),

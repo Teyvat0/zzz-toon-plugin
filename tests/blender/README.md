@@ -34,3 +34,7 @@
 - MMD Tools 4.4（`%APPDATA%/Blender Foundation/Blender/4.4/extensions/user_default`）
 
 用途：复现 v0.6 / v0.7 的 Goo 行为。插件从 v0.8 起要求 Blender ≥ 5.3，Goo 后端冻结在 v0.7，所以这些脚本不再维护、也不再代表当前行为。
+
+## 0.8.39 验收工具
+
+用 render_version_closeup.py 读取 ZZZ_CAMERA_JSON 锁定相机矩阵和焦距，使用 ZZZ_RENDER_SIZE 指定方形输出大小。新版本可用 ZZZ_COMPARE_BASELINE 指向同分辨率基线，输出像素对照图、自动局部裁切和 JSON 指标。设置 ZZZ_HAIR_MODE 或 ZZZ_FRINGE_MODE 可单独改变头发高光或刘海发影。设置 ZZZ_WARM_RENDER=1 会额外渲染一次同帧并记录热渲染耗时。

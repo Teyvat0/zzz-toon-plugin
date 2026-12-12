@@ -36,7 +36,9 @@ def driven_toggle(tree, scene, properties):
 def playback_begin(scene, _depsgraph=None):
     settings = getattr(scene, 'zzz_toon', None)
     if settings is not None:
-        settings.preview_playing = True
+        from ..core.validation import configured_graph_matches
+
+        settings.preview_playing = bool(settings.fast_preview and configured_graph_matches(scene))
         scene.update_tag()
 
 

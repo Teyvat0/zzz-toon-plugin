@@ -916,6 +916,59 @@ def _resolve_atlas_domain(rows, mats, entries, index, cache, errors, slot_errors
             '名字无法推断角色，按贴图来源反推为 %s 域：仅借用数据参数，不证明原游戏绑定' % target_role)
 
 
+def _explain_uv_candidates(rows, entries, index):
+    """Explain candidate JSON support and de-prioritize cross-domain conflicts for review."""
+    paths = {candidate['path'] for row in rows for candidate in
+             (row.get('uv_match') or {}).get('candidates', ())}
+    if not paths:
+        return
+    materials = {path: [] for path in paths}
+    for material in entries:
+        ref = material.textures.get('_MainTex')
+        if not ref:
+            continue
+        try:
+            resolved = index.find(ref)
+        except (ValueError, OSError):
+            continue
+        path = str(Path(resolved).resolve()) if resolved else ''
+        if path in materials:
+            materials[path].append(material)
+
+    def domain(role):
+        if role in FACE_ROLES:
+            return 'face'
+        if role in {'stocking', 'weapon', 'wing'}:
+            return 'body'
+        return role
+
+    used = {}
+    for row in rows:
+        if row.get('stem') and row.get('atlas_path'):
+            used.setdefault(row['atlas_path'], []).append(row)
+    for row in rows:
+        result = row.get('uv_match') or {}
+        candidates = result.get('candidates')
+        if not candidates:
+            continue
+        choice_stems = {choice['stem'] for choice in row['choices'] if choice.get('same_role')}
+        target = domain(row['role'])
+        for candidate in candidates:
+            path = candidate['path']
+            matches = sorted({md.stem for md in materials[path] if md.stem in choice_stems})
+            candidate['compatible_json'] = matches[:4]
+            occupied = used.get(path, ())
+            candidate['conflicting_slots'] = [] if matches else [
+                other['slot'] for other in occupied if domain(other['role']) != target
+            ]
+        candidates.sort(key=lambda candidate: (
+            bool(candidate['conflicting_slots']), not bool(candidate['compatible_json']),
+            candidate.get('pixel_error', 1.), -(candidate.get('boundary') or 0.), candidate['path'],
+        ))
+        high = bool(result.get('accepted'))
+        result['confidence'] = 'confirmed' if high else 'review' if candidates[0]['compatible_json'] else 'low'
+
+
 def _finalize_plan_rows(rows, mats, meshes, entries, index, result):
     """补齐 MatCap 兜底、候选列表、脸部数学 SDF 锚点、加法叠层继承与稀疏透明检测。"""
     entries_by_path = {str(Path(m.path).resolve()): m for m in entries}
@@ -926,6 +979,7 @@ def _finalize_plan_rows(rows, mats, meshes, entries, index, result):
             row['unresolved_states'] = dict(Counter(item.get('state', 'missing') for item in row.get('unresolved', {}).values()))
     for row in rows:
         row['choices'] = _choices(row, entries, index)
+    _explain_uv_candidates(rows, entries, index)
 
     math_face_ptrs = {mat.as_pointer() for row, mat in zip(rows, mats) if row.get('math_face_sdf')}
     if math_face_ptrs and meshes:
@@ -943,6 +997,11 @@ def _finalize_plan_rows(rows, mats, meshes, entries, index, result):
         'unresolved': sum(not r['stem'] for r in rows),
     }
 
+    scan_source_alpha(rows, mats, meshes)
+
+
+def scan_source_alpha(rows, mats, meshes):
+    """Sample native alpha on slots whose output uses the original image."""
     uv_alpha_cache = {}
     for row, mat in zip(rows, mats):
         if row.get('role') not in {'body', 'wing', 'stocking', 'weapon', 'hair'}:
@@ -951,8 +1010,11 @@ def _finalize_plan_rows(rows, mats, meshes, entries, index, result):
             continue
         eff_img = _base_image(mat)
         stats = slot_uv_alpha_stats(meshes, mat.as_pointer(), eff_img, alpha_cache=uv_alpha_cache)
+        alpha_range = stats['range'] if stats else _alpha_range(eff_img)
+        if alpha_range is not None:
+            row['alpha_range'] = alpha_range
+            row['transparent_auto'] |= (stats['has_alpha_lt90'] if stats else alpha_range[0] < .92)
         if stats and stats['is_sparse_alpha']:
-            row['transparent_auto'] = True
             row['sparse_alpha_blend'] = True
             row['evidence'].append(
                 '贴图UV区域几乎全透明(alpha<0.1占比%.0f%%，均值%.3f)，自动启用透明混合'

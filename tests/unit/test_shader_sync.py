@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """两个仓库共享着色器源码的同步校验。
 
-插件内置一份运行时构建器，独立着色器仓也有一份。两份必须逐字节一致，
-否则「Release 里的 .blend」和「插件运行时生成的节点树」会悄悄分叉。
+解码、描边及基础端口仍由两个仓库共享。插件 NPR 构建器从 0.8.30
+起增加 MMD 专用输入及实时控制，独立着色器仓继续提供基础节点。
 
 着色器仓不在同一磁盘时跳过（CI 里通常没有），并可用 ZZZ_SHADER_REPO 指定。
 """
@@ -14,7 +14,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 PAIRS = (
-    ('zzz_mmd_toon/shader/toon_build_npr53.py', 'zzz_toon/toon_build.py'),
     ('zzz_mmd_toon/shader/toon_maps.py', 'zzz_toon/toon_maps.py'),
     ('zzz_mmd_toon/shader/toon_outline.py', 'zzz_toon/toon_outline.py'),
 )

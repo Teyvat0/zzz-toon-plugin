@@ -93,6 +93,20 @@ def sample(pixels, uv):
     return lo * (1 - dy) + hi * dy
 
 
+def _boundary_signature(image, border):
+    center = border.mean(axis=1)
+    offset = border[:, 0] - center
+    signatures = []
+    for scale in (.55, 1., 1.6):
+        inside = sample(image, center + offset * scale)
+        outside = sample(image, center - offset * scale)
+        interior = sample(image, center + offset * (scale + .5))
+        across = inside - outside
+        within = interior - inside
+        signatures.append((across, within))
+    return signatures
+
+
 def rank(points, border, source, candidates, read_mask=None):
     """返回可解释的候选排序及结果；候选迭代器逐张解码。"""
     pixels, boundaries = [], []
@@ -103,6 +117,7 @@ def rank(points, border, source, candidates, read_mask=None):
         usable = len(rgb) >= 32 and float(rgb.std(axis=0).max()) >= .04
     else:
         usable = False
+    source_edges = _boundary_signature(source, border) if source is not None and len(border) >= 16 else []
     for path, image in candidates:
         if image is None:
             continue
@@ -112,14 +127,23 @@ def rank(points, border, source, candidates, read_mask=None):
             coverage = float((rgba[:, 3] >= .5).mean())
             if math.isfinite(mae):
                 pixels.append((mae + (1 - coverage) * .25, path))
-        if not usable and len(border) >= 16:
-            values = sample(image, border.reshape(-1, 2)).reshape(-1, 2, 4)
-            inner = sample(image, (border[:, 0] * 2 - border[:, 1]))
-            jump = np.abs(values[:, 0, :3] - values[:, 1, :3]).mean(axis=1)
-            interior = np.abs(values[:, 0, :3] - inner[:, :3]).mean(axis=1)
-            alpha_edge = np.maximum(values[:, 0, 3] - values[:, 1, 3], 0)
-            score = float(np.maximum(jump - interior, 0).mean() + .35 * alpha_edge.mean())
-            mask_image = read_mask(path) if read_mask is not None else None
+        if len(border) >= 16:
+            levels = _boundary_signature(image, border)
+            score = 0.
+            for index, (across, within) in enumerate(levels):
+                jump = np.abs(across[:, :3]).mean(axis=1)
+                interior = np.abs(within[:, :3]).mean(axis=1)
+                score += float(np.maximum(jump - interior, 0).mean() + .35 * np.maximum(across[:, 3], 0).mean())
+                if source_edges:
+                    expected = source_edges[index][0][:, :3]
+                    actual = across[:, :3]
+                    # Luma gradient sign survives many hue/scale changes.
+                    luma = np.array((.2126, .7152, .0722))
+                    left, right = expected @ luma, actual @ luma
+                    weight = np.minimum(np.abs(left), np.abs(right))
+                    score += .18 * float((np.sign(left * right) * weight).mean())
+            score /= len(levels)
+            mask_image = read_mask(path) if read_mask is not None and not usable else None
             if mask_image is not None:
                 pair = sample(mask_image, border.reshape(-1, 2))[:, 0].reshape(-1, 2)
                 inner_id = sample(mask_image, border[:, 0] * 2 - border[:, 1])[:, 0]
@@ -130,15 +154,21 @@ def rank(points, border, source, candidates, read_mask=None):
                 boundaries.append((score, path))
     pixels.sort()
     boundaries.sort(key=lambda row: (-row[0], row[1]))
+    candidates = [{'path': path, 'pixel_error': score} for score, path in pixels[:5]]
+    boundary_scores = {path: score for score, path in boundaries}
+    for candidate in candidates:
+        candidate['boundary'] = boundary_scores.get(candidate['path'])
+    if not candidates:
+        candidates = [{'path': path, 'boundary': score} for score, path in boundaries[:5]]
     if pixels:
         best, path = pixels[0]
         gap = pixels[1][0] - best if len(pixels) > 1 else None
         return {'method': 'UV_PIXEL', 'path': path, 'score': best, 'gap': gap,
-                'accepted': len(pixels) >= 2 and best <= .045 and gap >= .025}
+                'candidates': candidates, 'accepted': len(pixels) >= 2 and best <= .045 and gap >= .025}
     if len(boundaries) >= 2:
         best, path = boundaries[0]
         gap = best - boundaries[1][0]
         if best >= .08 and gap >= .035:
-            return {'method': 'UV_BOUNDARY', 'path': path, 'score': best, 'gap': gap, 'accepted': False}
-    return {'method': 'UV_NONE', 'accepted': False}
+            return {'method': 'UV_BOUNDARY', 'path': path, 'score': best, 'gap': gap, 'accepted': False, 'candidates': candidates}
+    return {'method': 'UV_NONE', 'accepted': False, 'candidates': candidates}
 

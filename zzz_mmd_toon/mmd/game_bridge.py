@@ -11,7 +11,7 @@ from ..core.constants import (
 from ..core.queries import eye_shadow_tint_input
 from ..mapping import common, resources
 from ..shader import backend as shader_backend
-from ..shader import toon_surface, viewport_preview
+from ..shader import special_surfaces, toon_surface, viewport_preview
 from ..shader.outline_geometry import SHELL_ATTRIBUTE
 
 
@@ -61,11 +61,13 @@ def _copy_graph(material, owner, *, destination=None, prefix=''):
             clone.image = node.image
         if node.type == 'VALTORGB':
             ramp = clone.color_ramp
-            ramp.interpolation = node.color_ramp.interpolation
-            while len(ramp.elements) < len(node.color_ramp.elements):
-                ramp.elements.new(1.)
-            for a, b in zip(node.color_ramp.elements, ramp.elements):
-                b.position, b.color = a.position, a.color
+            original = node.color_ramp
+            ramp.interpolation = original.interpolation
+            ramp.elements[0].position, ramp.elements[-1].position = original.elements[0].position, original.elements[-1].position
+            for element in list(original.elements)[1:-1]:
+                ramp.elements.new(element.position)
+            for a, b in zip(original.elements, ramp.elements):
+                b.color = a.color
         for a, b in zip(node.inputs, clone.inputs):
             if hasattr(a, 'default_value'):
                 b.default_value = a.default_value
@@ -150,7 +152,8 @@ def _mask_aovs(tree, surface_factor, only=None):
 
 
 def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True,
-           emissive_from_base=False, cull='AUTO', blend_mode='HASHED', viewport_eye=False):
+           emissive_from_base=False, cull='AUTO', blend_mode='HASHED', viewport_eye=False,
+           special='NONE', second_uv=''):
     """Commit only predecoded/prehashed inputs; restore local original links on error."""
     if source.get('zzz_owner'):
         raise RuntimeError('原材质已有渲染挂接: ' + source.name)
@@ -165,6 +168,7 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
     previous = [(l.from_socket, l.to_socket) for l in out.inputs['Surface'].links]
     old_blend = shader_backend.get_surface_blend_mode(source)
     old_cull = source.use_backface_culling
+    old_refraction = getattr(source, 'use_raytrace_refraction', False)
     created = []; group = None; owned_native = None
     try:
         group, surface_shader = _copy_graph(surface, owner)
@@ -260,6 +264,11 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             _, outline_shader = _copy_graph(outline, owner, destination=group, prefix='ZZZ_Outline_')
             hull = group.nodes.get('ZZZ_Outline_OutlineShader')   # darken the line on dark materials (see toon_outline.DARK_K)
             if hull is not None and role == 'hair':
+                if 'Hair Mode' in core.inputs:
+                    hull.node_tree['zzz_editable_inputs'] = json.dumps({
+                        socket.name: {'type': 'RGBA', 'min': 0., 'max': 1.}
+                        for socket in hull.inputs if socket.name.startswith('OutlineColor')
+                    }, sort_keys=True)
                 # 游戏头发 _OutlineColor 是粉色 (1,0.505,0.505)，转换后描边发紫。
                 # 改为按该材质基础贴图均值 ×0.35 自适应（黑发近黑、金发偏暖，无角色名）。
                 _hair_outline = common.hair_outline_color(common._base_image(source))
@@ -286,6 +295,12 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             shell = group.nodes.new('ShaderNodeMixShader'); shell.name = 'ZZZ_LiveAlphaOutline'
             group.links.new(shadow_mask.outputs[0], shell.inputs[0]); group.links.new(transparent.outputs[0], shell.inputs[1]); group.links.new(outline_shader, shell.inputs[2])
             final = group.nodes.new('ShaderNodeMixShader'); final.name = 'ZZZ_OriginalOrShell'
+            if special != 'NONE':
+                main = group.nodes.get('_MainTex')
+                image = common._base_image(source) if preserve_source_texture else getattr(main, 'image', None)
+                surface_shader = special_surfaces.apply(group, core, base_tint, surface_shader, special,
+                                                        second_uv=second_uv, source_image=image,
+                                                        alpha=effective_alpha)
             if role == 'hair' and viewport_eye:
                 surface_shader = viewport_preview.hair_surface(group, surface_shader)
             group.links.new(shell_factor, final.inputs[0]); group.links.new(surface_shader, final.inputs[1]); group.links.new(shell.outputs[0], final.inputs[2])
@@ -320,6 +335,10 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         tree.links.new(wrapper.outputs['Shader'], out.inputs['Surface'])
         raster = culling_policy(source, surface, role=role, preserve_source_texture=preserve_source_texture, override=cull)
         target_blend = 'BLEND' if blend_mode in ('BLEND', 'BLENDED') else 'HASHED'
+        if special == 'GLASS' and not is_shadow and 'Additional Band' in core.inputs:
+            target_blend = 'HASHED'
+            if hasattr(source, 'use_raytrace_refraction'):
+                source.use_raytrace_refraction = True
         shader_backend.apply_surface_render_state(source, target_blend, raster['enabled'])
         if target_blend == 'BLEND':
             if hasattr(source, 'use_transparent_shadow') and hasattr(surface, 'use_transparent_shadow'):
@@ -343,6 +362,8 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         for node in reversed(created): tree.nodes.remove(node)
         native.node_tree = old_group
         shader_backend.apply_surface_render_state(source, old_blend, old_cull)
+        if hasattr(source, 'use_raytrace_refraction'):
+            source.use_raytrace_refraction = old_refraction
         for key in ('zzz_owner', 'zzz_owned', 'zzz_game_bridge', 'zzz_generic', 'zzz_render_policy', 'zzz_native_tree_ref', 'zzz_native_baseline_diffuse'):
             if key in source: del source[key]
         if owned_native is not None and owned_native.users == 0: bpy.data.node_groups.remove(owned_native)

@@ -4,7 +4,9 @@ import bpy
 from bpy.props import PointerProperty
 from ..core import ui_hooks
 from ..core.ui_hooks import _POPULATING
-from ..shader import viewport_preview
+from ..shader import fringe_depth, viewport_preview
+from ..scene import preview_studio
+from . import appearance
 from . import operators_main, operators_stage, panels_main, panels_mapping, panels_stage, state
 from . import slot_highlight
 from .panels_mapping import pending
@@ -45,6 +47,7 @@ CLASSES = (
     panels_mapping.ZZZ_PT_mapping,
     panels_mapping.ZZZ_PT_live_tune,
     panels_main.ZZZ_PT_advanced,
+    *appearance.CLASSES,
 )
 
 
@@ -73,6 +76,10 @@ def register():
     bpy.types.Scene.zzz_toon = PointerProperty(type=ZZZ_Settings)
     ui_hooks.register_populate(populate)
     _hook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
+    _hook(bpy.app.handlers.load_pre, preview_studio.stop_all)
+    _hook(bpy.app.handlers.load_pre, fringe_depth.clear)
+    _hook(bpy.app.handlers.depsgraph_update_post, fringe_depth.update)
+    _hook(bpy.app.handlers.frame_change_post, fringe_depth.update)
     _hook(bpy.app.handlers.animation_playback_pre, viewport_preview.playback_begin)
     _hook(bpy.app.handlers.animation_playback_post, viewport_preview.playback_end)
     _hook(bpy.app.handlers.load_post, viewport_preview.reset_playback)
@@ -81,6 +88,12 @@ def register():
 def unregister():
     slot_highlight.clear()
     _unhook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
+    preview_studio.stop_all()
+    _unhook(bpy.app.handlers.load_pre, preview_studio.stop_all)
+    _unhook(bpy.app.handlers.load_pre, fringe_depth.clear)
+    _unhook(bpy.app.handlers.depsgraph_update_post, fringe_depth.update)
+    _unhook(bpy.app.handlers.frame_change_post, fringe_depth.update)
+    fringe_depth.clear()
     _unhook(bpy.app.handlers.animation_playback_pre, viewport_preview.playback_begin)
     _unhook(bpy.app.handlers.animation_playback_post, viewport_preview.playback_end)
     _unhook(bpy.app.handlers.load_post, viewport_preview.reset_playback)

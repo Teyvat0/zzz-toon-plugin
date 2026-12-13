@@ -1,144 +1,87 @@
-# 仿ZZZ渲染 · MMD
+# 仿 ZZZ 渲染 · MMD
 
-在 **Blender 5.3** 里为 MMD Tools 导入的《绝区零》模型一键搭建接近游戏实机的卡通渲染场景——自动识别材质、生成动态描边、灯光、眼透、刘海发影、舞台与后期合成，支持单人及 **2–3 名角色同场渲染**，无需手动连节点或下载 `.blend` 模板。
+简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.0**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
-> [!IMPORTANT]
-> **请尽量使用最新版本。** 插件迭代较快，下载前请先查看 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases/latest)；插件启用后也会在后台自动检查新版（支持镜像兜底，可在偏好设置关闭）。
+在 Blender 里把 PMX 模型渲染成《绝区零》风格。插件自动配置材质、描边、灯光和后期，无需手动连节点或下载 `.blend` 模板。
 
-![仿ZZZ渲染 · MMD 效果封面](docs/images/banner.jpg)
+**[下载最新版 ZIP](https://github.com/Teyvat0/zzz-toon-plugin/releases/latest)　·　[快速开始](docs/快速开始.md)　·　[看双人舞和功能演示](https://www.bilibili.com/video/BV1sdC2zYEFf/)　·　[更新日志](https://github.com/Teyvat0/zzz-toon-plugin/releases)**
+
+[![这次可以一起跳了！铃与哲的双人同场渲染，点击观看 B 站完整演示](docs/images/hero.jpg)](https://www.bilibili.com/video/BV1sdC2zYEFf/)
+
+## 从独舞到双人同场
+
+| 小挽昼 ·《妄想天使》 | 铃与哲 ·《娃娃脸》 |
+|:---:|:---:|
+| ![小挽昼转身、抬手和踢腿的单人渲染片段](docs/images/wanzhou.gif) | [![铃与哲面对面配合的双人渲染片段](docs/images/duet.gif)](https://www.bilibili.com/video/BV1sdC2zYEFf/) |
+
+第一位角色配好后，直接在渲染场景里导入第二位。两人共用舞台、主光、相机和后期，眼透、刘海发影、面部补光和描边可以分开调。
+
+**只调铃的刘海，看看哲的脸。** 左右两张图取自同一帧，右图只加深了铃的刘海发影。
+
+![同一机位的发影对比，铃的额头阴影加深，哲的面部光照保持不变](docs/images/fringe.jpg)
+
+> **铃和哲需要手动调整材质。** 游戏资源中有大量装饰件，部分材质槽无法自动匹配。扫描后检查「材质映射」顶部标红的槽，手动选择对应 JSON，或选择「保留 MMD 原材质」。上面的双人舞展示了调整后的效果。
+
+<details>
+<summary>演示素材与借物表</summary>
+
+- 小挽昼《妄想天使》 模型 miHoYo / 杏子酱Kyouko，动作 miHoYo / 岚贝贝。
+- 铃与哲《娃娃脸》 模型 miHoYo / 观海子，动作 开天的月 / 祁晴luii。
+- [完整视频](https://www.bilibili.com/video/BV1sdC2zYEFf/) 的讲解配乐为三Z-STUDIO / HOYO-MiX《60%的日常》，Fairy 配音由 GPT-SoVITS 合成。
+
+</details>
+
+## 第一次出图
+
+1. 使用 **官方 Blender 5.3**，安装并启用 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)。升级插件时先卸载旧版。
+2. 在 [最新发行版](https://github.com/Teyvat0/zzz-toon-plugin/releases/latest) 的 **Assets** 下载 `zzz_mmd_toon_*.zip`，不要下载 `Source code`，也不用解压。在「编辑 → 偏好设置 → 插件 → 从磁盘安装」选择 ZIP 并启用插件。
+3. 用 MMD Tools 导入 PMX，先保存一次 `.blend`。在物体模式选中 MMD 根物体或骨架，按 `N` 打开「仿ZZZ渲染」。
+4. 在「1 角色资源设置」按下表选择模式，点击「2 扫描材质」，检查标红的材质槽。
+5. 点击「3 一键配置并渲染」。工程、预览图、验证报告和已启用的回退点都在原工程旁的 **仿ZZZ渲染输出** 文件夹。
+
+| 手里的素材 | 选择模式 | 怎么设置 |
+|---|---|---|
+| PMX 和模型自带贴图 | 纯 PMX 免资源 | 勾选「纯 PMX 免资源」。插件按模型贴图和 UV 识别九类质感，其他游戏和通用 MMD 模型也可尝试。 |
+| 另有对应角色和外观的游戏资源 | 游戏资源（默认） | 选择同时包含 `Materials` 和 `Textures` 的目录，用游戏参数细化脸部阴影、头发和服装材质。 |
+
+<details>
+<summary>看两种模式的同机位对比，以及更多角色效果图</summary>
+
+每张图左侧为纯 PMX，右侧为游戏资源模式。点击图片可查看大图。
+
+| 挽昼（艾尔妲） | 星见雅 | 蕾米埃尔 |
+|:---:|:---:|:---:|
+| ![挽昼模式对比](docs/images/mode_wanzhou.jpg) | ![星见雅模式对比](docs/images/mode_miyabi.jpg) | ![蕾米埃尔模式对比](docs/images/mode_remielle.jpg) |
 
 | 伊芙琳 | 克拉蕾 | 挽昼 |
 |:---:|:---:|:---:|
 | ![伊芙琳](docs/images/evelyn.jpg) | ![克拉蕾](docs/images/claret.jpg) | ![挽昼](docs/images/eldreda.jpg) |
 
-> [!TIP]
-> **出图后头发、脸或衣服某块发黑？先看这两条：**
-> 1. **名字带 `+` 的叠层**（如 `髮+`、`后发+`、`外套+`）：展开「材质映射」，取消该行后面的勾选即可单独关闭，不影响其他部位（平时不需要点「高级与回退」里的全关，避免误伤外套内衬等正常部件）。
-> 2. **不带 `+` 也发黑**：通常是该部位未对上游戏贴图。选中该行，将「着色来源」改为 **保留 MMD 原材质** 即可回退模型自带贴图。
+</details>
 
-> 本项目为同人性质的非官方工具，与米哈游无关。仓库**不包含**任何角色模型、游戏贴图或解包数据，请自行准备。
+## 做一段双人舞
 
-当前版本 **0.9.0** · 安装包见 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases) · 进阶调色与展示工具见 [快速开始](docs/快速开始.md) · 基础着色器另行开源于 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
+1. **加入舞伴**　在配好的渲染场景里导入第二个 PMX，调整站位，选中新角色的根物体。确认资源、扫描材质，点击「3 配置并加入当前场景」。支持两种模式混用，也能重复导入同一个模型。
+2. **分别调外观**　在「同场角色」里点击角色名，再调发影、眼透、补光或描边。打开渲染视图的「视口实时合成预览」可调整 LUT、Bloom 和边缘光，双层眼透以 `F12` 为准。
+3. **导入动作**　分别导入角色 VMD，需要运镜时再导入相机 VMD。在「MMD 舞蹈 60fps」核对角色和相机动作数。要输出 60 fps，建议在构建物理前点「一键 30 → 60fps 倍帧」。可整批还原至 30 fps。
+4. **构建物理**　多人使用「构建全场角色物理并另存」，单人使用 MMD Tools 的 Build。最后烘焙缓存并试渲染几帧。
 
----
-
-## 核心特性
-
-- **双模式按需选择**：支持「游戏资源模式」（高还原度）与「纯 PMX 免资源模式」（无需游戏素材，原神/星铁/鸣潮与通用 MMD 模型也能直接跑）。
-- **2–3 人同场渲染**：支持游戏资源与纯 PMX 混用、同模型双实例；每名角色拥有独立的眼透视图层、刘海发影、头部补光、外观预设与描边调节，互不串扰。
-- **实时微调与展示**：一键开启「视口实时合成预览」实时调 3D LUT、Bloom 与屏幕边缘光；内置程序化舞台、自动构图、四/八视图与 72 帧转台导出。
-- **不破坏原模型**：全程保留原骨架、权重、形态键与原生材质 Morph；结构性操作前自动写入 `00/01/02` 完整回退点，随时可退回。
-- **60fps 舞蹈倍帧**：支持多人动作与相机（含 `MMD_Camera`）一次性 30 → 60fps 安全倍帧与无损还原，带镜头硬切保护。
-
-## 两种模式对比
-
-| 模式 | 适用场景 | 需要准备 |
-|---|---|---|
-| **游戏资源模式**（默认，推荐） | 追求贴近游戏实机的布料、黑丝、金属与脸部阴影 | 对应角色及外观的 `Materials` 和 `Textures` 目录 |
-| **纯 PMX 免资源模式** | 手里只有 `.pmx` 模型，或渲染其他游戏 / 通用 MMD 模型 | 仅需 `.pmx` 文件，自动识别皮肤、布料、皮革、丝袜、金属、武器、头发、自发光、特效 9 类质感 |
-
-左为纯 PMX 免资源模式，右为游戏资源模式（同机位、同灯光）：
-
-| 挽昼（艾尔妲） | 星见雅 | 蕾米埃尔 |
-|:---:|:---:|:---:|
-| ![挽昼 免资源 vs 有资源](docs/images/mode_wanzhou.jpg) | ![星见雅 免资源 vs 有资源](docs/images/mode_miyabi.jpg) | ![蕾米埃尔 免资源 vs 有资源](docs/images/mode_remielle.jpg) |
-
----
-
-## 环境要求与安装
-
-- **Blender 5.3**（官方原版；旧 Goo Engine 4.4 已停止维护，最后支持版本为 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)）
-- 已安装并启用 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
-
-**安装步骤：**
-1. 前往 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases) 下载最新 `zzz_mmd_toon_*.zip`（**不要解压**）。
-2. 在 Blender 5.3 打开「编辑 → 偏好设置 → 插件 → 从磁盘安装」，选中 ZIP 并启用「仿ZZZ渲染 · MMD」。
-3. 若此前装过旧版，请先卸载干净再安装新版。
-
----
-
-## 快速上手
-
-### 单人配置（五步出图）
-1. 用 MMD Tools 导入 PMX（常用缩放 `0.08`），**先保存一次 `.blend`**；在物体模式选中 MMD 根物体（或骨架）。
-2. 在 3D 视图按 `N` 打开右侧边栏「仿ZZZ渲染」。
-3. 在「**1 角色资源设置**」选择对应皮肤资源目录（无资源则勾选「**纯 PMX 免资源**」），点击「**2 扫描材质**」。
-4. 检查「材质映射」顶部标红的未匹配部位：可手动挑选候选 JSON、定位高亮查看，或留待保留 MMD 原材质；需要背景/构图可在「舞台与出图」先选好。
-5. 点击「**3 一键配置并渲染**」（若有未映射红字槽位，首次点击会提醒，再次点击即保留原材质继续）。
-
-结果保存在 `.blend` 同级的「仿ZZZ渲染输出」文件夹内，含配置好的工程、预览图、验证报告与回退点。
-
-### 多人同场（2–3 名角色）
-1. 完成第一位角色配置后，**直接在当前渲染场景内**用 MMD Tools 导入第 2 / 3 位角色 PMX 并调整站位。
-2. 选中新角色根物体、扫描材质，主按钮会自动变为「**3 配置并加入当前场景**」，点击即可加入同场（也支持从源场景点「加入已有渲染场景」）。
-3. 在「同场角色」列表中随时切换当前编辑目标，或安全移出/恢复成员；多人物理请点击「构建全场角色物理并另存」。
-
-### 效果微调、物理与 60fps 舞蹈
-- **实时预览后期**：将 3D 视图切到渲染预览（Rendered），打开微调面板的 **「视口实时合成预览」** 即可实时调 3D LUT、Bloom 与边缘光；双层「眼睛透刘海」以 `F12` 渲染结果为准。
-- **物理模拟**：单人直接使用 MMD Tools 的 Build / Clean；多人同场使用插件内的「构建全场角色物理并另存」。**注意：物理刚体构建本身非常耗时（尤其是多角色或刚体/关节数量多时，原生 MMD Tools 需要生成大量刚体追踪与非碰撞约束，可能需要等待数十秒），此时处于后台正常计算、并非程序卡死，请耐心等待不要强行关闭 Blender。**
-- **60fps 舞蹈倍帧**：把全部角色动作 VMD 和相机 VMD 导入完成后，打开「MMD 舞蹈 60fps」面板确认角色与相机动作数，一键点击 **「一键 30 → 60fps 倍帧」** 即可全员同步转换（如已烘焙物理请先 Clean Physics，未烘焙时倍帧与构建物理可任意先后操作，完成后再统一烘焙物理）。
-
----
-
-## v0.9.0 更新要点
-
-- **多人同场渲染（2–3 名角色）**：支持在渲染场景内直接导入并加入第 2/3 名角色、游戏资源与纯 PMX 混用及同模型多实例；原有舞台、相机、主光与后期链完整保留。
-- **角色级完全隔离**：每名角色独立维护专属眼透视图层、头部坐标与面部补光、快速/光栅刘海发影、映射草稿、外观预设与描边参数，互不串扰。
-- **多人展示、物理与 60fps 倍帧升级**：角色展示与 72 帧转台支持「全场 / 当前角色 / 所选角色」零越界取景；60fps 倍帧支持双人/多人与相机（含源场景预导 `MMD_Camera` 自动承接）整批转换、压缩快照存储、时基自动同步与精准 30fps 还原；新增全场共享物理构建入口。
-- **旧档兼容与稳定性加固**：支持 `0.8.29` / `0.8.39` / `0.8.40` 单人工程只读打开并另存副本无损升级；修复重开工程光栅发影恢复、跨场景材质串扰、透明叠层与安全事务等多项问题。
-- **自动检查更新**：后台异步检查 GitHub 最新正式 Release（超时自动切换镜像源，均不可达时静默跳过）。
-
-更早版本（v0.8.x / v0.6.0）更新记录请查看 [Releases](https://github.com/Teyvat0/zzz-toon-plugin/releases)。
-
----
+已验证 2–3 人同场。暂不支持跨角色布料碰撞，也不能直接合并两个已配置的工程。[动作与物理、旧档升级、回退和转台导出](docs/快速开始.md)
 
 ## 常见问题
 
-- **点「扫描」报错或认不出来？** 目录请选到具体某套皮肤那一层（内含 `Materials` 与 `Textures`），不要选 PMX 自带 `tex` 目录或混放多个角色。
-- **头发 / 裙摆背面透明穿帮或多出一层？** 在「材质映射」选中该槽位，切换「背面剔除」即可。
-- **拖滑块视口没变化？** 确认 3D 视图处于 Rendered 模式，并打开微调面板的「视口实时合成预览」；眼透效果请按 `F12` 查看。
-- **描边太粗或太细？** 可在「外观与眼透微调」调节全局实时描边倍率，或在「材质映射」单独调每个槽位的倍率。
-- **点击「构建全场角色物理」后界面半天没反应？** 这是正常现象、**不是卡死**。原生 MMD Tools 构建物理刚体与非碰撞约束本身计算量很大（尤其是多人同场或单个模型有上百个刚体/关节时，可能需要数十秒），请耐心等待后台完成，不要强杀进程。
-- **倍帧时提示帧率不是 30fps 或检测到 NLA？** 导入 VMD 时请保持 `Update scene settings` 勾选且取消勾选 `Use NLA`；如已烘焙物理请先清理烘焙。
+- **局部发黑或多出一层**　在「材质映射」中单独取消异常的 `+` 叠层。普通槽位请核对 JSON，或切换到「保留 MMD 原材质」。
+- **倍帧时检测到 NLA 或已烘焙物理**　导入 VMD 时取消勾选 `Use NLA`。已烘焙的工程先清理物理缓存，倍帧后按新帧率重新构建和烘焙。
+- **构建物理很慢**　复杂模型的刚体和约束可能需要数十秒来生成。可查看 Blender 控制台进度，报错时请保留日志和配置报告。
+- **使用旧版 Goo Engine**　Goo Engine 4.4 的最后支持版本是 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)。当前主线使用官方 Blender 5.3。
+- **检查更新**　插件启用时会在后台检查新版本，可在偏好设置中关闭。
 
-## 已知限制
+## 开发与许可
 
-- 仅支持 **Blender 5.3 官方原版**（不再维护 Goo Engine 4.4）。
-- 同场多角色验证范围为 **2–3 名角色**；不内置跨角色布料碰撞或两个已配置工程的一键合并。
-- **已知暂不适配模型**：铃 / 哲（主角配件极多，会有大量未映射槽位）、叶瞬光（非标准原版 PMX 改版皮肤）。
+[插件源码](zzz_mmd_toon/) · [构建与测试](tests/blender/README.md) · [技术约定](docs/CONTRACT.md) · [独立着色器仓库](https://github.com/Teyvat0/zzz-toon-shader)
 
----
+这是非官方同人工具，与米哈游无关。请自行准备有权使用的模型和素材。安装包不分发角色模型、游戏贴图或解包数据。角色及演示素材的权利归各自权利人所有。
 
-## 仓库目录与开发自测
+插件代码按 [GPL-3.0-or-later](LICENSE) 开源。内置节点组 `ZZZ_Toon_Core`、`ZZZ_Toon_Maps`、`ZZZ_Toon_Outline` 按 [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader) 开源。
 
-| 路径 | 用途 |
-|---|---|
-| `zzz_mmd_toon/` | 插件运行代码与内置公共素材（通用脸部 SDF、公共 MatCap） |
-| `build_release.py` | 白名单合规预检与安装包构建脚本 |
-| `release.py` | 版本号同步与发版辅助脚本 |
-| `docs/` | 设计约定、路线图与快速上手文档 |
-| `tests/unit/` | 纯 Python 单元测试 |
-| `tests/blender/` | Blender 5.3 端到端与回归测试 |
-
-```bash
-# 纯 Python 单元测试
-python -m unittest discover -s tests/unit -p "test_*.py"
-
-# 打包预检与生成 ZIP
-python build_release.py --check
-python build_release.py
-```
-
-运行 Blender 5.3 端到端测试请参考 `tests/blender/README.md`（需先复制 `tests/fixtures.example.json` 为 `tests/fixtures.json` 并配置 `ZZZ_MMD_TOOLS_PARENT`）。
-
-## 开源许可
-
-- 插件代码（`zzz_mmd_toon/`、`build_release.py`、`tests/`）按 **GPL-3.0-or-later** 开源，见 [LICENSE](LICENSE)。
-- 内置 Toon 着色器节点组（`ZZZ_Toon_Core` / `ZZZ_Toon_Maps` / `ZZZ_Toon_Outline`）另按 **CC BY 4.0** 开源，见 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader)。
-- 《绝区零》及相关名称、角色与美术素材版权归其权利人所有。
-
-## 开发方式
-
-代码、测试与文档由 [dsh（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness) 和 Antigravity（Gemini）驱动的 AI 编程代理协助完成，作者负责需求、方向与验收。
-
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
+作者负责需求、方向和验收，代码、测试与文档由 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 和 Antigravity（Gemini）协助完成。

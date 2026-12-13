@@ -165,6 +165,7 @@ class TestMotion60FpsMath(unittest.TestCase):
         arm.parent = root
         root.children.append(arm)
         scene = FakeScene([root, arm], frame_start=100, frame_end=200, fps=60)
+        scene['zzz_render_preset'] = 'DANCE_60FPS'
         ctx = types.SimpleNamespace(scene=scene, active_object=root)
 
         # 预设已把 fps 设为 60 时，首次倍帧仍必须以 frame_start=100 为中心放大 frame_end 与关键帧

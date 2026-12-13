@@ -2,12 +2,14 @@
 """UI 子包聚合入口：统一注册 Blender 类并挂接 workflow 回调。"""
 import bpy
 from bpy.props import PointerProperty
-from ..core import ui_hooks
+from .. import workflow
+from ..core import ui_hooks, update_check
 from ..core.ui_hooks import _POPULATING
+from ..mmd import motion_60fps
 from ..shader import fringe_depth, viewport_preview
-from ..scene import preview_studio
+from ..scene import lighting, preview_studio
 from . import appearance
-from . import operators_main, operators_stage, panels_main, panels_mapping, panels_stage, state
+from . import live_tune, operators_main, operators_stage, panels_main, panels_mapping, panels_stage, state
 from . import slot_highlight
 from .panels_mapping import pending
 from .state import (
@@ -25,6 +27,10 @@ CLASSES = (
     ZZZ_MappingRow,
     ZZZ_Settings,
     operators_main.ZZZ_OT_scan,
+    operators_main.ZZZ_OT_join_scene,
+    operators_main.ZZZ_OT_select_member,
+    operators_main.ZZZ_OT_remove_member,
+    operators_main.ZZZ_OT_scene_physics,
     operators_main.ZZZ_OT_find_resources,
     slot_highlight.ZZZ_OT_slot_highlight,
     operators_main.ZZZ_OT_run,
@@ -33,6 +39,8 @@ CLASSES = (
     operators_main.ZZZ_OT_load_lut,
     operators_main.ZZZ_OT_toggle_viewport_compositor,
     operators_main.ZZZ_OT_transfer_ref_fbx,
+    operators_main.ZZZ_OT_check_update,
+    operators_main.ZZZ_OT_dismiss_update,
     operators_stage.ZZZ_OT_apply_stage,
     operators_stage.ZZZ_OT_clear_stage,
     operators_stage.ZZZ_OT_apply_framing,
@@ -70,6 +78,37 @@ def _unhook(handlers, function):
         handlers.remove(function)
 
 
+def _clear_caches_on_load(_unused=None):
+    live_tune.clear_deferred()
+    state.clear_choice_cache()
+    workflow._scan_cache_clear()
+    motion_60fps.clear_inspect_cache()
+    lighting.clear_cache()
+    appearance.clear_cache()
+
+
+def _refresh_fringe_on_load(_unused=None):
+    scene = getattr(bpy.context, 'scene', None)
+    if scene is None:
+        return
+    try:
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+    except (AttributeError, RuntimeError):
+        depsgraph = None
+    fringe_depth.update(scene, depsgraph)
+
+
+def _refresh_fringe_on_render_pre(scene, depsgraph=None):
+    if scene is None:
+        return
+    if depsgraph is None:
+        try:
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+        except (AttributeError, RuntimeError):
+            depsgraph = None
+    fringe_depth.update(scene, depsgraph)
+
+
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
@@ -78,21 +117,35 @@ def register():
     _hook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
     _hook(bpy.app.handlers.load_pre, preview_studio.stop_all)
     _hook(bpy.app.handlers.load_pre, fringe_depth.clear)
+    _hook(bpy.app.handlers.load_pre, _clear_caches_on_load)
     _hook(bpy.app.handlers.depsgraph_update_post, fringe_depth.update)
     _hook(bpy.app.handlers.frame_change_post, fringe_depth.update)
+    _hook(bpy.app.handlers.load_post, _refresh_fringe_on_load)
+    _hook(bpy.app.handlers.render_pre, _refresh_fringe_on_render_pre)
     _hook(bpy.app.handlers.animation_playback_pre, viewport_preview.playback_begin)
     _hook(bpy.app.handlers.animation_playback_post, viewport_preview.playback_end)
     _hook(bpy.app.handlers.load_post, viewport_preview.reset_playback)
+    update_check.schedule_startup_check()
 
 
 def unregister():
+    update_check.reset()
+    live_tune.clear_deferred()
+    state.clear_choice_cache()
+    workflow._scan_cache_clear()
+    motion_60fps.clear_inspect_cache()
+    lighting.clear_cache()
+    appearance.clear_cache()
     slot_highlight.clear()
     _unhook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
     preview_studio.stop_all()
     _unhook(bpy.app.handlers.load_pre, preview_studio.stop_all)
     _unhook(bpy.app.handlers.load_pre, fringe_depth.clear)
+    _unhook(bpy.app.handlers.load_pre, _clear_caches_on_load)
     _unhook(bpy.app.handlers.depsgraph_update_post, fringe_depth.update)
     _unhook(bpy.app.handlers.frame_change_post, fringe_depth.update)
+    _unhook(bpy.app.handlers.load_post, _refresh_fringe_on_load)
+    _unhook(bpy.app.handlers.render_pre, _refresh_fringe_on_render_pre)
     fringe_depth.clear()
     _unhook(bpy.app.handlers.animation_playback_pre, viewport_preview.playback_begin)
     _unhook(bpy.app.handlers.animation_playback_post, viewport_preview.playback_end)

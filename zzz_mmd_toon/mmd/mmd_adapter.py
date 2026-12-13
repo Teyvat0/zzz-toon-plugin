@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """原生 MMD Tools 数据访问适配层：不自行导入 PMX，不重绑骨架或篡改权重。"""
+from contextlib import contextmanager
+import json
 import bpy
 from ..core import validation
 from ..core.queries import head_bone
@@ -116,7 +118,62 @@ def validate_physics(context, rig, root, arm):
             'bone_tracks': len(expected), 'baked': bool(world.point_cache.is_baked)}
 
 
-def build_physics(context, rig, root, arm, parts):
+@contextmanager
+def _isolate_rig_build_view(context, scene, owner):
+    """Temporarily exclude mesh/stage/other-member collections during mmd_tools.build_rig
+    so Blender does not re-evaluate heavy Geometry Nodes outlines on every internal operator."""
+    vl = getattr(context, 'view_layer', None)
+    if vl is None or scene is None:
+        yield
+        return
+
+    def _iter_lc(lc):
+        yield lc
+        for child in lc.children:
+            yield from _iter_lc(child)
+
+    def _contains_lc(ancestor, target):
+        if ancestor == target:
+            return True
+        return any(_contains_lc(c, target) for c in ancestor.children)
+
+    saved_lc = []
+    for lc in _iter_lc(vl.layer_collection):
+        col = lc.collection
+        role = col.get('zzz_collection_role')
+        col_owner = col.get('zzz_owner')
+        if (
+            role in {'Collection', 'Eye', 'Hair', 'archive', 'unproven_overlay'}
+            or (role == 'member' and col_owner and owner and col_owner != owner)
+            or col.get('zzz_stage_collection')
+            or col.name == 'ZZZ_舞台环境'
+        ):
+            if not lc.exclude:
+                saved_lc.append(lc)
+
+    prev_active_lc = getattr(vl, 'active_layer_collection', None)
+    switched_active = False
+    if prev_active_lc is not None and any(_contains_lc(lc, prev_active_lc) for lc in saved_lc):
+        vl.active_layer_collection = vl.layer_collection
+        switched_active = True
+    try:
+        for lc in saved_lc:
+            lc.exclude = True
+        yield
+    finally:
+        for lc in saved_lc:
+            try:
+                lc.exclude = False
+            except ReferenceError:
+                pass
+        if switched_active and prev_active_lc is not None:
+            try:
+                vl.active_layer_collection = prev_active_lc
+            except ReferenceError:
+                pass
+
+
+def build_physics(context, rig, root, arm, parts, *, verify_integrity=True):
     scene = context.scene
     rigids, joints = list(rig.rigidBodies()), list(rig.joints())
     if not rigids or not joints:
@@ -132,15 +189,29 @@ def build_physics(context, rig, root, arm, parts):
     for ob in joints:
         if ob.name not in world.constraints.objects:
             world.constraints.objects.link(ob)
-    bones, geometry, shaders = validation.skeleton(arm), validation.mesh_state(parts), validation.shader_state(parts)
-    select_root(context, root)
-    result = bpy.ops.mmd_tools.build_rig(non_collision_distance_scale=1.5, collision_margin=1e-6)
+    if verify_integrity:
+        bones, geometry, shaders = validation.skeleton(arm), validation.mesh_state(parts), validation.shader_state(parts)
+    owner = root.get('zzz_owner')
+    if not owner and isinstance(root.get('zzz_run'), str):
+        try:
+            owner = json.loads(root['zzz_run']).get('owner')
+        except (ValueError, TypeError):
+            owner = None
+    with _isolate_rig_build_view(context, scene, owner):
+        select_root(context, root)
+        result = bpy.ops.mmd_tools.build_rig(non_collision_distance_scale=1.5, collision_margin=1e-6)
     if result != {'FINISHED'} or not root.mmd_root.is_built:
         raise RuntimeError('原生 MMD Tools 物理构建失败')
+    for ob in rig.temporaryObjects():
+        if ob.rigid_body_constraint and ob.name not in world.constraints.objects:
+            world.constraints.objects.link(ob)
+            ob.hide_render = True
+            ob.hide_set(True)
     # Native Model.build may set Armature.show_viewport=True, but must not alter
     # its render/target contract, geometry or authored renderer data.
-    if bones != validation.skeleton(arm) or geometry != validation.mesh_state(parts) or shaders != validation.shader_state(parts):
-        raise RuntimeError('物理构建意外改变原骨 rest/父级、网格数据或着色器，请文件回退')
+    if verify_integrity:
+        if bones != validation.skeleton(arm) or geometry != validation.mesh_state(parts) or shaders != validation.shader_state(parts):
+            raise RuntimeError('物理构建意外改变原骨 rest/父级、网格数据或着色器，请文件回退')
     world.enabled = True
     if not all(o.name in world.collection.all_objects for o in rigids) or not all(o.name in world.constraints.all_objects for o in joints):
         raise RuntimeError('刚体或关节不在 Bullet 世界中')

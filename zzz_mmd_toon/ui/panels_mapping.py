@@ -54,7 +54,8 @@ class ZZZ_PT_mapping(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.scene.zzz_toon.rows)
+        scene = getattr(context, 'scene', None)
+        return bool(scene is not None and hasattr(scene, 'zzz_toon') and scene.zzz_toon.rows)
 
     def draw_header(self, context):
         settings = context.scene.zzz_toon
@@ -70,6 +71,9 @@ class ZZZ_PT_mapping(bpy.types.Panel):
             box.alert = True
             _wrapped(box, context, '%d 个材质槽未映射（红色，已置顶）。选好 JSON，或直接渲染以保留 MMD 原材质。' % todo, 'ERROR')
         layout.template_list('ZZZ_UL_mapping', '', settings, 'rows', settings, 'row_index', rows=6)
+        diag_row = layout.row(align=True)
+        diag_row.operator('zzz_toon.mapping_unresolved', text='下一项待确认', icon='VIEWZOOM')
+        diag_row.operator('zzz_toon.mapping_report', text='导出映射报告', icon='EXPORT')
         if not 0 <= settings.row_index < len(settings.rows):
             return
         row = settings.rows[settings.row_index]
@@ -80,7 +84,7 @@ class ZZZ_PT_mapping(bpy.types.Panel):
                        text='关闭高亮' if enabled else '高亮此材质槽')
         tools.operator('zzz_toon.slot_highlight', icon='VIEWZOOM', text='定位').frame = True
         box.label(text='%02d · %s' % (row.slot, row.source_name), icon='MATERIAL')
-        if row.backend == 'PMX_STYLIZED' or settings.no_resource_mode:
+        if row.backend == 'PMX_STYLIZED' or (settings.no_resource_mode and row.backend != 'GAME_JSON'):
             col_pmx = box.column(align=True)
             col_pmx.prop(row, 'role', text='语义域')
             col_pmx.prop(row, 'pmx_preset', text='质感预设')
@@ -116,9 +120,14 @@ class ZZZ_PT_mapping(bpy.types.Panel):
 
 
 def _draw_row_diagnostics(box, context, row):
-    if not row.keep_original and not context.scene.get('zzz_run'):
+    settings = context.scene.zzz_toon
+    editing_unconfigured = (settings.scan_root is not None and 'zzz_run' not in settings.scan_root) or not context.scene.get('zzz_run')
+    if not row.keep_original and editing_unconfigured:
         box.prop(row, 'special_surface')
-    info = json.loads(row.evidence_json or '{}')
+    try:
+        info = json.loads(row.evidence_json or '{}')
+    except (ValueError, TypeError):
+        info = {}
     ev = info.get('evidence') or []
     src_tag = next((e for e in ev if 'sha256' in e or 'MAE' in e), '')
     if src_tag:
@@ -162,7 +171,10 @@ def _draw_row_diagnostics(box, context, row):
 
 def _draw_eye_shadow_tint(box, context, row):
     try:
-        _, _, _, _, meshes = mmd_adapter.selected(context)
+        settings = context.scene.zzz_toon
+        _, _, root, _, meshes = mmd_adapter.selected(context)
+        if settings.scan_root is not None and root != settings.scan_root:
+            return
         part = next((ob for ob in meshes if int(ob.get('zzz_source_slot', ob.get('zzz_slot', -1))) == row.slot), None)
         material = next((mat for mat in part.data.materials if mat and mat.get('zzz_source_slot') == row.slot), None) if part else None
         socket = game_bridge.eye_shadow_tint_input(material) if material else None
@@ -183,13 +195,9 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
         layout.use_property_split = True
         layout.use_property_decorate = False
-        tools = layout.row(align=True)
-        tools.operator('zzz_toon.mapping_unresolved', icon='VIEWZOOM')
-        tools.operator('zzz_toon.mapping_report', icon='EXPORT')
         light_tree = lighting.group_for(scene)
         configured = light_tree is not None
 
-        et = live_tune._comp_node(scene, 'ZZZ_EyeThrough')
         rim = live_tune._comp_node(scene, 'Group')
         box = layout.box()
         box.label(text='前刘海眼透与边缘光', icon='HIDE_OFF')
@@ -200,7 +208,7 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
             if settings.viewport_eye_preview:
                 box.label(text='按头部眼区近似，F12 使用双层眼透')
         if configured and rim is not None and 'Brightness' in rim.inputs:
-            box.prop(settings, 'rim_brightness', text='屏幕边缘光强度', slider=True)
+            box.prop(settings, 'rim_brightness', text='屏幕边缘光强度（全场）', slider=True)
         if not configured:
             _wrapped(box, context, '配置前可预设眼透；完成配置后此处将实时解锁灯光、描边、3D LUT 与 Bloom（眼透/LUT/Bloom 需 F12 渲染后查看）。', 'INFO', limit=3)
 
@@ -224,7 +232,7 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         box = layout.box()
         box.label(text='灯光与描边', icon='LIGHT_SUN')
         box.prop(settings, 'face_light', text='面部主光')
-        if live_tune._outline_scale_sockets(scene):
+        if live_tune._first_outline_scale_socket(scene):
             box.prop(settings, 'live_outline_scale', text='实时描边倍率', slider=True)
 
         box = layout.box()

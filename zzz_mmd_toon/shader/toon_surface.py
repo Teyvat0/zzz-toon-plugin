@@ -3,7 +3,6 @@
 
 `materials.build_material` 负责创建节点与图像；本模块管理共享核心/解码组、参数默认值与连线规则。
 """
-import sys
 import json
 
 import bpy
@@ -248,35 +247,6 @@ def _face(g, core, p, tex, x, y):
             g.L(sp.outputs[1], core.inputs['Face Spec Mask'])
     core.inputs['Glow Amount'].default_value = FACE_GLOW   # warmer terminator: cheeks/jaw fade pink, not grey-beige
     core.inputs['Terminator Glow'].default_value = FACE_TERMINATOR
-
-
-CHROME_NODE_PREFIX = '_ZZZ53_11'
-
-
-def apply_chrome_hsv(hue, saturation, value):
-    """把镀铬金色 HSV 写进已构建的核心组（D4 可调性）。
-
-    核心组可能被复用（reuse_existing），只设模块常量不生效，所以构建后还要就地改节点。
-    返回是否找到并改写了节点。
-    """
-    bpy = sys.modules.get('bpy')
-    if bpy is None:
-        return False
-    changed = False
-    for tree in getattr(bpy.data, 'node_groups', ()):
-        if not str(tree.name).startswith(CHROME_NODE_PREFIX):
-            continue
-        node = next((n for n in tree.nodes
-                     if n.bl_idname == 'ShaderNodeHueSaturation'
-                     and str(getattr(n, 'label', '')).startswith('Gold Deepen')), None)
-        if node is None:
-            continue
-        node.inputs['Hue'].default_value = float(hue)
-        node.inputs['Saturation'].default_value = float(saturation)
-        node.inputs['Value'].default_value = float(value)
-        node.label = 'Gold Deepen (H=%.2f S=%.2f V=%.2f)' % (float(hue), float(saturation), float(value))
-        changed = True
-    return changed
 
 
 def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, additive=False):

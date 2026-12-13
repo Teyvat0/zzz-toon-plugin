@@ -2,6 +2,8 @@
 """Light-space depth raster for the explicitly selected fringe hair slots."""
 import hashlib
 import json
+import logging
+import math
 from time import perf_counter
 
 from ..core import queries
@@ -10,6 +12,7 @@ from .toon_lib import G
 CONFIG = 'zzz_fringe_raster'
 EXTENT = .72
 _last = {}
+_last_seconds = {}
 _refreshing = set()
 
 
@@ -17,7 +20,10 @@ def connect(core, image):
     """Sample the raster in the same orthographic light space used by the CPU."""
     g = G(core.id_data)
     center = core.inputs['Head Center'].links[0].from_socket
-    light = core.inputs['Light Dir'].links[0].from_socket
+    face_light_in = core.inputs.get('Face Light Dir')
+    light = (face_light_in.links[0].from_socket
+             if face_light_in is not None and face_light_in.links
+             else core.inputs['Light Dir'].links[0].from_socket)
     delta = g.vmath('SUBTRACT', g.n('ShaderNodeNewGeometry').outputs['Position'], center).outputs[0]
     vertical = g.math('GREATER_THAN', g.math('ABSOLUTE',
                       g.vmath('DOT_PRODUCT', light, (0., 0., 1.)).outputs['Value']), .95)
@@ -41,7 +47,7 @@ def connect(core, image):
     g.L(rgb.outputs[2], core.inputs['Fringe Raster Active'])
 
 
-def create(scene, cores, owner, keep, scale):
+def create(scene, cores, owner, keep, scale, *, holder=None):
     if not cores:
         return
     import bpy
@@ -53,7 +59,8 @@ def create(scene, cores, owner, keep, scale):
     image.generated_color = (0., 0., 0., 1.)
     for core in cores:
         connect(core, image)
-    scene[CONFIG] = json.dumps({'image': image.name, 'center': keep['HeadCenter'].name,
+    destination = scene if holder is None else holder
+    destination[CONFIG] = json.dumps({'image': image.name, 'center': keep['HeadCenter'].name,
                                'sun': keep['Sun'].name, 'scale': scale,
                                'materials': [core.id_data.name for core in cores]})
 
@@ -106,10 +113,11 @@ def _raster(depth, vertices, triangles):
         np.maximum(block, z, out=block, where=(w >= 0.) & (v >= 0.) & (w + v <= 1.))
 
 
-def _sources(scene):
+def _sources(scene, owner=None):
+    owner = scene.get('zzz_owner') if owner is None else owner
     slots = set()
     for obj in scene.objects:
-        if obj.type != 'MESH' or obj.get('zzz_owner') != scene['zzz_owner']:
+        if obj.type != 'MESH' or obj.get('zzz_owner') != owner:
             continue
         for modifier in obj.modifiers:
             if modifier.type != 'NODES' or not modifier.node_group or not modifier.name.startswith('ZZZ Fringe Shadow'):
@@ -119,12 +127,13 @@ def _sources(scene):
                     if queries.gn_mod_get_input(modifier, socket.identifier) > .5:
                         slots.add(int(socket.name.rsplit(' ', 1)[-1]))
     return (obj for obj in scene.objects if obj.get('zzz_source_slot') in slots and not obj.hide_render
-            and obj.type == 'MESH' and obj.get('zzz_owner') == scene['zzz_owner'])
+            and obj.type == 'MESH' and obj.get('zzz_owner') == owner)
 
 
-def refresh(scene, depsgraph):
-    raw = scene.get(CONFIG)
-    key = scene.as_pointer()
+def refresh(scene, depsgraph, *, member=None):
+    holder = scene if member is None else member.root
+    key = scene.as_pointer() if member is None else (scene.as_pointer(), member.char_id)
+    raw = holder.get(CONFIG)
     if not raw or key in _refreshing:
         return
     import bpy
@@ -132,22 +141,37 @@ def refresh(scene, depsgraph):
     from mathutils import Vector
 
     data = json.loads(raw)
+    if (not isinstance(data, dict)
+            or any(not isinstance(data.get(field), str) or not data[field] for field in ('image', 'center', 'sun'))
+            or not isinstance(data.get('materials'), list) or not data['materials']
+            or any(not isinstance(name, str) or not name for name in data['materials'])
+            or type(data.get('scale')) not in (int, float) or not 0 < data['scale'] or not math.isfinite(data['scale'])):
+        raise ValueError('光栅刘海配置字段无效')
+    owner = scene.get('zzz_owner') if member is None else member.owner
+    if not owner:
+        raise ValueError('无法确认光栅刘海的所属角色')
     mode = []
     for name in data['materials']:
         tree = bpy.data.node_groups.get(name)
-        core = tree.nodes.get('ZZZ_Toon') if tree else None
-        if core:
-            mode.append(core.inputs['Fringe Mode'].default_value)
+        core = tree.nodes.get('ZZZ_Toon') if tree and tree.get('zzz_owner') == owner else None
+        socket = core.inputs.get('Fringe Mode') if core else None
+        if socket is None:
+            raise ValueError('角色光栅刘海材质已丢失或不属于当前角色')
+        mode.append(socket.default_value)
     if not any(value == 2 for value in mode):
         return
     image = bpy.data.images.get(data['image'])
-    center_obj, sun = scene.objects.get(data['center']), scene.objects.get(data['sun'])
-    if image is None or center_obj is None or sun is None or depsgraph is None:
-        return
-    run = json.loads(scene.get('zzz_run', '{}'))
+    center_obj = scene.objects.get(data['center'])
+    default_sun = scene.objects.get(data['sun'])
+    run = json.loads(holder.get('zzz_run', '{}'))
     light_tree = bpy.data.node_groups.get(run.get('groups', {}).get('LightHead', ''))
-    if light_tree is not None:
-        sun = queries.current_light(light_tree, sun)
+    sun = queries.current_face_light(light_tree, default_sun) if light_tree is not None else queries._valid_sun(default_sun)
+    if (image is None or image.get('zzz_owner') != owner or not image.get('zzz_dynamic_fringe_depth')
+            or center_obj is None or center_obj.type != 'EMPTY' or center_obj.get('zzz_owner') != owner
+            or sun is None or sun.name not in scene.objects):
+        raise ValueError('角色光栅刘海图像、头部控制器或主光绑定无法确认')
+    if depsgraph is None:
+        return
     direction = sun.evaluated_get(depsgraph).matrix_world.to_quaternion() @ Vector((0, 0, 1))
     reference = Vector((1, 0, 0)) if abs(direction.z) > .95 else Vector((0, 0, 1))
     right = reference.cross(direction).normalized()
@@ -163,7 +187,7 @@ def refresh(scene, depsgraph):
     signature.update(f'{size}:{data["scale"]}:{image.as_pointer()}:{getattr(image, "session_uid", "")}'.encode())
     _refreshing.add(key)
     try:
-        for obj in _sources(scene):
+        for obj in (_sources(scene) if member is None else _sources(scene, owner)):
             item = _triangles(obj, depsgraph)
             if item is None:
                 continue
@@ -192,33 +216,55 @@ def refresh(scene, depsgraph):
         image.pixels.foreach_set(channels.ravel())
         image.update()
         _last[key] = token
-        scene['zzz_fringe_raster_seconds'] = perf_counter() - start
+        _last_seconds[key] = perf_counter() - start
     finally:
         _refreshing.discard(key)
 
 
 def update(scene, depsgraph=None):
-    if scene.get(CONFIG):
+    from ..core.characters import REGISTRY, list_characters
+
+    if REGISTRY in scene:
         try:
-            refresh(scene, depsgraph)
-        except (RuntimeError, ValueError, ReferenceError, AttributeError):
-            # Invalidate the image so the shader uses the quick projection.
+            members = list_characters(scene)
+        except (ValueError, RuntimeError, ReferenceError):
+            return
+        scene_owner = scene.get('zzz_owner')
+        if scene.get(CONFIG):
+            owner_member = next((m for m in members if m.owner == scene_owner), None)
+            if owner_member is not None and not owner_member.error:
+                _update_one(scene, depsgraph)
+        for member in members:
+            if not member.error and member.root.get(CONFIG):
+                _update_one(scene, depsgraph, member=member)
+    elif scene.get(CONFIG):
+        _update_one(scene, depsgraph)
+
+
+def _update_one(scene, depsgraph, *, member=None):
+    key = scene.as_pointer() if member is None else (scene.as_pointer(), member.char_id)
+    if key in _refreshing:
+        return
+    try:
+        refresh(scene, depsgraph, member=member)
+    except (RuntimeError, ValueError, ReferenceError, AttributeError, KeyError, TypeError, OverflowError) as exc:
+        if _last.get(key) == 'failed':
+            return
+        _last[key] = 'failed'
+        _refreshing.add(key)
+        try:
             import bpy
-            import logging
-            config = json.loads(scene.get(CONFIG, '{}'))
-            image = bpy.data.images.get(config.get('image', ''))
-            key = scene.as_pointer()
-            if _last.get(key) != 'failed':
-                _last[key] = 'failed'
-                _refreshing.add(key)
-                try:
-                    if image is not None and len(image.pixels):
-                        import numpy as np
+            import numpy as np
+
+            owner = scene.get('zzz_owner') if member is None else member.owner
+            if owner and not any(s != scene and s.get('zzz_owner') == owner for s in bpy.data.scenes):
+                for image in bpy.data.images:
+                    if image.get('zzz_owner') == owner and image.get('zzz_dynamic_fringe_depth') and len(image.pixels):
                         image.pixels.foreach_set(np.zeros(len(image.pixels), dtype=np.float32))
                         image.update()
-                    logging.getLogger(__name__).exception('刘海光栅更新失败，使用快速发影')
-                finally:
-                    _refreshing.discard(key)
+            logging.getLogger(__name__).warning('场景 %s 的光栅刘海已回退为快速发影：%s', scene.name, exc)
+        finally:
+            _refreshing.discard(key)
 
 
 def clear(_unused=None):

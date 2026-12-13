@@ -8,7 +8,7 @@ import math
 import numpy as np
 from pathlib import Path
 
-from ..core import queries, validation
+from ..core import characters, queries, validation
 from . import compositor_post, stage
 
 SCHEMA = 1
@@ -18,28 +18,29 @@ SETTING_FIELDS = {
 }
 
 
-def owned_meshes(scene):
-    owner = scene.get('zzz_owner')
+def owned_meshes(scene, owner=None):
+    owner = characters.active_owner(scene) if owner is None else owner
     if owner:
         yield from (obj for obj in scene.objects if obj.type == 'MESH' and obj.get('zzz_owner') == owner)
 
 
-def material_cores(scene):
+def material_cores(scene, owner=None):
+    owner = characters.active_owner(scene) if owner is None else owner
     seen = set()
-    for obj in sorted(owned_meshes(scene), key=lambda ob: (ob.get('zzz_source_slot', -1), ob.name)):
+    for obj in sorted(owned_meshes(scene, owner), key=lambda ob: (ob.get('zzz_source_slot', -1), ob.name)):
         for material in obj.data.materials:
             if not material or not material.node_tree or material.name in seen:
                 continue
             wrapper = material.node_tree.nodes.get('ZZZ_GameEnhancement')
             tree = wrapper.node_tree if wrapper is not None and wrapper.type == 'GROUP' else material.node_tree
             core = tree.nodes.get('ZZZ_Toon') if tree is not None else None
-            if core is None or core.type != 'GROUP' or core.node_tree.get('zzz_owner') != scene['zzz_owner']:
+            if core is None or core.type != 'GROUP' or core.node_tree.get('zzz_owner') != owner:
                 continue
             seen.add(material.name)
             yield obj, material, core
 
 
-def _addresses(scene, *, legacy_angles=False):
+def _addresses(scene, *, legacy_angles=False, owner=None):
     settings = scene.zzz_toon
     for category, fields in SETTING_FIELDS.items():
         for name in fields:
@@ -69,7 +70,7 @@ def _addresses(scene, *, legacy_angles=False):
             }
         yield ('light', '', '', 'sun_energy'), sun.data, 'energy', {'type': 'FLOAT', 'min': 0., 'max': 1e6}
         yield ('light', '', '', 'sun_color'), sun.data, 'color', {'type': 'VECTOR', 'min': 0., 'max': 1.}
-    for obj, mat, core in material_cores(scene):
+    for obj, mat, core in material_cores(scene, owner):
         material_type = mat.get('preview_role', 'body')
         slot = str(obj.get('zzz_source_slot', -1))
         outline = core.id_data.nodes.get('ZZZ_Outline_OutlineShader')
@@ -80,7 +81,7 @@ def _addresses(scene, *, legacy_angles=False):
                 socket = node.inputs.get(name)
                 if socket is not None and not socket.is_linked:
                     yield ('material', material_type, slot, name), socket, 'default_value', spec
-    for obj in owned_meshes(scene):
+    for obj in owned_meshes(scene, owner):
         if 'zzz_source_slot' not in obj:
             continue
         slot = str(obj['zzz_source_slot'])
@@ -97,13 +98,20 @@ def _addresses(scene, *, legacy_angles=False):
                     yield ('material', role, slot, f'GN {name} @ {obj.get("zzz_slot", -1)}'), modifier, socket.identifier, editable[name]
     comp = queries.scene_compositor_tree(scene)
     if comp:
+        target_eye = characters.eye_node_name(scene, owner)
+        multiplayer = characters.REGISTRY in scene and len(characters.list_characters(scene)) > 1
         for node in comp.nodes:
             if node.type != 'GROUP' or not node.node_tree:
+                continue
+            character_eye = multiplayer and node.name.startswith('ZZZ_EyeThrough')
+            if character_eye and node.name != target_eye:
                 continue
             for name, spec in validation.editable_inputs_spec(node.node_tree).items():
                 socket = node.inputs.get(name)
                 if socket is not None and not socket.is_linked:
-                    yield ('post', '', node.name, name), socket, 'default_value', spec
+                    address = (('material', 'eye', '@eye', name) if character_eye
+                               else ('post', '', node.name, name))
+                    yield address, socket, 'default_value', spec
 
 
 def _get(target, attr):
@@ -140,13 +148,18 @@ def _set(target, attr, value):
         setattr(target, attr, value)
 
 
-def capture(scene):
+def capture(scene, *, owner=None):
+    owner = characters.active_owner(scene) if owner is None else owner
     values = []
-    for address, target, attr, _spec in _addresses(scene):
+    seen = set()
+    for address, target, attr, _spec in _addresses(scene, owner=owner):
+        if address in seen:
+            continue
+        seen.add(address)
         value = _get(target, attr)
         values.append({'address': list(address), 'value': value if isinstance(value, (int, float)) else list(value)})
-    return {'schema': SCHEMA, 'owner': scene.get('zzz_owner'), 'source': scene.name,
-            'resources': _resources(scene), 'layout': _layout(scene), 'values': values}
+    return {'schema': SCHEMA, 'owner': owner, 'source': scene.name,
+            'resources': _resources(scene), 'layout': _layout(scene, owner), 'values': values}
 
 
 def _lut_node(scene):
@@ -164,9 +177,9 @@ def _resources(scene):
     return result
 
 
-def _layout(scene):
+def _layout(scene, owner=None):
     slots = defaultdict(list)
-    for obj in owned_meshes(scene):
+    for obj in owned_meshes(scene, owner):
         if 'zzz_source_slot' not in obj or 'zzz_slot' not in obj:
             continue
         part = obj['zzz_slot']
@@ -193,7 +206,7 @@ def _slot_identity(parts):
 
 
 def _material_matches(scene, profile, values, targets):
-    if profile.get('owner') and profile['owner'] == scene.get('zzz_owner'):
+    if profile.get('owner') and profile['owner'] == characters.active_owner(scene):
         return {key: key for key in values if key[0] == 'material'}
     source = profile.get('layout')
     target = _layout(scene) if isinstance(source, dict) else {}
@@ -207,9 +220,13 @@ def _material_matches(scene, profile, values, targets):
         old_count, new_count = Counter(old.values()), Counter(new.values())
         equivalents = {identity: slot for slot, identity in new.items()
                        if identity and new_count[identity] == old_count[identity] == 1}
-        return {(category, role, equivalents[old[slot]], name): (category, role, slot, name)
-                for category, role, slot, name in values if category == 'material'
-                and not name.startswith('GN ') and old.get(slot) in equivalents}
+        matched = {(category, role, equivalents[old[slot]], name): (category, role, slot, name)
+                   for category, role, slot, name in values if category == 'material'
+                   and not name.startswith('GN ') and old.get(slot) in equivalents}
+        for key in values:
+            if key[0] == 'material' and key[1] == 'eye' and key[2] == '@eye':
+                matched[key] = key
+        return matched
     # Schema 1 without layout can only migrate parameters unique on both sides.
     by_role = defaultdict(list)
     counts = Counter((key[1], key[3]) for key, *_ in targets if key[0] == 'material')
@@ -220,14 +237,26 @@ def _material_matches(scene, profile, values, targets):
             and counts[key[1], key[3]] == len(by_role[key[1], key[3]]) == 1}
 
 
+def _profile_holder(scene, owner=None):
+    owner = characters.active_owner(scene) if owner is None else owner
+    if owner is None or owner == scene.get('zzz_owner'):
+        return scene
+    holder = next((member.root for member in characters.list_characters(scene)
+                   if member.owner == owner and not member.error), None)
+    if holder is None:
+        raise ValueError('当前活动角色无效或已移出场景')
+    return holder
+
+
 def _profile_dict(scene, storage):
-    return json.loads(scene.get(storage, '{}'))
+    return json.loads(_profile_holder(scene).get(storage, '{}'))
 
 
-def save(scene, name, storage='zzz_look_profiles'):
-    profiles = _profile_dict(scene, storage)
-    profiles[name] = capture(scene)
-    scene[storage] = json.dumps(profiles, ensure_ascii=False, allow_nan=False)
+def save(scene, name, storage='zzz_look_profiles', *, owner=None):
+    holder = _profile_holder(scene, owner)
+    profiles = json.loads(holder.get(storage, '{}'))
+    profiles[name] = capture(scene, owner=owner)
+    holder[storage] = json.dumps(profiles, ensure_ascii=False, allow_nan=False)
 
 
 def _decode(profile):
@@ -246,11 +275,31 @@ def _decode(profile):
     return values
 
 
+def _eye_source_key(address, values, categories):
+    """Bridge single-character ('post', '', 'ZZZ_EyeThrough', name) and
+    multiplayer ('material', 'eye', '@eye', name) eye-through addresses so
+    saved snapshots survive 1 <-> 2/3 character transitions."""
+    if address[0] == 'material' and address[1] == 'eye' and address[2] == '@eye':
+        legacy = ('post', '', 'ZZZ_EyeThrough', address[3])
+        if legacy in values and ('material' in categories or 'post' in categories):
+            return legacy
+    if address[0] == 'post' and address[2].startswith('ZZZ_EyeThrough'):
+        multi = ('material', 'eye', '@eye', address[3])
+        if multi in values and ('post' in categories or 'material' in categories):
+            return multi
+    return None
+
+
 def apply(scene, profile, categories=CATEGORIES):
     values = _decode(profile)
     legacy_angles = ('light', '', '', 'sun_rotation') not in values
     targets = list(_addresses(scene, legacy_angles=legacy_angles))
     materials = _material_matches(scene, profile, values, targets) if 'material' in categories else {}
+    for address, *_ in targets:
+        if address[0] == 'material' and address not in materials:
+            alt = _eye_source_key(address, values, categories)
+            if alt is not None:
+                materials[address] = alt
     mode_key = ('post', '', 'ZZZ_ToneLUT', 'Mode')
     changes, used, notices = [], set(), []
     lut = _lut_node(scene) if 'post' in categories else None
@@ -282,7 +331,7 @@ def apply(scene, profile, categories=CATEGORIES):
     for key, target, attr, spec in targets:
         if key[0] not in categories or (reject_lut and key[:3] == mode_key[:3]):
             continue
-        actual = materials.get(key) if key[0] == 'material' else key
+        actual = materials.get(key) if key[0] == 'material' else (key if key in values else _eye_source_key(key, values, categories))
         if actual not in values:
             continue
         value = values[actual]

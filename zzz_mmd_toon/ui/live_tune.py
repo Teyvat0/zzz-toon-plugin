@@ -2,6 +2,7 @@
 """实时微调读写回调与舞台/灯光/相机属性更新钩子。"""
 import logging
 import bpy
+from ..core import characters
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
 from ..core.ui_hooks import _POPULATING
 from ..scene import compositor_post, lighting, stage, stage_presets
@@ -9,30 +10,78 @@ from ..shader import skin_smooth_gn
 from . import ui_text
 
 def _is_sun(self, ob):
-    return ob.type == 'LIGHT' and ob.data.type == 'SUN'
+    if ob is None or ob.type != 'LIGHT' or getattr(ob, 'data', None) is None or ob.data.type != 'SUN':
+        return False
+    scene = _owner_scene(self)
+    return scene is None or scene.objects.get(ob.name) == ob
 
 
 def _set_main_light(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    gn = lighting.group_for(scene) if scene is not None else None
     try:
-        gn = lighting.group_for(context.scene)
         if gn is not None:
-            lighting.set_main_light(gn, self.main_light)
+            light = self.main_light
+            if light is not None and scene.objects.get(light.name) != light:
+                raise ValueError('主光必须属于当前场景')
+            if scene.get(characters.REGISTRY):
+                resolved = [lighting.group_for(scene, member.owner) for member in characters.list_characters(scene)
+                            if not member.error]
+                if any(group is None for group in resolved):
+                    raise RuntimeError('主光绑定缺少角色节点')
+                for group in set([gn, *resolved]):
+                    lighting.set_main_light(group, light if light is not None else gn.get(lighting.DEFAULT_KEY))
+            else:
+                lighting.set_main_light(gn, light)
     except Exception as exc:
         self.status, self.status_kind = '切换主光失败：%s' % exc, 'warn'
+        if gn is not None:
+            _POPULATING[0] = True
+            try:
+                self.main_light = lighting.current(gn, gn.get(lighting.DEFAULT_KEY))
+            except Exception:
+                pass
+            finally:
+                _POPULATING[0] = False
 
 
 def _set_face_light(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    owner = characters.active_owner(scene)
+    gn = lighting.group_for(scene, owner) if scene is not None and owner else None
     try:
-        gn = lighting.group_for(context.scene)
         if gn is not None:
-            lighting.set_face_light(gn, self.face_light)
+            light = self.face_light
+            if light is not None and scene.objects.get(light.name) != light:
+                raise ValueError('面部主光必须属于当前场景')
+            lighting.set_face_light(gn, light)
     except Exception as exc:
         self.status, self.status_kind = '切换面部主光失败：%s' % exc, 'warn'
+        if gn is not None:
+            _POPULATING[0] = True
+            try:
+                self.face_light = lighting._valid_sun(gn.get(lighting.FACE_KEY))
+            except Exception:
+                pass
+            finally:
+                _POPULATING[0] = False
 
 
 _log = logging.getLogger(__name__)
 _DEFERRED_TASKS = {}
 _DEFERRED_SEQ = [0]
+_OUTLINE_FIRST_CACHE = {}
+
+
+def clear_deferred():
+    """Invalidate all pending debounced UI callbacks (called on unregister / load)."""
+    _DEFERRED_SEQ[0] += 1
+    _DEFERRED_TASKS.clear()
+    _OUTLINE_FIRST_CACHE.clear()
 
 
 def _defer(key, fn, delay=0.0):
@@ -74,8 +123,8 @@ def _tag_compositor(scene):
         tree.update_tag()
 
 
-def _outline_scale_sockets(scene):
-    owner = scene.get('zzz_owner') if scene else None
+def _outline_scale_sockets(scene, owner=None):
+    owner = characters.active_owner(scene) if owner is None else owner
     result = []
     if not scene:
         return result
@@ -92,35 +141,73 @@ def _outline_scale_sockets(scene):
     return result
 
 
+def _first_outline_scale_socket(scene, owner=None):
+    if not scene:
+        return None
+    owner = characters.active_owner(scene) if owner is None else owner
+    scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
+    cache_key = (scene_ptr, owner or '')
+    cached = _OUTLINE_FIRST_CACHE.get(cache_key)
+    if cached is not None:
+        obj_name, mod_name, ident = cached
+        ob = scene.objects.get(obj_name)
+        if ob is not None and ob.type == 'MESH' and (not owner or ob.get('zzz_owner') == owner):
+            mod = ob.modifiers.get(mod_name)
+            if mod is not None and mod.type == 'NODES' and mod.node_group and (not owner or mod.node_group.get('zzz_owner') == owner):
+                if gn_mod_has_input(mod, ident):
+                    return (ob, mod, ident)
+        _OUTLINE_FIRST_CACHE.pop(cache_key, None)
+    for ob in scene.objects:
+        if ob.type != 'MESH' or (owner and ob.get('zzz_owner') != owner):
+            continue
+        for mod in ob.modifiers:
+            if mod.type == 'NODES' and mod.node_group and (not owner or mod.node_group.get('zzz_owner') == owner):
+                if hasattr(mod.node_group, 'interface'):
+                    ident = next((s.identifier for s in mod.node_group.interface.items_tree
+                                  if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Global Scale'), None)
+                    if ident is not None and gn_mod_has_input(mod, ident):
+                        _OUTLINE_FIRST_CACHE[cache_key] = (ob.name, mod.name, ident)
+                        return (ob, mod, ident)
+    return None
+
+
 def _get_live_outline(self):
-    if 'live_outline' in _DEFERRED_TASKS and '_live_outline_scale' in self:
+    scene = _owner_scene(self)
+    owner = characters.active_owner(scene) if scene is not None else None
+    key = ('live_outline', scene.name if scene is not None else '', owner)
+    if key in _DEFERRED_TASKS and '_live_outline_scale' in self and self.get('_live_outline_owner') == (owner or ''):
         return float(self['_live_outline_scale'])
-    items = _outline_scale_sockets(_owner_scene(self))
-    if not items:
+    item = _first_outline_scale_socket(scene, owner)
+    if item is None:
         return float(self.get('_live_outline_scale', 1.0))
-    ob, mod, ident = items[0]
+    ob, mod, ident = item
     return float(gn_mod_get_input(mod, ident))
 
 
 def _set_live_outline(self, value):
     val = max(0.05, min(5.0, float(value)))
-    self['_live_outline_scale'] = val
     scene = _owner_scene(self)
     if scene is None:
         return
+    owner = characters.active_owner(scene)
+    self['_live_outline_scale'] = val
+    self['_live_outline_owner'] = owner or ''
     scene_name = scene.name
+    key = ('live_outline', scene_name, owner)
 
     def _apply():
         sc = bpy.data.scenes.get(scene_name)
         if sc is None:
             return
-        for ob, mod, ident in _outline_scale_sockets(sc):
+        for ob, mod, ident in _outline_scale_sockets(sc, owner):
             gn_mod_set_input(mod, ident, val)
             ob.update_tag()
-        if hasattr(sc, 'zzz_toon') and '_live_outline_scale' in sc.zzz_toon:
-            del sc.zzz_toon['_live_outline_scale']
+        if hasattr(sc, 'zzz_toon') and sc.zzz_toon.get('_live_outline_owner') == (owner or ''):
+            for prop in ('_live_outline_scale', '_live_outline_owner'):
+                if prop in sc.zzz_toon:
+                    del sc.zzz_toon[prop]
 
-    _defer('live_outline', _apply, delay=0.08)
+    _defer(key, _apply, delay=0.08)
 
 
 def _get_view_exposure(self):
@@ -221,7 +308,8 @@ def _set_bloom_enabled(self, value):
 
 
 def _get_eye_opacity(self):
-    node = _comp_node(_owner_scene(self), 'ZZZ_EyeThrough')
+    scene = _owner_scene(self)
+    node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'EyeOpacity' in node.inputs:
         return float(node.inputs['EyeOpacity'].default_value)
     return float(self.get('_eye_opacity', 0.30))
@@ -231,14 +319,15 @@ def _set_eye_opacity(self, value):
     val = max(0.0, min(1.0, float(value)))
     self['_eye_opacity'] = val
     scene = _owner_scene(self)
-    node = _comp_node(scene, 'ZZZ_EyeThrough')
+    node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'EyeOpacity' in node.inputs:
         node.inputs['EyeOpacity'].default_value = val
         _tag_compositor(scene)
 
 
 def _get_brow_opacity(self):
-    node = _comp_node(_owner_scene(self), 'ZZZ_EyeThrough')
+    scene = _owner_scene(self)
+    node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'BrowOpacity' in node.inputs:
         return float(node.inputs['BrowOpacity'].default_value)
     return float(self.get('_brow_opacity', 0.20))
@@ -248,7 +337,7 @@ def _set_brow_opacity(self, value):
     val = max(0.0, min(1.0, float(value)))
     self['_brow_opacity'] = val
     scene = _owner_scene(self)
-    node = _comp_node(scene, 'ZZZ_EyeThrough')
+    node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'BrowOpacity' in node.inputs:
         node.inputs['BrowOpacity'].default_value = val
         _tag_compositor(scene)

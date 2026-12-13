@@ -9,13 +9,13 @@ from pathlib import Path
 import bpy
 import numpy as np
 from . import application
-from .core import dependencies, queries, scan_cache, transaction, ui_hooks, validation
+from .core import characters, dependencies, queries, scan_cache, transaction, ui_hooks, validation
 from .mapping import auto_mapping, common, pmx_classify, resources, user_mapping
 from .mmd import game_bridge, mmd_adapter, normal_audit
-from .scene import renderer, stage, stage_presets
+from .scene import compositor_post, renderer, renderer_rim, stage, stage_presets
 from .shader import hair_shadow, materials, outline_geometry, viewport_preview
 
-VERSION = '0.8.40'
+VERSION = '0.9.0'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -143,14 +143,15 @@ def _scan_signature(selection, resource_dir, mode, source):
                               tuple(tuple(row) for row in obj.matrix_world),
                               tuple(slot.material.as_pointer() if slot.material else None for slot in obj.material_slots),
                               uv.name if uv else None, len(mesh.polygons), len(mesh.loops), digest.digest()))
-        return (mode, resource_dir, bpy.data.filepath, root.as_pointer(), arm.as_pointer(), tuple(material_keys), tuple(mesh_keys),
+        return (mode, resource_dir, bpy.data.filepath, root.as_pointer(), root.name, arm.as_pointer(), arm.name,
+                tuple(material_keys), tuple(mesh_keys),
                 len(arm.data.bones), len(root.mmd_root.material_morphs), os.environ.get('ZZZ_E2E_IGNORE_SAVED_MAPPING'),
                 _resource_stamp(resource_dir))
     except (RuntimeError, AttributeError, ReferenceError, ValueError, OSError):
         return None
 
 
-def scan(context, resource_dir='', *, mode='GAME_JSON', force=False):
+def scan(context, resource_dir='', *, mode='GAME_JSON', force=False, use_shared_mapping=True):
     dependencies.invalidate_image_cache()
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     selection = mmd_adapter.selected(context)
@@ -158,6 +159,9 @@ def scan(context, resource_dir='', *, mode='GAME_JSON', force=False):
     source = mmd_adapter.original_materials(meshes)
     dir_arg = '' if mode == 'PMX_STYLIZED' else _resource_path(resource_dir)
     signature = _scan_signature(selection, dir_arg, mode, source)
+    draft = root.get('zzz_mapping_draft')
+    if signature is not None:
+        signature += (use_shared_mapping, draft)
     if not force:
         cached = _scan_cache_get(signature)
         if cached is not None:
@@ -177,14 +181,36 @@ def scan(context, resource_dir='', *, mode='GAME_JSON', force=False):
     # resolver even on a machine that still has an old manual choice saved.
     if mode == 'GAME_JSON' and plan['rows'] and os.environ.get('ZZZ_E2E_IGNORE_SAVED_MAPPING') != '1':
         newly_kept = {row['slot'] for row in plan['rows'] if not row.get('keep_original')}
-        user_mapping.apply_saved(plan)
+        if use_shared_mapping:
+            user_mapping.apply_saved(plan)
+        if draft:
+            try:
+                local = json.loads(draft)
+            except (ValueError, TypeError):
+                local = {'error': '角色自己的映射记录损坏'}
+            user_mapping.apply_saved(
+                plan,
+                data=local if isinstance(local, dict) else {'error': '角色映射记录无效'},
+                source_label='角色映射草稿',
+            )
         rows = [row for row in plan['rows'] if row['slot'] in newly_kept and row.get('keep_original')]
         auto_mapping.scan_source_alpha(rows, [source[row['slot']] for row in rows], meshes)
     plan['warnings'].extend(normal_audit.audit(meshes, source, plan['rows']))
     if len(root.mmd_root.material_morphs):
         plan['warnings'].append('保留原材质ID和原生Morph链；Diffuse/Alpha接入游戏着色，其他参数等效性不作保证。')
-    _scan_cache_put(signature, plan)
+    # A strict MME archive decision depends on all authored UVs, weights,
+    # shape keys and Morph targets. Re-prove it before every automatic reuse.
+    if any(row.get('effect_policy') == 'MME_DUPLICATE_OFF' for row in plan['rows']):
+        _scan_cache_clear()
+    else:
+        _scan_cache_put(signature, plan)
     return plan
+
+
+def material_slot_signature(meshes):
+    """Persist the ordered source slots separately from that root's editable draft."""
+    return validation.digest([(mat.name, mmd_adapter.material_name(mat))
+                              for mat in mmd_adapter.original_materials(meshes)])
 
 
 def _mapping(plan, mapping):
@@ -302,7 +328,8 @@ def _mapping_digest(rows):
     def _row_dict(r):
         d = {
             k: ([round(float(x), 6) for x in r[k]] if k == 'palette' and r.get(k) else
-                round(float(r.get(k, 1. if k == 'alpha' else 0.)), 6) if k in {'alpha', 'outline'} else r.get(k))
+                round(float(r.get(k, 1. if k == 'alpha' else 0.)), 6) if k in {'alpha', 'outline'} else
+                r.get(k, True) if k == 'render_overlay' else r.get(k))
             for k in ('slot', 'name', 'stem', 'role', 'backend', 'state', 'alpha', 'outline', 'palette', 'cull', 'render_overlay', 'transparency')
         }
         if r.get('special_surface') not in (None, 'NONE'):
@@ -327,11 +354,62 @@ def _dependencies(data):
         raise RuntimeError('已配置的必需渲染依赖丢失，请文件回退: '+str(exc)) from exc
 
 
-def _set_checkpoint(context, root, path):
-    root['zzz_checkpoint'] = str(path)
-    context.scene['zzz_checkpoint'] = str(path)
-    if hasattr(context.scene,'zzz_toon'):
-        context.scene.zzz_toon.checkpoint_path = str(path)
+def _set_checkpoint(context, root, path, *, scene=None):
+    target_scene = scene if scene is not None else getattr(context, 'scene', None)
+    if root is not None:
+        root['zzz_checkpoint'] = str(path)
+    if target_scene is not None:
+        target_scene['zzz_checkpoint'] = str(path)
+        if hasattr(target_scene, 'zzz_toon'):
+            target_scene.zzz_toon.checkpoint_path = str(path)
+
+
+def _safe_write_json(path, value):
+    try:
+        transaction.write_json(path, value)
+    except Exception:
+        pass
+
+
+def sync_member_ui(scene, member):
+    """Synchronize scene.zzz_toon controls to a configured member without firing clear_scan."""
+    if scene is None or member is None or not hasattr(scene, 'zzz_toon'):
+        return
+    settings = scene.zzz_toon
+    data = json.loads(member.root['zzz_run'])
+    mode = data.get('mode', 'GAME_JSON')
+    ui_hooks.set_populating(True)
+    try:
+        settings.resource_dir = data.get('resource_dir', '')
+        settings.no_resource_mode = mode == 'PMX_STYLIZED'
+        settings.outline_scale = float(data.get('outline_scale', settings.outline_scale))
+        hsv = data.get('chrome_hsv')
+        if hsv and len(hsv) == 3:
+            settings.chrome_hue, settings.chrome_sat, settings.chrome_val = (float(x) for x in hsv)
+        ui_hooks.populate(settings, {'rows': data.get('mapping', []), 'resource_dir': data.get('resource_dir', ''), 'mode': mode})
+        settings.scan_root = member.root
+        settings.scan_mode = mode
+        try:
+            parts = characters.slot_parts(scene, member.owner)
+            settings.scan_slots = material_slot_signature(list(parts.values()))
+        except (ValueError, RuntimeError):
+            settings.scan_slots = ''
+        if hasattr(settings, 'row_index'):
+            count = len(settings.rows)
+            settings.row_index = min(max(0, int(settings.row_index)), count - 1) if count else 0
+        if hasattr(settings, 'face_light'):
+            gn = bpy.data.node_groups.get(data.get('groups', {}).get('LightHead', ''))
+            face_ob = gn.get(queries.LIGHT_FACE_KEY) if gn is not None else None
+            settings.face_light = queries._valid_sun(face_ob)
+        if hasattr(settings, 'show_unproven_overlays'):
+            overlay_cols = [
+                col for col in bpy.data.collections
+                if col.get('zzz_owner') == member.owner and col.get('zzz_collection_role') == 'unproven_overlay'
+            ]
+            if overlay_cols:
+                settings.show_unproven_overlays = not any(col.hide_render for col in overlay_cols)
+    finally:
+        ui_hooks.set_populating(False)
 
 
 def _phase(scene, root, value):
@@ -361,7 +439,7 @@ def _chrome_hsv(context):
 def _live_checkpoints():
     """清理旧运行目录时必须保留的路径：当前打开的工程与各场景正在用的回退点。"""
     paths = [bpy.data.filepath]
-    for scene in bpy.data.scenes:
+    for scene in [*bpy.data.scenes, *(obj for obj in bpy.data.objects if obj.get('zzz_run') or obj.get('zzz_checkpoint'))]:
         value = scene.get('zzz_checkpoint')
         if value:
             paths.append(value)
@@ -379,7 +457,11 @@ def _save_new(path):
     if path.exists():
         raise RuntimeError('拒绝覆盖已有工程: '+str(path))
     before = transaction.material_save_state()
-    result = bpy.ops.wm.save_as_mainfile(filepath=str(path),check_existing=False,compress=True)
+    try:
+        result = bpy.ops.wm.save_as_mainfile(filepath=str(path),check_existing=False,compress=True)
+    except Exception:
+        transaction.verify_material_save_state(before, path)
+        raise
     transaction.verify_material_save_state(before, path)
     if result != {'FINISHED'} or not path.is_file() or path.stat().st_size < 1024:
         raise RuntimeError('保存工程未完成，不能报告成功')
@@ -388,7 +470,7 @@ def _save_new(path):
 
 def _existing(context, root, resource_dir, outline_scale, *, mode=None):
     data = json.loads(root['zzz_run'])
-    if (data.get('version') not in {VERSION, '0.8.39', '0.8.29'} or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
+    if (data.get('version') not in {VERSION, '0.8.40', '0.8.39', '0.8.29'} or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
             or data.get('render_policy') != game_bridge.RENDER_POLICY):
         raise RuntimeError('这是旧版配置或旧守卫格式；请在原文件回退点/原PMX上使用新版，不能转换或重设旧基线')
     existing_mode = data.get('mode', 'GAME_JSON')
@@ -398,37 +480,87 @@ def _existing(context, root, resource_dir, outline_scale, *, mode=None):
         raise RuntimeError('此前配置未完成，请打开文件回退点')
     if root.get('zzz_physics_phase') in {'failed','building'}:
         raise RuntimeError('物理此前构建未完成，请打开最新02回退点')
-    scene = next((s for s in bpy.data.scenes if s.get('zzz_owner') == data['owner']), None) or bpy.data.scenes.get(data['scene'])
-    if scene != context.scene:
-        raise RuntimeError('请切换到已配置的通用渲染场景')
+    scene = context.scene
+    try:
+        member = characters.resolve_root(scene, root)
+    except ValueError as exc:
+        raise RuntimeError(f'请切换到已配置的渲染场景 · {exc}') from exc
+    if member.owner != data['owner']:
+        raise RuntimeError('角色身份与运行记录不符，请使用原回退点')
     if existing_mode == 'GAME_JSON' and _resource_path(resource_dir) != data['resource_dir']:
         raise RuntimeError('资源目录已改变，请文件回退再配置')
     if abs(float(outline_scale)-data['outline_scale']) > 1e-6:
         raise RuntimeError('描边参数改变，请文件回退重新配置，不重复叠加')
     if 'chrome_hsv' in data and any(abs(float(a)-float(b)) > 1e-6 for a, b in zip(data['chrome_hsv'], _chrome_hsv(context))):
         raise RuntimeError('镀铬金色参数改变，请文件回退重新配置')
+    return _validate_member(context, root, data)
+
+
+def _validate_member(context, root, data):
+    scene = context.scene
     for path, expected in data['resource_hashes'].items():
         if not Path(path).is_file() or validation.file_hash(path) != expected:
             raise RuntimeError('本次实际使用的增强资源已改变，请文件回退: '+path)
-    owned_meshes = [o for o in scene.objects if o.get('zzz_owner') == data['owner'] and o.type == 'MESH']
-    if any('zzz_slot' not in o for o in owned_meshes):
-        raise RuntimeError('已配置原网格的槽标记丢失，请文件回退')
-    slots = [int(o['zzz_slot']) for o in owned_meshes]
-    if len(slots) != len(set(slots)):
-        raise RuntimeError('已配置原网格存在重复槽标记或复制对象，请文件回退')
-    parts = dict(zip(slots, owned_meshes))
-    _, rig, _, arm, _ = mmd_adapter.selected(context)
+    try:
+        parts = characters.slot_parts(scene, data['owner'])
+    except ValueError as exc:
+        raise RuntimeError(f'{exc}，请使用原回退点') from exc
+    _, model_type = mmd_adapter.native()
+    rig = model_type(root)
+    arm = rig.armature()
+    if arm is None:
+        raise RuntimeError('角色骨架缺失，请使用原回退点')
     context.view_layer.update()
-    if validation.skeleton(arm) != data['skeleton'] or validation.mesh_state(parts) != data['mesh'] or validation.shader_state(parts) != data['shader']:
+    if validation.skeleton(arm) != data['skeleton'] or validation.mesh_state(parts) != data['mesh'] or validation.shader_state(parts) != root.get('zzz_member_shader', data['shader']):
         raise RuntimeError('原骨 rest/网格/渲染挂接被外部修改，拒绝静默重建；请文件回退')
     if validation.digest(validation.material_targets(root)) != data['material_targets']:
         raise RuntimeError('原生材质Morph目标引用或材质ID被修改，请文件回退')
     dependencies.verify_retained_images(data.get('retained_images',[]))
     groups,keep,cols = _dependencies(data)
-    validation.scene_gate(scene,parts,groups,keep,cols,root,arm,data['compositor'])
+    validation.scene_gate(scene, parts, groups, keep, cols, root, arm,
+                          scene.get('zzz_compositor_digest') or data['compositor'],
+                          eye_layer=data.get('eye_layer', 'Eye'))
     if root.mmd_root.is_built:
         mmd_adapter.validate_physics(context,rig,root,arm)
     return data,parts,rig,arm
+
+
+def upgrade_character_scene(context, destination):
+    """Validate a legacy scene and save an upgraded copy without overwriting its source."""
+    scene = context.scene
+    if characters.REGISTRY in scene:
+        raise RuntimeError('当前工程已经具备角色注册表')
+    members = characters.list_characters(scene)
+    if len(members) != 1 or members[0].error:
+        raise RuntimeError('旧工程没有可唯一识别的角色')
+    member = members[0]
+    run = json.loads(member.root['zzz_run'])
+    _existing(context, member.root, run['resource_dir'], run['outline_scale'], mode=run.get('mode'))
+    destination = Path(destination).resolve()
+    if destination.suffix.casefold() != '.blend' or destination.exists() or destination == Path(bpy.data.filepath).resolve():
+        raise ValueError('请选择新的独立 .blend 文件')
+    backup = destination.with_name(destination.stem + '_升级前.blend')
+    checkpoint = transaction.checkpoint(backup, label='before_registry_upgrade')
+    saved_root_id = member.root.get('zzz_char_id')
+    saved_cp = scene.get('zzz_checkpoint')
+    try:
+        characters.commit_members(scene, members)
+        _set_checkpoint(context, member.root, checkpoint['path'], scene=scene)
+        artifact = _save_new(destination)
+    except Exception:
+        for key in (characters.REGISTRY, characters.SCENE_ID, characters.ACTIVE,
+                    'zzz_member_root_' + member.char_id):
+            if key in scene:
+                del scene[key]
+        if saved_root_id is None:
+            if 'zzz_char_id' in member.root:
+                del member.root['zzz_char_id']
+        else:
+            member.root['zzz_char_id'] = saved_root_id
+        if saved_cp is not None:
+            _set_checkpoint(context, member.root, saved_cp, scene=scene)
+        raise
+    return {'checkpoint': checkpoint, 'artifact': artifact, 'char_id': member.char_id}
 
 
 def _preflight_meshes(context, root, arm, meshes):
@@ -467,34 +599,90 @@ def _apply(parts, source_materials, rows, groups, directory, owner, outline_scal
 
 def _render(scene, output, samples, resolution, *, aspect_ratio=None):
     from .scene import renderer as scene_renderer
+    from .shader import fringe_depth
     scene_renderer.sync_eye_layer(scene)
-    scene.eevee.taa_render_samples=int(samples)
-    res_x, res_y = stage_presets.resolution_for_aspect(resolution, aspect_ratio)
-    scene.render.resolution_x, scene.render.resolution_y = res_x, res_y
-    output=Path(output)
-    output.mkdir(parents=True,exist_ok=True)
-    target=output/'仿ZZZ渲染_正面.png';index=2
-    while target.exists():target=output/('仿ZZZ渲染_正面_%03d.png'%index);index+=1
-    scene.render.filepath=str(target)
-    # 60fps 舞蹈预设可能把输出格式设为 FFMPEG（动画格式），单帧 write_still 会被 Blender 拒绝；渲染静帧期间临时切回 PNG，结束后恢复。
-    image_settings = scene.render.image_settings
-    saved_state = queries.get_image_format_state(image_settings)
-    try:
-        queries.set_image_format(image_settings, 'PNG', 'RGBA')
+    size = (stage_presets.resolution_for_aspect(resolution, aspect_ratio)
+            if resolution is not None else (scene.render.resolution_x, scene.render.resolution_y))
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / '仿ZZZ渲染_正面.png'
+    index = 2
+    while target.exists():
+        target = output / ('仿ZZZ渲染_正面_%03d.png' % index)
+        index += 1
+    with queries.temporary_render_output(scene):
+        scene.eevee.taa_render_samples = int(samples)
+        scene.render.resolution_x, scene.render.resolution_y = size
+        scene.render.filepath = str(target)
+        queries.set_image_format(scene.render.image_settings, 'PNG', 'RGBA')
+        main_layer = scene.view_layers.get('ViewLayer')
+        if main_layer is not None:
+            with bpy.context.temp_override(scene=scene, view_layer=main_layer):
+                fringe_depth.update(scene, bpy.context.evaluated_depsgraph_get())
         result = bpy.ops.render.render(write_still=True, scene=scene.name)
-    finally:
-        queries.restore_image_format_state(image_settings, saved_state)
-    if result!={'FINISHED'} or not target.is_file() or not target.stat().st_size:raise RuntimeError('渲染未完成')
+    if result != {'FINISHED'} or not target.is_file() or not target.stat().st_size:
+        raise RuntimeError('渲染未完成')
     return str(target)
 
 
 def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=None):
     try:
+        if characters.REGISTRY in scene and not validation.configured_graph_matches(scene, authored=True):
+            raise RuntimeError('场景共享配置或参与角色校验失败')
         image=_render(scene,output,samples,resolution,aspect_ratio=aspect_ratio);_phase(scene,root,'rendered');return image
     except Exception as exc:
         _phase(scene,root,'render_failed')
-        transaction.write_json(Path(output)/'渲染失败_配置已保存可重试.json',{'error':str(exc),'checkpoint':root.get('zzz_checkpoint','')})
+        _safe_write_json(Path(output)/'渲染失败_配置已保存可重试.json',{'error':str(exc),'checkpoint':root.get('zzz_checkpoint','')})
         raise RuntimeError('配置已保存，渲染失败可再次点击: '+str(exc)) from exc
+
+
+def _has_id_animation(item):
+    ad = getattr(item, 'animation_data', None)
+    if ad is None:
+        return False
+    if getattr(ad, 'action', None) is not None:
+        return True
+    return any(getattr(s, 'action', None) is not None for t in getattr(ad, 'nla_tracks', ()) for s in getattr(t, 'strips', ()))
+
+
+def _inherit_source_vmd_camera_and_range(source_scene, target_scene):
+    """Carry over an animated MMD_Camera and animation frame range from source_scene on first configure."""
+    if source_scene is None or target_scene is None or source_scene == target_scene:
+        return None
+    linked_cam = None
+    for ob in source_scene.objects:
+        if getattr(ob, 'mmd_type', None) != 'CAMERA':
+            continue
+        cam_child = next((c for c in getattr(ob, 'children', ()) if c.type == 'CAMERA'), None)
+        if cam_child is None:
+            continue
+        if not (_has_id_animation(ob) or _has_id_animation(cam_child) or _has_id_animation(getattr(cam_child, 'data', None))):
+            continue
+        chain = [cam_child, ob]
+        cur = ob.parent
+        while cur is not None and cur not in chain:
+            chain.append(cur)
+            cur = cur.parent
+        for item in reversed(chain):
+            if item.name not in target_scene.objects:
+                target_scene.collection.objects.link(item)
+        target_scene.camera = cam_child
+        linked_cam = cam_child.name
+        break
+    if linked_cam is not None or (
+        (source_scene.frame_start != 1 or source_scene.frame_end != 250)
+        and any(_has_id_animation(o) for o in source_scene.objects)
+    ):
+        start = int(source_scene.frame_start)
+        end = int(source_scene.frame_end)
+        if start > target_scene.frame_end:
+            target_scene.frame_end = end
+        target_scene.frame_start = start
+        target_scene.frame_end = end
+        cache = getattr(getattr(target_scene, 'rigidbody_world', None), 'point_cache', None)
+        if cache is not None:
+            cache.frame_start, cache.frame_end = start, end
+    return linked_cam
 
 
 def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, resolution,
@@ -549,6 +737,7 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
     finally:
         ui_hooks.set_populating(False)
     ui_hooks.populate(settings,{'rows':rows,'resource_dir':directory,'mode':mode,'profile':None,'warnings':[], 'errors':[], 'catalog':[]})
+    settings.scan_root, settings.scan_mode = root, mode
     settings.checkpoint_path=root.get('zzz_checkpoint','')
     settings.status=('纯 PMX 免资源配置完成；原骨架、网格、材质ID与Morph入口保留。'
                      if mode == 'PMX_STYLIZED'
@@ -558,7 +747,7 @@ def _inherit_ui(scene, root, rows, directory, output, outline_scale, samples, re
 def run(context, resource_dir='', output_dir='', render=True, mapping=None, outline_scale=1.,
         samples=32, resolution=960, eye_opacity=None, brow_opacity=None, mode='GAME_JSON',
         stage_preset=None, aspect_ratio=None, light_preset=None, floor_collider=None,
-        stage_options=None):
+        stage_options=None, *, target_scene=None, use_shared_mapping=True):
     mode = 'PMX_STYLIZED' if mode == 'PMX_STYLIZED' else 'GAME_JSON'
     if not .05<=float(outline_scale)<=5 or not 1<=int(samples)<=1024 or not 128<=int(resolution)<=4096:
         raise RuntimeError('描边/采样/分辨率超出安全范围')
@@ -570,51 +759,99 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
     # Reject their ambiguous/legacy inputs before creating any rollback file.
     transaction.material_save_state()
     _,rig,root,arm,meshes=mmd_adapter.selected(context)
+    joining = target_scene is not None
+    members = ()
+    if joining:
+        if not compositor_post.is_comp_v5():
+            raise RuntimeError('多人合拍需要 Blender 5.3 的原生合成器')
+        if 'zzz_run' in root:
+            if root.get('zzz_member_detached_from') == target_scene.get(characters.SCENE_ID) and root.get('zzz_member_detached_from'):
+                return rejoin_character(context, target_scene, root, output_dir)
+            member = characters.resolve_root(target_scene, root)
+            data = json.loads(member.root['zzz_run'])
+            render_layer = target_scene.view_layers.get('ViewLayer')
+            if render_layer is None:
+                raise RuntimeError('目标渲染场景缺少主视图层 ViewLayer')
+            with context.temp_override(scene=target_scene, view_layer=render_layer):
+                _validate_member(context, root, data)
+            return {'status': 'already_configured_noop', 'owner': member.owner,
+                    'output': data['output'], 'image': None, 'checkpoint': {'path': root.get('zzz_checkpoint', '')}}
+        if 'zzz_run' in root or root.get('zzz_phase') or root.mmd_root.is_built:
+            raise RuntimeError('加入需要未配置且未构建物理的原生 MMD 根')
+        members = characters.list_characters(target_scene)
+        if not members or len(members) >= 3 or any(member.error for member in members):
+            raise RuntimeError('目标必须是有效渲染场景，最多支持三名角色')
+        render_layer = target_scene.view_layers.get('ViewLayer')
+        if render_layer is None:
+            raise RuntimeError('目标渲染场景缺少主视图层 ViewLayer')
+        with context.temp_override(scene=target_scene, view_layer=render_layer):
+            for member in members:
+                _validate_member(context, member.root, json.loads(member.root['zzz_run']))
+        if (context.scene.render.fps, context.scene.render.fps_base) != (
+                target_scene.render.fps, target_scene.render.fps_base):
+            raise RuntimeError('源与目标场景时基不同，请先核对动作时基')
+        world = target_scene.rigidbody_world
+        if world is not None and (world.enabled or world.point_cache.is_baked):
+            raise RuntimeError('目标刚体世界正在求值或已烘焙，请先从独立副本加入角色')
     if 'zzz_run' in root:
         data,parts,rig,arm=_existing(context,root,resource_dir,outline_scale,mode=mode)
         if mapping is not None and _mapping_digest(mapping)!=_mapping_digest(data['mapping']):
             raise RuntimeError('配置已改变，请文件回退后重新配置')
         if eye_opacity is not None or brow_opacity is not None:
             comp_tree = queries.scene_compositor_tree(context.scene)
-            et_node = comp_tree.nodes.get('ZZZ_EyeThrough') if comp_tree else None
+            et_node = comp_tree.nodes.get(characters.eye_node_name(context.scene, data['owner'])) if comp_tree else None
             if et_node is not None:
                 if eye_opacity is not None and 'EyeOpacity' in et_node.inputs:
                     et_node.inputs['EyeOpacity'].default_value = float(eye_opacity)
                 if brow_opacity is not None and 'BrowOpacity' in et_node.inputs:
                     et_node.inputs['BrowOpacity'].default_value = float(brow_opacity)
                 comp_tree.update_tag()
+        preset_key = (stage_options or {}).get('render_preset')
+        if preset_key in {'PREVIEW', 'DANCE_60FPS'}:
+            samples = context.scene.eevee.taa_render_samples
+            resolution = None
         image=_render_checked(context.scene,root,data['output'],samples,resolution,aspect_ratio=aspect_ratio) if render else None
         return {'status':'already_configured_noop','owner':data['owner'],'output':data['output'],'image':image,'checkpoint':{'path':root.get('zzz_checkpoint','')}}
     if root.get('zzz_phase'):raise RuntimeError('此前配置未完成，请使用完整文件回退点')
-    _progress(context,3,'扫描材质与资源')
-    plan=scan(context,resource_dir,mode=mode)
-    # Only resource-level problems block. Slots without proof keep their native MMD
-    # material (reported), they never stop the character from being configured.
-    fatal=[e for e in plan.get('errors',[]) if e not in set(plan.get('slot_errors',[]))]
-    if fatal:
-        raise RuntimeError('资源关联尚未完成：\n'+'\n'.join(fatal))
-    rows=_mapping(plan,mapping)
-    _preflight_meshes(context,root,arm,meshes)
-    keep_runs,archives=_disk_policy(context)
-    owner,output=transaction.new_run(output_dir)
-    pruned=transaction.prune_runs(output.parent,keep_runs,_live_checkpoints())
-    dependencies.invalidate_image_cache()
-    chrome_hsv=_chrome_hsv(context)
-    from .shader import toon_build_npr53 as _npr53
-    _npr53.CHROME_HSV=chrome_hsv
-    report={'version':VERSION,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'profile':'universal-no-character-profile',
-            'warnings':plan.get('warnings',[]),'plan':copy.deepcopy(rows),
-            'limits':['Common game JSON/material-domain reconstruction, not exact game-shader reproduction','Native material separation verified by exact original-index provenance; original Material IDs retained',
-                      'Missing required resources or unresolved material identities block configuration; inferred and optional unresolved bindings are reported','Native physics is separate, not baked or collision-free certified',
-                      'Source/render scenes share model IDs; file checkpoint is authoritative']}
-    report['disk']={'output':str(output),'keep_runs':keep_runs,'rollback_archives':archives,
-                    'pruned':pruned}
-    _progress(context,20,'保存配置前回退文件')
-    cp=(transaction.checkpoint(output/'00_配置前完整回退.blend') if archives!='NONE'
-        else {'path':'','label':'before_prepare','skipped':'回退点存档已设为“不保存”'})
-    report['checkpoint']=cp
-    source_scene=context.scene;_set_checkpoint(context,root,cp['path']);saved=False
     try:
+        _progress(context,3,'扫描材质与资源')
+        plan=scan(context,resource_dir,mode=mode,use_shared_mapping=use_shared_mapping)
+        # Only resource-level problems block. Slots without proof keep their native MMD
+        # material (reported), they never stop the character from being configured.
+        fatal=[e for e in plan.get('errors',[]) if e not in set(plan.get('slot_errors',[]))]
+        if fatal:
+            raise RuntimeError('资源关联尚未完成：\n'+'\n'.join(fatal))
+        rows=_mapping(plan,mapping)
+        _preflight_meshes(context,root,arm,meshes)
+        keep_runs,archives=_disk_policy(context)
+        if joining and archives == 'NONE':
+            raise RuntimeError('加入角色需要独立回退副本，请先启用此次回退点存档')
+        owner,output=transaction.new_run(output_dir)
+        dependencies.invalidate_image_cache()
+        chrome_hsv=_chrome_hsv(context)
+        from .shader import toon_build_npr53 as _npr53
+        previous_chrome_hsv = _npr53.CHROME_HSV
+        report={'version':VERSION,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'profile':'universal-no-character-profile',
+                'warnings':plan.get('warnings',[]),'plan':copy.deepcopy(rows),
+                'limits':['Common game JSON/material-domain reconstruction, not exact game-shader reproduction','Native material separation verified by exact original-index provenance; original Material IDs retained',
+                          'Missing required resources or unresolved material identities block configuration; inferred and optional unresolved bindings are reported','Native physics is separate, not baked or collision-free certified',
+                          'Source/render scenes share model IDs; file checkpoint is authoritative']}
+        report['disk']={'output':str(output),'keep_runs':keep_runs,'rollback_archives':archives,
+                        'pruned':[]}
+        _progress(context,20,'保存配置前回退文件')
+        cp=(transaction.checkpoint(output/'00_配置前完整回退.blend') if archives!='NONE'
+            else {'path':'','label':'before_prepare','skipped':'回退点存档已设为“不保存”'})
+        report['checkpoint']=cp
+        source_scene=context.scene
+        _set_checkpoint(context,root,cp['path'],scene=target_scene if joining else source_scene)
+        if joining and target_scene != source_scene:
+            _set_checkpoint(context,root,cp['path'],scene=source_scene)
+        saved=False
+    except Exception:
+        _progress_end(context)
+        raise
+    try:
+        _npr53.CHROME_HSV = chrome_hsv
         # Native MMD material separation clears globally unused Mesh IDs. Do not
         # build a renderer depsgraph before that native cleanup has completed.
         print('ZZZ_STAGE native_separation_before_template', flush=True)
@@ -625,28 +862,33 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         module, _ = mmd_adapter.native()
         FnMaterial = __import__('importlib').import_module(module.__name__+'.core.material').FnMaterial
         id_initializations = []
+        initialized_by_ptr = {}
         for material in source_materials:
             previous_id = int(material.mmd_material.material_id)
             assigned_id = FnMaterial(material).material_id
             if assigned_id != previous_id:
-                id_initializations.append({'material':material.name,'before':previous_id,'after':assigned_id})
+                rec = {'material':material.name,'before':previous_id,'after':assigned_id}
+                id_initializations.append(rec)
+                initialized_by_ptr[material.as_pointer()] = rec
         report['native_material_id_initializations'] = id_initializations
         # Mirror only IDs initialized by the native API into matching modern
         # targets. This is an explicit, reported ID initialization, not a legacy
         # pointer repair; save-pre preflight already rejected conflicting input.
-        initialized={x['material']:x for x in id_initializations}
         for target_root in bpy.data.objects:
             if getattr(target_root,'mmd_type',None)!='ROOT':continue
             for morph in target_root.mmd_root.material_morphs:
                 for offset in morph.data:
                     material=offset.material_data
-                    if material and material.name in initialized:
-                        record=initialized[material.name]
+                    if material and material.as_pointer() in initialized_by_ptr:
+                        record=initialized_by_ptr[material.as_pointer()]
                         if int(offset.material_id)!=record['before']:
                             raise RuntimeError('原生ID初始化后的Morph数值目标冲突；请使用00回退点')
                         offset.material_id=record['after']
         transaction.material_save_state()
-        _phase(source_scene,root,'preparing')
+        if joining:
+            root['zzz_phase'] = 'preparing'
+        else:
+            _phase(source_scene, root, 'preparing')
         _progress(context,25,'按材质原生拆分网格')
         parts,prep=mmd_adapter.prepare_universal(context,rig,root,arm,meshes,owner)
         report['prepare']=prep
@@ -658,132 +900,194 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                                         if archives=='FULL' else {'path':'','label':'before_prepare','skipped':True})
         print('ZZZ_STAGE native_separation_verified_checkpoint_saved', flush=True)
         _progress(context,50,'创建渲染场景')
-        scene,groups,keep,cols,controls=renderer.build(context,owner,eye_opacity=eye_opacity,brow_opacity=brow_opacity)
-        print('ZZZ_STAGE renderer_appended_after_native_cleanup', flush=True)
-        if context.window:
-            context.window.scene=scene;context.window.view_layer=scene.view_layers['ViewLayer']
-        report['physics']=renderer.attach_model(context,scene,rig,parts,rows,cols,controls,owner,source_scene)
-        row_by_slot={int(r['slot']):r for r in rows}
-        face_parts=[ob for ob in parts.values() if row_by_slot[int(ob['zzz_source_slot'])]['role']=='face']
-        report['head']=renderer.head_frame(context,arm,keep,controls,owner,face_parts=(face_parts if mode=='PMX_STYLIZED' else None))
-        eye_parts = [ob for ob in parts.values()
-                     if row_by_slot[int(ob['zzz_source_slot'])]['role'] == 'eye'
-                     and not ob.hide_render]
-        report['head']['viewport_eye_preview'] = viewport_preview.configure_eye_attributes(
-            groups['LightHead'], scene, keep, eye_parts)
-        model_scale=renderer.estimate_model_scale(parts) if mode=='PMX_STYLIZED' else 1.0
-        compositor = queries.scene_compositor_tree(scene)
-        eye_mix = compositor.nodes.get('ZZZ_EyeThrough') if compositor else None
-        if eye_mix is not None and 'EyeDistance' in eye_mix.inputs:
-            eye_mix.inputs['EyeDistance'].default_value = max(.005, min(5.0, .20 * model_scale))
-        face_uv_anchor = plan.get('face_uv_anchor')
-        if face_uv_anchor is None and mode == 'GAME_JSON':
-            math_slots = {
-                int(r['slot']) for r in rows
-                if not r.get('keep_original') and (
-                    r.get('math_face_sdf') or (r['role'] == 'face' and r.get('face_sdf_source') == 'MATH_SDF')
-                )
-            }
-            if math_slots:
-                try:
-                    face_ptrs = {source_materials[s].as_pointer() for s in math_slots if 0 <= s < len(source_materials)}
-                    face_uv_anchor = pmx_classify.detect_face_uv_anchor(list(parts.values()), face_ptrs)
-                except Exception:
-                    import logging
-                    logging.getLogger(__name__).warning('face_uv_anchor 二次检测失败，回退默认落区', exc_info=True)
-                    face_uv_anchor = None
-        _progress(context,60,'构建游戏材质与描边')
-        _src_ui = getattr(source_scene, 'zzz_toon', None)
-        _skin_smooth = bool(getattr(_src_ui, 'skin_smooth', False)) if _src_ui is not None else False
-        _skin_smooth_strength = float(getattr(_src_ui, 'skin_smooth_strength', 0.65)) if _src_ui is not None else 0.65
-        _viewport_eye = bool(getattr(_src_ui, 'viewport_eye_preview', False)) if _src_ui is not None else False
-        _fast_preview = bool(getattr(_src_ui, 'fast_preview', False)) if _src_ui is not None else False
-        report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'],skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
-        if all(hasattr(bpy.types, node) for node in _npr53.NPR53_REQUIRED_NODES):
-            eligible_hair = []
-            for ob in parts.values():
-                row = row_by_slot[int(ob['zzz_source_slot'])]
-                if row['role'] == 'hair' and not ob.hide_render and not application.is_transparent(row):
-                    eligible_hair.append(ob)
-            report['fringe'] = hair_shadow.configure(face_parts, eligible_hair, keep, owner, scene, model_scale)
-        if mode == 'GAME_JSON':
-            from .scene.look_profiles import material_cores
-
-            radius = renderer.estimate_head_sphere(face_parts, keep, model_scale)
-            for _, material, core in material_cores(scene):
-                painted = core.inputs.get('Painted Hair')
-                if material.get('preview_role') == 'hair' and painted is not None and painted.is_linked:
-                    core.inputs['Head Sphere'].default_value = radius
-            report['head']['hair_radius'] = radius
-        # 核心组可能被复用，模块常量此时不生效；构建后就地改写镀铬 HSV 节点。
-        from .shader import toon_surface as _toon_surface
-        _toon_surface.apply_chrome_hsv(*chrome_hsv)
-        if validation.skeleton(arm)!=prep['skeleton'] or validation.mesh_state(parts)!=prep['mesh']:
-            raise RuntimeError('渲染挂接意外改变原骨架/网格/UV/权重/形态键，请文件回退')
-        _progress(context,72,'自动取景')
-        report['framing']=renderer.fit_camera(context,scene,keep['Camera'],parts,resolution,aspect_ratio=aspect_ratio)
-        mmd_adapter.show_complete_rig(root,arm);mmd_adapter.select_root(context,root)
-        # Retention is deliberately broader than current-render admission: hidden
-        # MME parts and disconnected native sources stay portable when valid.
-        report['retained_images']=dependencies.pack_retained_images(parts)
-        if validation.digest(validation.material_targets(root)) != material_targets:
-            raise RuntimeError('着色挂接意外改变原生材质Morph目标，请文件回退')
-        _progress(context,80,'校验网格/材质/着色未被改动')
-        report['gate']=validation.scene_gate(scene,parts,groups,keep,cols,root,arm)
-        data={'version':VERSION,'mode':mode,'mesh_guard_schema':validation.MESH_GUARD_SCHEMA,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'scene':scene.name,'resource_dir':plan['resource_dir'],
-              'resource_hashes':used_hashes,'retained_images':report['retained_images'],'outline_scale':float(outline_scale),'mapping':rows,
-              'skeleton':prep['skeleton'],'mesh':prep['mesh'],'shader':validation.shader_state(parts),
-               'material_targets':material_targets,
-              'checkpoint':cp['path'],'chrome_hsv':list(chrome_hsv),'compositor':validation.digest(validation.graph_state(queries.scene_compositor_tree(scene))),
-              'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
-        root['zzz_run']=json.dumps(data,ensure_ascii=False);scene['zzz_run']=root['zzz_run']
-        src_settings = getattr(source_scene, 'zzz_toon', None)
-        src_show_overlays = getattr(src_settings, 'show_unproven_overlays', None) if src_settings is not None else None
-        _set_checkpoint(context,root,cp['path']);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays,skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength,viewport_eye_preview=_viewport_eye,fast_preview=_fast_preview)
-        stage_opts = dict(stage_options or {})
-        if stage_preset is not None or floor_collider is not None:
-            chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET
-            if chosen_stage != 'NONE' or floor_collider:
-                report['stage'] = stage.apply_stage(
-                    context, scene, chosen_stage,
-                    stage_color=stage_opts.get('stage_color'),
-                    accent_color=stage_opts.get('stage_accent_color'),
-                    shadow_strength=stage_opts.get('stage_shadow_strength'),
-                    floor_collider=floor_collider,
-                )
-        if light_preset is not None and light_preset != stage_presets.DEFAULT_LIGHT_PRESET:
-            report['light_mood'] = stage.apply_light_preset(scene, light_preset)
-        framing_req = stage_opts.get('framing_preset')
-        lens_req = stage_opts.get('camera_lens')
-        if (framing_req and framing_req != stage_presets.DEFAULT_FRAMING_PRESET) or stage_opts.get('dof_enabled') or (lens_req is not None and abs(float(lens_req) - 50.0) > 1e-3):
-            report['framing'] = stage.apply_camera_framing(
-                context, scene,
-                framing=framing_req,
-                aspect_ratio=aspect_ratio,
-                lens=lens_req,
-                dof_enabled=stage_opts.get('dof_enabled'),
-                dof_fstop=stage_opts.get('dof_fstop'),
-                vmd_camera_yield=bool(stage_opts.get('vmd_camera_yield', False)),
-            )
-        rp_req = stage_opts.get('render_preset')
-        eff_samples = int(samples)
-        eff_resolution = int(resolution)
-        if rp_req in {'PREVIEW', 'DANCE_60FPS'}:
-            report['render_preset'] = stage.apply_render_preset(
-                scene, rp_req,
-                aspect_ratio=aspect_ratio,
-                video_format=stage_opts.get('video_format', stage_presets.DEFAULT_VIDEO_FORMAT),
-            )
-            eff_samples = int(getattr(scene.eevee, 'taa_render_samples', eff_samples))
-            eff_resolution = max(int(scene.render.resolution_x), int(scene.render.resolution_y))
+        container = None
+        if joining:
+            scene = target_scene
+            sun = stage._current_sun(scene)
+            if sun is None:
+                raise RuntimeError('目标场景主光缺失')
+            groups, keep, cols, controls, container, eye_layer = renderer.build_member(scene, owner, sun)
         else:
-            scene.eevee.taa_render_samples=eff_samples
-        if getattr(scene, 'zzz_toon', None) is not None:
-            from .scene import look_profiles
+            scene,groups,keep,cols,controls=renderer.build(context,owner,eye_opacity=eye_opacity,brow_opacity=brow_opacity)
+            eye_layer = scene.view_layers['Eye']
+        print('ZZZ_STAGE renderer_appended_after_native_cleanup', flush=True)
+        main_layer = scene.view_layers.get('ViewLayer')
+        if main_layer is None:
+            raise RuntimeError('渲染场景缺少主视图层 ViewLayer')
+        if context.window:
+            context.window.scene=scene;context.window.view_layer=main_layer
+        with context.temp_override(scene=scene, view_layer=main_layer):
+            report['physics']=renderer.attach_model(context, scene, rig, parts, rows, cols, controls, owner, source_scene,
+                                                      container=container, eye_layer=eye_layer.name)
+            if not joining:
+                controls, container = renderer.group_initial_member(scene, owner, cols, controls, keep)
+            row_by_slot={int(r['slot']):r for r in rows}
+            face_parts=[ob for ob in parts.values() if row_by_slot[int(ob['zzz_source_slot'])]['role']=='face']
+            report['head']=renderer.head_frame(context,arm,keep,controls,owner,face_parts=(face_parts if mode=='PMX_STYLIZED' else None))
+            eye_parts = [ob for ob in parts.values()
+                         if row_by_slot[int(ob['zzz_source_slot'])]['role'] == 'eye'
+                         and not ob.hide_render]
+            report['head']['viewport_eye_preview'] = viewport_preview.configure_eye_attributes(
+                groups['LightHead'], scene, keep, eye_parts)
+            model_scale=renderer.estimate_model_scale(parts) if mode=='PMX_STYLIZED' else 1.0
+            compositor = queries.scene_compositor_tree(scene)
+            eye_mix = compositor.nodes.get('ZZZ_EyeThrough') if compositor else None
+            if not joining and eye_mix is not None and 'EyeDistance' in eye_mix.inputs:
+                eye_mix.inputs['EyeDistance'].default_value = max(.005, min(5.0, .20 * model_scale))
+            face_uv_anchor = plan.get('face_uv_anchor')
+            if face_uv_anchor is None and mode == 'GAME_JSON':
+                math_slots = {
+                    int(r['slot']) for r in rows
+                    if not r.get('keep_original') and (
+                        r.get('math_face_sdf') or (r['role'] == 'face' and r.get('face_sdf_source') == 'MATH_SDF')
+                    )
+                }
+                if math_slots:
+                    try:
+                        face_ptrs = {source_materials[s].as_pointer() for s in math_slots if 0 <= s < len(source_materials)}
+                        face_uv_anchor = pmx_classify.detect_face_uv_anchor(list(parts.values()), face_ptrs)
+                    except Exception:
+                        import logging
+                        logging.getLogger(__name__).warning('face_uv_anchor 二次检测失败，回退默认落区', exc_info=True)
+                        face_uv_anchor = None
+            _progress(context,60,'构建游戏材质与描边')
+            _src_ui = getattr(source_scene, 'zzz_toon', None)
+            _skin_smooth = bool(getattr(_src_ui, 'skin_smooth', False)) if _src_ui is not None else False
+            _skin_smooth_strength = float(getattr(_src_ui, 'skin_smooth_strength', 0.65)) if _src_ui is not None else 0.65
+            _viewport_eye = bool(getattr(_src_ui, 'viewport_eye_preview', False)) if _src_ui is not None else False
+            _fast_preview = bool(getattr(_src_ui, 'fast_preview', False)) if _src_ui is not None else False
+            report['materials'],used_hashes=_apply(parts,source_materials,rows,groups,plan['resource_dir'],owner,outline_scale,root,mode=mode,face_uv_anchor=face_uv_anchor,model_scale=model_scale,camera=keep['Camera'],skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength)
+            if all(hasattr(bpy.types, node) for node in _npr53.NPR53_REQUIRED_NODES):
+                eligible_hair = []
+                for ob in parts.values():
+                    row = row_by_slot[int(ob['zzz_source_slot'])]
+                    if row['role'] == 'hair' and not ob.hide_render and not application.is_transparent(row):
+                        eligible_hair.append(ob)
+                report['fringe'] = hair_shadow.configure(face_parts, eligible_hair, keep, owner, scene, model_scale, holder=root if joining else None)
+            if mode == 'GAME_JSON':
+                from .scene.look_profiles import material_cores
 
-            look_profiles.save(scene, '__auto__')
-        scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
-        _phase(scene,root,'configured_saved');report['artifact']=_save_new(output/'仿ZZZ渲染_通用配置.blend');saved=True
+                radius = renderer.estimate_head_sphere(face_parts, keep, model_scale)
+                for _, material, core in material_cores(scene, owner):
+                    painted = core.inputs.get('Painted Hair')
+                    if material.get('preview_role') == 'hair' and painted is not None and painted.is_linked:
+                        core.inputs['Head Sphere'].default_value = radius
+                report['head']['hair_radius'] = radius
+            if validation.skeleton(arm)!=prep['skeleton'] or validation.mesh_state(parts)!=prep['mesh']:
+                raise RuntimeError('渲染挂接意外改变原骨架/网格/UV/权重/形态键，请文件回退')
+            if compositor_post.is_comp_v5():
+                if joining:
+                    original = members[0]
+                    original_run = json.loads(original.root['zzz_run'])
+                    if original_run['version'] != VERSION and not original.root.get('zzz_member_shader'):
+                        old_parts = characters.slot_parts(scene, original.owner)
+                        renderer_rim.install_member_aovs(old_parts, original.owner)
+                        renderer_rim.bind_member_eye(scene, original.owner, scene.view_layers['Eye'])
+                        original.root['zzz_member_shader'] = validation.shader_state(old_parts)
+                renderer_rim.install_member_aovs(parts, owner)
+                eye_mix = renderer_rim.bind_member_eye(
+                    scene, owner, eye_layer, previous_owner=members[-1].owner if joining else None,
+                    eye_opacity=eye_opacity, brow_opacity=brow_opacity)
+                eye_mix.inputs['EyeDistance'].default_value = max(.005, min(5.0, .20 * model_scale))
+            if not joining:
+                _progress(context,72,'自动取景')
+                report['framing']=renderer.fit_camera(context,scene,keep['Camera'],parts,resolution,aspect_ratio=aspect_ratio)
+            mmd_adapter.show_complete_rig(root,arm);mmd_adapter.select_root(context,root)
+            # Retention is deliberately broader than current-render admission: hidden
+            # MME parts and disconnected native sources stay portable when valid.
+            report['retained_images']=dependencies.pack_retained_images(parts)
+            if validation.digest(validation.material_targets(root)) != material_targets:
+                raise RuntimeError('着色挂接意外改变原生材质Morph目标，请文件回退')
+            _progress(context,80,'校验网格/材质/着色未被改动')
+            report['gate']=validation.scene_gate(scene,parts,groups,keep,cols,root,arm,eye_layer=eye_layer.name)
+            data={'version':VERSION,'mode':mode,'mesh_guard_schema':validation.MESH_GUARD_SCHEMA,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'scene':scene.name,'resource_dir':plan['resource_dir'],
+                  'resource_hashes':used_hashes,'retained_images':report['retained_images'],'outline_scale':float(outline_scale),'mapping':rows,
+                  'skeleton':prep['skeleton'],'mesh':prep['mesh'],'shader':validation.shader_state(parts),
+                   'material_targets':material_targets,
+                  'checkpoint':cp['path'],'chrome_hsv':list(chrome_hsv),'compositor':validation.digest(validation.graph_state(queries.scene_compositor_tree(scene))),
+                  'groups':{k:v.name for k,v in groups.items()},'keep':{k:v.name for k,v in keep.items()},'collections':{k:v.name for k,v in cols.items()}}
+            data['eye_layer'] = eye_layer.name
+            if container is not None:
+                data['member_collection'] = container.name
+                root['zzz_member_collection'] = container
+            root['zzz_run'] = json.dumps(data, ensure_ascii=False)
+            if joining:
+                scene['zzz_compositor_digest'] = data['compositor']
+                _set_checkpoint(context, root, cp['path'], scene=scene)
+                eff_samples, eff_resolution = scene.eevee.taa_render_samples, None
+                for member in members:
+                    _validate_member(context, member.root, json.loads(member.root['zzz_run']))
+            else:
+                scene['zzz_run'] = root['zzz_run']
+                src_settings = getattr(source_scene, 'zzz_toon', None)
+                src_show_overlays = getattr(src_settings, 'show_unproven_overlays', None) if src_settings is not None else None
+                _set_checkpoint(context,root,cp['path'],scene=scene);_inherit_ui(scene,root,rows,plan['resource_dir'],output.parent,outline_scale,samples,resolution,eye_opacity=eye_opacity,brow_opacity=brow_opacity,mode=mode,stage_preset=stage_preset,aspect_ratio=aspect_ratio,light_preset=light_preset,floor_collider=floor_collider,stage_options=stage_options,chrome_hsv=chrome_hsv,show_unproven_overlays=src_show_overlays,skin_smooth=_skin_smooth,skin_smooth_strength=_skin_smooth_strength,viewport_eye_preview=_viewport_eye,fast_preview=_fast_preview)
+                stage_opts = dict(stage_options or {})
+                if stage_preset is not None or floor_collider is not None:
+                    chosen_stage = stage_preset or stage_presets.DEFAULT_STAGE_PRESET
+                    if chosen_stage != 'NONE' or floor_collider:
+                        report['stage'] = stage.apply_stage(
+                            context, scene, chosen_stage,
+                            stage_color=stage_opts.get('stage_color'),
+                            accent_color=stage_opts.get('stage_accent_color'),
+                            shadow_strength=stage_opts.get('stage_shadow_strength'),
+                            floor_collider=floor_collider,
+                        )
+                if light_preset is not None and light_preset != stage_presets.DEFAULT_LIGHT_PRESET:
+                    report['light_mood'] = stage.apply_light_preset(scene, light_preset)
+                framing_req = stage_opts.get('framing_preset')
+                lens_req = stage_opts.get('camera_lens')
+                if (framing_req and framing_req != stage_presets.DEFAULT_FRAMING_PRESET) or stage_opts.get('dof_enabled') or (lens_req is not None and abs(float(lens_req) - 50.0) > 1e-3):
+                    report['framing'] = stage.apply_camera_framing(
+                        context, scene,
+                        framing=framing_req,
+                        aspect_ratio=aspect_ratio,
+                        lens=lens_req,
+                        dof_enabled=stage_opts.get('dof_enabled'),
+                        dof_fstop=stage_opts.get('dof_fstop'),
+                        vmd_camera_yield=bool(stage_opts.get('vmd_camera_yield', False)),
+                    )
+                rp_req = stage_opts.get('render_preset')
+                eff_samples = int(samples)
+                eff_resolution = int(resolution)
+                if rp_req in {'PREVIEW', 'DANCE_60FPS'}:
+                    report['render_preset'] = stage.apply_render_preset(
+                        scene, rp_req,
+                        aspect_ratio=aspect_ratio,
+                        video_format=stage_opts.get('video_format', stage_presets.DEFAULT_VIDEO_FORMAT),
+                    )
+                    eff_samples = int(getattr(scene.eevee, 'taa_render_samples', eff_samples))
+                    eff_resolution = None
+                else:
+                    scene.eevee.taa_render_samples=eff_samples
+                inherited_cam = _inherit_source_vmd_camera_and_range(source_scene, scene)
+                if inherited_cam:
+                    report['inherited_vmd_camera'] = inherited_cam
+                scene.render.filepath=str(output/'仿ZZZ渲染_正面.png')
+            if joining:
+                root['zzz_phase'] = 'configured_saved'
+            else:
+                _phase(scene, root, 'configured_saved')
+            new_member = characters.Character(owner, root, owner, 1)
+            characters.commit_members(scene, (*members, new_member), active=owner)
+            renderer.sync_eye_layer(scene)
+            if joining:
+                from .scene import look_profiles
+
+                look_profiles.save(scene, '__auto__', owner=owner)
+                if hasattr(scene, 'zzz_toon'):
+                    scene.zzz_toon.look_categories = {'material'}
+                    sync_member_ui(scene, new_member)
+            elif getattr(scene, 'zzz_toon', None) is not None:
+                from .scene import look_profiles
+
+                look_profiles.save(scene, '__auto__', owner=owner)
+        report['artifact'] = _save_new(output/'仿ZZZ渲染_通用配置.blend')
+        saved = True
+        try:
+            report['disk']['pruned'] = transaction.prune_runs(output.parent, keep_runs, _live_checkpoints())
+        except OSError as exc:
+            report['warnings'].append('清理旧输出失败：' + str(exc))
         report['mapping']=rows;report['status']='pass_configured';transaction.write_json(output/'配置验证报告.json',report)
         if render:_progress(context,92,'渲染中')
         report['image']=_render_checked(scene,root,output,eff_samples,eff_resolution,aspect_ratio=aspect_ratio) if render else None
@@ -791,20 +1095,186 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         return report
     except Exception as exc:
         if not saved:
-            _phase(context.scene,root,'configuration_failed')
+            if joining:
+                root['zzz_phase'] = 'configuration_failed'
+            else:
+                _phase(context.scene,root,'configuration_failed')
+                if source_scene != context.scene:
+                    source_scene['zzz_phase'] = 'configuration_failed'
             if context.window and context.scene != source_scene:
                 try:
                     context.window.scene = source_scene
                 except ReferenceError:
                     pass
         report.update(status='render_failed_config_saved' if saved else 'failed_use_file_checkpoint',error=str(exc),traceback=__import__('traceback').format_exc(),rollback_path=cp['path'])
-        transaction.write_json(output/'配置失败_请文件回退.json',report)
+        _safe_write_json(output/'配置失败_请文件回退.json',report)
         raise RuntimeError(str(exc)+'\n完整回退文件: '+cp['path']) from exc
     finally:
+        _npr53.CHROME_HSV = previous_chrome_hsv
         _progress_end(context)
 
 
+def remove_character(context, char_id, output_dir=''):
+    """Detach a joined render member while retaining the native MMD source and private data."""
+    scene = context.scene
+    member = characters.resolve_character(scene, char_id)
+    others = tuple(other for other in characters.list_characters(scene) if other.char_id != char_id)
+    if not others:
+        raise RuntimeError('渲染场景至少需保留一名角色，不能移出最后一名成员')
+    data = json.loads(member.root['zzz_run'])
+    name = data.get('member_collection')
+    container = member.root.get('zzz_member_collection')
+    if container is None and name:
+        container = scene.collection.children.get(name)
+    if container is not None and scene.collection.children.get(container.name) != container:
+        container = None
+    if container is None or container.get('zzz_owner') != member.owner:
+        raise RuntimeError('该成员含原始场景控制器，当前无法单独移出')
+    if any(container in list(other.collection.children_recursive) for other in bpy.data.scenes if other != scene):
+        raise RuntimeError('角色渲染集合被其它场景共用')
+    if scene.get('zzz_range_scaled'):
+        raise RuntimeError('请先还原当前场景的倍帧批次，再移出角色')
+    world = scene.rigidbody_world
+    if world is not None and (world.enabled or world.point_cache.is_baked):
+        raise RuntimeError('刚体世界仍在运行或已烘焙，请先从副本处理物理')
+    for one in (*others, member):
+        if one.error:
+            raise RuntimeError(one.error)
+        _validate_member(context, one.root, json.loads(one.root['zzz_run']))
+    layer = scene.view_layers.get(data.get('eye_layer'))
+    if layer is None:
+        raise RuntimeError('角色专属眼层缺失')
+    _, output = transaction.new_run(output_dir)
+    cp = transaction.checkpoint(output / '00_移出前完整回退.blend', label='before_member_removal')
+    try:
+        eye = queries.scene_compositor_tree(scene).nodes[characters.eye_node_name(scene, member.owner)]
+        member.root['zzz_detached_eye_values'] = json.dumps({
+            name: eye.inputs[name].default_value for name in validation.editable_inputs_spec(eye.node_tree)
+            if eye.inputs.get(name) is not None and not eye.inputs[name].is_linked
+        })
+        renderer_rim.unbind_member_eye(scene, member.owner, layer)
+        if world is not None:
+            objects = set(container.all_objects)
+            for col in (world.collection, world.constraints):
+                if col is not None:
+                    for obj in list(col.objects):
+                        if obj in objects:
+                            col.objects.unlink(obj)
+        container.use_fake_user = True
+        scene.collection.children.unlink(container)
+        scene['zzz_compositor_digest'] = validation.digest(validation.graph_state(queries.scene_compositor_tree(scene)))
+        if member.owner == scene.get('zzz_owner'):
+            if 'zzz_fringe_raster' in scene:
+                member.root['zzz_fringe_raster'] = scene['zzz_fringe_raster']
+                del scene['zzz_fringe_raster']
+            if 'zzz_look_profiles' in scene:
+                member.root['zzz_look_profiles'] = scene['zzz_look_profiles']
+                del scene['zzz_look_profiles']
+        member.root['zzz_member_detached_from'] = scene[characters.SCENE_ID]
+        member.root['zzz_detached_revision'] = member.revision
+        _set_checkpoint(context, member.root, cp['path'], scene=scene)
+        active = scene.get(characters.ACTIVE)
+        characters.commit_members(scene, others, active=active if active != char_id else None)
+        renderer.sync_eye_layer(scene)
+        render_layer = scene.view_layers.get('ViewLayer')
+        with context.temp_override(scene=scene, view_layer=render_layer):
+            for other in others:
+                _validate_member(context, other.root, json.loads(other.root['zzz_run']))
+        report = {'status': 'member_removed', 'output': str(output), 'char_id': char_id,
+                  'checkpoint': cp, 'artifact': _save_new(output / '仿ZZZ渲染_移出角色.blend')}
+        transaction.write_json(output / '移出角色报告.json', report)
+        return report
+    except Exception as exc:
+        _safe_write_json(output / '移出失败_请文件回退.json', {'error': str(exc), 'checkpoint': cp})
+        raise RuntimeError(f'{exc}\n完整回退文件: {cp["path"]}') from exc
+
+
+def rejoin_character(context, scene, root, output_dir=''):
+    """Relink the exact detached, guarded rig without creating new native slots."""
+    current = characters.list_characters(scene)
+    if (not current or len(current) >= 3 or any(member.error for member in current)
+            or root.get('zzz_member_detached_from') != scene.get(characters.SCENE_ID)):
+        raise RuntimeError('目标场景当前无法恢复此角色')
+    data = json.loads(root['zzz_run'])
+    owner = data['owner']
+    container = root.get('zzz_member_collection') or bpy.data.collections.get(data.get('member_collection', ''))
+    if (container is None or container.get('zzz_owner') != owner
+            or any(container in list(other.collection.children_recursive) for other in bpy.data.scenes)):
+        raise RuntimeError('保留的角色集合缺失或仍链接在其他场景')
+    if root.mmd_root.is_built or scene.get('zzz_range_scaled'):
+        raise RuntimeError('构建物理或倍帧后，须先还原至可安全恢复角色的工程状态')
+    world = scene.rigidbody_world
+    if world is not None and (world.enabled or world.point_cache.is_baked):
+        raise RuntimeError('目标场景的物理仍在运行或已烘焙')
+    if not validation.configured_graph_matches(scene, authored=True):
+        raise RuntimeError('目标场景校验失败')
+    eye_values = json.loads(root.get('zzz_detached_eye_values', '{}'))
+    groups, keep, cols = _dependencies(data)
+    _, output = transaction.new_run(output_dir)
+    cp = transaction.checkpoint(output / '00_恢复成员前回退.blend', label='before_member_rejoin')
+    previous_scene = context.scene
+    render_layer = scene.view_layers.get('ViewLayer')
+    if render_layer is None:
+        raise RuntimeError('目标渲染场景缺少主视图层 ViewLayer')
+    try:
+        scene.collection.children.link(container)
+        if context.window:
+            context.window.scene = scene
+            context.window.view_layer = render_layer
+        with context.temp_override(scene=scene, view_layer=render_layer):
+            _, model = mmd_adapter.native()
+            rig = model(root)
+            if world is not None:
+                if world.collection is None:
+                    rbcol = bpy.data.collections.new('ZZZ_Bullet刚体_' + owner[:8])
+                    scene.collection.children.link(rbcol)
+                    world.collection = rbcol
+                if world.constraints is None:
+                    jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + owner[:8])
+                    scene.collection.children.link(jtcol)
+                    world.constraints = jtcol
+                for items, collection in ((rig.rigidBodies(), world.collection), (rig.joints(), world.constraints),
+                                          ((ob for ob in rig.temporaryObjects() if ob.rigid_body_constraint), world.constraints)):
+                    for obj in items:
+                        if obj.name not in collection.objects:
+                            collection.objects.link(obj)
+            eye_layer = renderer.member_eye_layer(scene, cols, container, data['eye_layer'])
+            node = renderer_rim.bind_member_eye(scene, owner, eye_layer, previous_owner=current[-1].owner)
+            editable = validation.editable_inputs_spec(node.node_tree)
+            for name, value in eye_values.items():
+                validation._validate_editable_value(name, editable[name], value)
+                node.inputs[name].default_value = value
+            scene['zzz_compositor_digest'] = validation.digest(validation.graph_state(queries.scene_compositor_tree(scene)))
+            if owner == scene.get('zzz_owner'):
+                for key in ('zzz_look_profiles', 'zzz_fringe_raster'):
+                    if key in root:
+                        scene[key] = root[key]
+                        del root[key]
+            new_member = characters.Character(root['zzz_char_id'], root, owner, root.get('zzz_detached_revision', 1))
+            characters.commit_members(scene, (*current, new_member), active=new_member.char_id)
+            renderer.sync_eye_layer(scene)
+            for person in (*current, new_member):
+                _validate_member(context, person.root, json.loads(person.root['zzz_run']))
+            del root['zzz_member_detached_from']
+            _set_checkpoint(context, root, cp['path'], scene=scene)
+            sync_member_ui(scene, new_member)
+            mmd_adapter.select_root(context, root)
+        report = {'status': 'member_rejoined', 'output': str(output), 'owner': owner, 'checkpoint': cp,
+                  'artifact': _save_new(output / '仿ZZZ渲染_恢复角色.blend')}
+        transaction.write_json(output / '恢复角色报告.json', report)
+        return report
+    except Exception as exc:
+        if context.window and previous_scene != scene:
+            context.window.scene = previous_scene
+        _safe_write_json(output / '恢复角色失败.json', {'error': str(exc), 'checkpoint': cp})
+        raise RuntimeError(f'{exc}\n完整回退文件: {cp["path"]}') from exc
+
+
 def build_physics(context, output_dir=None):
+    scene = context.scene
+    members = characters.list_characters(scene)
+    if len(members) > 1:
+        raise RuntimeError('多人场景共用一个刚体世界，请使用「构建全场角色物理」')
     _,rig,root,arm,_=mmd_adapter.selected(context)
     if 'zzz_run' not in root:raise RuntimeError('先完成通用渲染配置，再显式构建已导入的原生MMD物理')
     if root.get('zzz_physics_phase') in {'failed','building'}:raise RuntimeError('此前物理未完成，请打开最新02文件回退点')
@@ -829,3 +1299,87 @@ def build_physics(context, output_dir=None):
         report.update(status='failed_use_latest_checkpoint',error=str(exc),rollback_path=cp['path'])
         transaction.write_json(output/'原生物理构建失败_请打开最新02回退点.json',report)
         raise RuntimeError(str(exc)+'\n物理构建前完整回退: '+cp['path']) from exc
+
+def _preflight_member_physics(scene, root, data):
+    """Lightweight pre-build check; full mesh/shader/scene_gate verification runs once after build."""
+    try:
+        parts = characters.slot_parts(scene, data['owner'])
+    except ValueError as exc:
+        raise RuntimeError(f'{exc}，请使用原回退点') from exc
+    _, model_type = mmd_adapter.native()
+    rig = model_type(root)
+    arm = rig.armature()
+    if arm is None:
+        raise RuntimeError('角色骨架缺失，请使用原回退点')
+    return data, parts, rig, arm
+
+
+def build_scene_physics(context, output_dir=''):
+    """Explicit all-member native physics operation with one full rollback point."""
+    scene = context.scene
+    members = characters.list_characters(scene)
+    if not members or any(member.error for member in members):
+        raise RuntimeError('先完成并校验场景中的所有角色')
+    world = scene.rigidbody_world
+    if world is None or world.point_cache.is_baked:
+        raise RuntimeError('目标缺少刚体世界或已有烘焙，请在可信副本中处理后重试')
+    ready = []
+    for member in members:
+        run = json.loads(member.root['zzz_run'])
+        _, parts, rig, arm = _preflight_member_physics(scene, member.root, run)
+        if member.root.get('zzz_physics_phase') in {'building', 'failed'}:
+            raise RuntimeError(f'{member.label} 物理此前未完成，请使用 02 回退点')
+        if not member.root.mmd_root.is_built:
+            if not list(rig.rigidBodies()) or not list(rig.joints()):
+                raise RuntimeError(f'{member.label} 没有完整的原生刚体和关节')
+            ready.append((member, parts, rig, arm))
+    if not ready:
+        return {'status': 'already_built_noop', 'members': len(members)}
+    if world.enabled:
+        raise RuntimeError('当前已有物理在全场生效，请从未构建的完整副本执行本次操作')
+    _, output = transaction.new_run(output_dir)
+    _progress(context, 5, '保存物理构建前回退文件')
+    cp = transaction.checkpoint(output / '02_全场原生物理构建前.blend', label='before_scene_physics')
+    _set_checkpoint(context, None, cp['path'], scene=scene)
+    if world.collection is None:
+        rbcol = bpy.data.collections.new('ZZZ_Bullet刚体_' + members[0].owner[:8])
+        scene.collection.children.link(rbcol)
+        world.collection = rbcol
+    if world.constraints is None:
+        jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + members[0].owner[:8])
+        scene.collection.children.link(jtcol)
+        world.constraints = jtcol
+    results = []
+    try:
+        total = max(1, len(ready))
+        for idx, (member, parts, rig, arm) in enumerate(ready):
+            _progress(context, 15 + int(60 * idx / total), f'构建原生物理 ({idx + 1}/{total}): {member.label}')
+            root = member.root
+            root['zzz_checkpoint'] = cp['path']
+            root['zzz_physics_phase'] = 'building'
+            result = mmd_adapter.build_physics(context, rig, root, arm, parts, verify_integrity=False)
+            world.enabled = False
+            results.append({'char_id': member.char_id, **result})
+        world.enabled = True
+        _progress(context, 80, '校验骨架、网格与物理完整性')
+        for member in members:
+            _, _, rig, arm = _validate_member(context, member.root, json.loads(member.root['zzz_run']))
+            mmd_adapter.validate_physics(context, rig, member.root, arm)
+        for member in members:
+            member.root['zzz_physics_phase'] = 'built_saved'
+        from .mmd import motion_60fps
+        motion_60fps.clear_inspect_cache()
+        _progress(context, 92, '保存含全场物理的工程')
+        report = {'status': 'scene_physics_built', 'output': str(output), 'checkpoint': cp,
+                  'members': results, 'artifact': _save_new(output / '仿ZZZ渲染_全场物理.blend')}
+        transaction.write_json(output / '全场物理报告.json', report)
+        return report
+    except Exception as exc:
+        world.enabled = False
+        for member, *_ in ready:
+            if member.root.get('zzz_physics_phase') == 'building':
+                member.root['zzz_physics_phase'] = 'failed'
+        _safe_write_json(output / '全场物理失败.json', {'error': str(exc), 'checkpoint': cp, 'members': results})
+        raise RuntimeError(f'{exc}\n全场物理回退文件: {cp["path"]}') from exc
+    finally:
+        _progress_end(context)

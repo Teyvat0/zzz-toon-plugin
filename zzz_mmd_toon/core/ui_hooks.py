@@ -2,6 +2,7 @@
 """workflow 与 ui 之间的单向回调钩子，彻底消除双向循环导入。"""
 
 _POPULATING = [False]
+_POPULATING_DEPTH = [0]
 _POPULATE_HANDLER = [None]
 
 
@@ -10,7 +11,12 @@ def is_populating():
 
 
 def set_populating(flag):
-    _POPULATING[0] = bool(flag)
+    if flag:
+        _POPULATING_DEPTH[0] += 1
+        _POPULATING[0] = True
+    else:
+        _POPULATING_DEPTH[0] = max(0, _POPULATING_DEPTH[0] - 1)
+        _POPULATING[0] = _POPULATING_DEPTH[0] > 0
 
 
 def register_populate(fn):

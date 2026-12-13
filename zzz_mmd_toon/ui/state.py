@@ -12,6 +12,7 @@ from bpy.props import (
     PointerProperty,
     StringProperty,
 )
+from ..core import characters, update_check
 from ..core.constants import is_additive_overlay
 from ..core.ui_hooks import _POPULATING
 from ..mapping import resources, user_mapping
@@ -41,8 +42,14 @@ FACE_SHADE_ITEMS = [
 
 
 def clear_scan(self, context):
+    if _POPULATING[0]:
+        return
     self.rows.clear()
     self.scan_directory = ''
+    self.scan_root = None
+    self.scan_mode = ''
+    self.scan_slots = ''
+    self.unmapped_ack = False
     self.profile_label = ''
     self.status = '材质目录已改变，请扫描，或直接点击一键配置并渲染。'
     self.status_kind = 'info'
@@ -50,27 +57,57 @@ def clear_scan(self, context):
 
 class ZZZ_Preferences(bpy.types.AddonPreferences):
     bl_idname = _ADDON_PACKAGE
+
+    auto_check_updates: BoolProperty(
+        name='启动时自动检查 GitHub 更新',
+        description='打开 Blender 启用插件后后台异步检查最新版（优先 GitHub 原域名，超时自动切换镜像源；离线或失败时静默跳过）',
+        default=True,
+    )
+
     def draw(self, context):
-        self.layout.label(text='渲染场景、着色器、描边与合成器均由插件代码生成，无需另选 .blend。')
-        self.layout.label(text='不含角色模型、骨骼、角色贴图或游戏资源 JSON。')
-        self.layout.label(text='需已启用 MMD Tools；支持 Blender 5.3 原生 NPR 与 Goo 4.4 双后端。')
+        layout = self.layout
+        layout.label(text='渲染场景、着色器、描边与合成器均由插件代码生成，无需另选 .blend。')
+        layout.label(text='不含角色模型、骨骼、角色贴图或游戏资源 JSON。')
+        layout.label(text='需已启用 MMD Tools；面向官方 Blender 5.3 原生 NPR 管线。')
+        box = layout.box()
+        box.prop(self, 'auto_check_updates')
+        row = box.row(align=True)
+        row.operator('zzz_toon.check_update', icon='URL')
+        info = update_check.get_state()
+        if info.get('status') == 'update_available':
+            op = row.operator('wm.url_open', text='前往下载 v' + info['latest'], icon='IMPORT')
+            op.url = info['url']
+        if info.get('message'):
+            box.label(text=info['message'], icon='INFO' if info['status'] != 'error' else 'ERROR')
 
 
+
+
+def remember_mapping(settings):
+    names = {row.slot: row.source_name for row in settings.rows}
+    rows = mapping(settings)
+    scene = settings.id_data
+    if settings.scan_root is not None:
+        settings.scan_root['zzz_mapping_draft'] = json.dumps(user_mapping.encode(rows, names), ensure_ascii=False)
+        return '当前角色'
+    if characters.REGISTRY in scene and scene.get(characters.ACTIVE):
+        member = characters.resolve_character(scene, scene.get(characters.ACTIVE))
+        member.root['zzz_mapping_draft'] = json.dumps(user_mapping.encode(rows, names), ensure_ascii=False)
+        return '当前角色'
+    raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
+    if raw_dir and not settings.no_resource_mode:
+        return user_mapping.save(bpy.path.abspath(raw_dir), rows, names)
+    return ''
 
 
 def _save_cull(self, context):
     if _POPULATING[0]:
         return
     settings = self.id_data.zzz_toon
-    raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
-    if settings.no_resource_mode or not raw_dir:
-        return
     try:
-        names = {r.slot: r.source_name for r in settings.rows}
-        target_dir = bpy.path.abspath(raw_dir)
-        user_mapping.save(target_dir, mapping(settings), names)
-    except Exception as exc:
-        settings.status, settings.status_kind = '材质设置已改，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
+        remember_mapping(settings)
+    except (RuntimeError, OSError, TypeError, ValueError) as exc:
+        settings.status, settings.status_kind = '材质决策保存失败：%s' % exc, 'warn'
 
 
 def _toggle_unproven_overlays(self, context):
@@ -83,9 +120,15 @@ def _toggle_unproven_overlays(self, context):
 def _toggle_keep_original(self, context):
     if _POPULATING[0]:
         return
-    settings = getattr(context.scene, 'zzz_toon', None)
+    scene = getattr(self, 'id_data', None) or getattr(context, 'scene', None)
+    settings = getattr(scene, 'zzz_toon', None) if scene is not None else None
     if settings and settings.no_resource_mode:
         self.backend = 'MMD_ORIGINAL' if self.keep_original else 'PMX_STYLIZED'
+    if settings is not None:
+        try:
+            remember_mapping(settings)
+        except (RuntimeError, OSError, TypeError, ValueError):
+            pass
 
 
 from ..shader.special_surfaces import OPTIONS as SPECIAL_SURFACE_ITEMS
@@ -133,6 +176,10 @@ _CHOICE_NONE = [('', '无可选JSON', '')]
 _CHOICE_CACHE = {}
 
 
+def clear_choice_cache():
+    _CHOICE_CACHE.clear()
+
+
 def _choice_items(self, context):
     scene = getattr(context, 'scene', None) or getattr(self, 'id_data', None)
     settings = getattr(scene, 'zzz_toon', None) if scene is not None else self
@@ -142,7 +189,10 @@ def _choice_items(self, context):
     cached = _CHOICE_CACHE.get(raw)
     if cached is not None:
         return cached
-    choices = json.loads(raw).get('choices') or []
+    try:
+        choices = json.loads(raw).get('choices') or []
+    except (ValueError, TypeError, AttributeError):
+        return _CHOICE_NONE
     items = [(
         c['stem'],
         c['stem'] + ('（域不同）' if not c.get('same_role') else '（内置公共SDF）' if c.get('builtin_face_sdf') else '（缺SDF·数学兜底）' if c.get('math_face_sdf') else ''),
@@ -159,6 +209,9 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     look_categories: EnumProperty(name='外观类别', options={'ENUM_FLAG'},
         items=[('look', '画面', '', 1), ('material', '材质', '', 2), ('light', '灯光', '', 4), ('post', '后期', '', 8)],
         default={'look', 'material', 'light', 'post'})
+    showcase_scope: EnumProperty(name='取景角色', default='ALL', items=[
+        ('ALL', '所有可见角色', ''), ('ACTIVE', '当前角色', ''), ('SELECTED', '选中的角色', ''),
+    ])
     showcase_framing: EnumProperty(name='展示构图', items=[
         ('FACE', '面部特写', ''), ('HALF', '半身', ''), ('FULL', '全身', ''), ('BACK', '背面', ''),
     ], default='FULL')
@@ -237,6 +290,7 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
         update=clear_scan,
         description='默认关闭（使用游戏 JSON/贴图目录）；勾选后可对无解包资源的绝区零及原神/星铁/鸣潮/通用 PMX 直接一键渲染',
     )
+    use_shared_mapping: BoolProperty(name='读取目录内共享映射模板', default=False, update=clear_scan)
     resource_dir: StringProperty(name='必需：对应角色JSON与贴图目录', subtype='DIR_PATH', update=clear_scan,
         description='选择对应角色含Materials/Textures的资源目录；同一算法跨角色关联，不使用角色白名单；未解析项明确报告')
     output_dir: StringProperty(name='输出文件夹', subtype='DIR_PATH')   # not shown: empty = next to the .blend (temp if unsaved)
@@ -254,6 +308,9 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     preview_playing: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     choice: EnumProperty(name='候选JSON', items=_choice_items)
     scan_directory: StringProperty()
+    scan_root: PointerProperty(type=bpy.types.Object)
+    scan_mode: StringProperty()
+    scan_slots: StringProperty()
     profile_label: StringProperty()
     status: StringProperty(default='先用 MMD Tools 自行导入 PMX，并选中 MMD 根节点。')
     status_kind: StringProperty(default='info')   # info / warn / error / done: picks the status icon
@@ -355,6 +412,9 @@ def populate(settings, plan):
     _POPULATING[0] = True
     try:
         _populate_rows(settings, plan)
+        if 'scan_root' in plan:
+            settings.scan_root, settings.scan_mode = plan['scan_root'], plan['mode']
+            settings.scan_slots = plan['scan_slots']
     finally:
         _POPULATING[0] = False
 

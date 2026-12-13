@@ -12,6 +12,10 @@ class ZZZ_OT_apply_stage(bpy.types.Operator):
     bl_label = '应用 / 刷新舞台'
     bl_description = '按当前舞台预设与配色刷新舞台地面、背景与可选防穿透地板'
 
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_owner'))
+
     def execute(self, context):
         settings = context.scene.zzz_toon
         try:
@@ -34,6 +38,10 @@ class ZZZ_OT_clear_stage(bpy.types.Operator):
     bl_label = '清空舞台'
     bl_description = '移除所有程序化生成的舞台地面与背景物体，保留角色与可选碰撞体设定'
 
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
     def execute(self, context):
         settings = context.scene.zzz_toon
         _POPULATING[0] = True
@@ -42,12 +50,16 @@ class ZZZ_OT_clear_stage(bpy.types.Operator):
         finally:
             _POPULATING[0] = False
         scene = context.scene
-        if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
-            stage.apply_stage(context, scene, 'NONE', floor_collider=settings.floor_collider)
-        else:
-            stage.clear_stage(scene, keep_collider=True)
-        self.report({'INFO'}, '已清空舞台预设')
-        return {'FINISHED'}
+        try:
+            if lighting.group_for(scene) is not None and scene.get('zzz_owner'):
+                stage.apply_stage(context, scene, 'NONE', floor_collider=settings.floor_collider)
+            else:
+                stage.clear_stage(scene, keep_collider=True)
+            self.report({'INFO'}, '已清空舞台预设')
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
 
 
 class ZZZ_OT_apply_framing(bpy.types.Operator):
@@ -57,6 +69,10 @@ class ZZZ_OT_apply_framing(bpy.types.Operator):
 
     framing: StringProperty(default='')
     lens: FloatProperty(default=0.0)
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_owner'))
 
     def execute(self, context):
         settings = context.scene.zzz_toon
@@ -95,6 +111,10 @@ class ZZZ_OT_apply_light_preset(bpy.types.Operator):
     bl_label = '应用灯光氛围'
     bl_description = '一键设置当前主光角度/颜色与屏幕边缘光、Bloom 氛围'
 
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_owner'))
+
     def execute(self, context):
         settings = context.scene.zzz_toon
         try:
@@ -113,6 +133,10 @@ class ZZZ_OT_apply_render_preset(bpy.types.Operator):
 
     preset: StringProperty(default='')
 
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
     def execute(self, context):
         settings = context.scene.zzz_toon
         key = self.preset if self.preset in stage_presets.RENDER_PRESETS else settings.render_preset
@@ -124,15 +148,19 @@ class ZZZ_OT_apply_render_preset(bpy.types.Operator):
             settings.resolution = int(preset['height'])
         finally:
             _POPULATING[0] = False
-        res = stage.apply_render_preset(
-            context.scene, key,
-            aspect_ratio=settings.aspect_ratio,
-            video_format=settings.video_format,
-        )
-        self.report({'INFO'}, '已应用 %s (%dx%d · %d采样 · %dfps)' % (
-            stage_presets.RENDER_PRESETS[key]['label'],
-            res['resolution'][0], res['resolution'][1], res['samples'], res['fps']))
-        return {'FINISHED'}
+        try:
+            res = stage.apply_render_preset(
+                context.scene, key,
+                aspect_ratio=settings.aspect_ratio,
+                video_format=settings.video_format,
+            )
+            self.report({'INFO'}, '已应用 %s (%dx%d · %d采样 · %dfps)' % (
+                stage_presets.RENDER_PRESETS[key]['label'],
+                res['resolution'][0], res['resolution'][1], res['samples'], res['fps']))
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
 
 
 class ZZZ_OT_scale_60fps(bpy.types.Operator):
@@ -147,7 +175,12 @@ class ZZZ_OT_scale_60fps(bpy.types.Operator):
             if res['status'] == 'already_scaled_60fps':
                 self.report({'WARNING'}, '动作已处于 60fps 倍帧状态，未重复叠加（可点还原 30fps）')
             else:
-                msg = '已倍帧 %d 个动作至 60fps（帧上限 %d）' % (res['scaled_actions'], res['frame_end'])
+                if res.get('timebase_repaired'):
+                    msg = '已将场景时基同步回 60fps（帧上限 %d）' % res['frame_end']
+                else:
+                    msg = '已倍帧 %d 个动作至 60fps（帧上限 %d）' % (res['scaled_actions'], res['frame_end'])
+                    if res.get('skipped_already_scaled'):
+                        msg += '（另有 %d 个已倍帧动作保持不变）' % res['skipped_already_scaled']
                 if res['hard_cuts_protected']:
                     msg += ' · 保护 %d 处相机硬切' % res['hard_cuts_protected']
                 if res['physics_rebuild_required']:
@@ -170,6 +203,9 @@ class ZZZ_OT_restore_30fps(bpy.types.Operator):
         settings = context.scene.zzz_toon
         try:
             res = motion_60fps.restore_scene_to_30fps(context, include_camera=settings.motion_include_camera)
+            if res['status'] == 'no_motion_batch':
+                self.report({'INFO'}, '当前场景没有可还原的倍帧批次')
+                return {'FINISHED'}
             self.report({'INFO'}, '已还原 %d 个动作至 %dfps（帧上限 %d）' % (
                 res['restored_actions'], res['fps'], res['frame_end']))
             return {'FINISHED'}

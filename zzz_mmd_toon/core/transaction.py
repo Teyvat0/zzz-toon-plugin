@@ -23,18 +23,32 @@ def prune_runs(root, keep, protected=()):
     keep = int(keep or 0)
     if keep <= 0:
         return []
-    root = Path(root)
+    root = Path(root).resolve()
     if not root.is_dir():
         return []
-    keep_paths = [str(Path(p)).lower() for p in protected if str(p or '').strip()]
+    abspath = getattr(getattr(bpy, 'path', None), 'abspath', None)
+    keep_paths = []
+    for raw in protected:
+        text = str(raw or '').strip()
+        if not text:
+            continue
+        try:
+            resolved = Path(abspath(text) if callable(abspath) else text).resolve()
+        except (OSError, ValueError):
+            # 无法解析受保护路径时保守停止清理，避免误删活跃回退点。
+            return []
+        keep_paths.append(resolved)
     runs = sorted((d for d in root.iterdir() if d.is_dir() and _RUN_DIR.match(d.name)), key=lambda d: d.name)
     removed = []
     for stale in runs[:-keep]:
-        low = str(stale).lower()
-        if any(p == low or p.startswith(low + os.sep) for p in keep_paths):
+        target = stale.resolve()
+        if target != stale or target.parent != root:
             continue
-        shutil.rmtree(stale, ignore_errors=True)
-        removed.append(str(stale))
+        if any(path == target or target in path.parents for path in keep_paths):
+            continue
+        shutil.rmtree(target, ignore_errors=True)
+        if not stale.exists():
+            removed.append(str(stale))
     return removed
 
 
@@ -47,7 +61,7 @@ def new_run(output_dir):
         else:
             root = Path(bpy.app.tempdir or __import__('tempfile').gettempdir()) / '仿ZZZ渲染输出'
     else:
-        root = Path(bpy.path.abspath(output_dir)).expanduser().resolve()
+        root = Path(bpy.path.abspath(str(output_dir))).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     owner = uuid.uuid4().hex
     path = root / ('仿ZZZ渲染_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + owner[:8])
@@ -107,7 +121,11 @@ def checkpoint(path, label='before_prepare'):
     if path.exists():
         raise RuntimeError('拒绝覆盖已有回退点: ' + str(path))
     before = material_save_state()
-    result = bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, check_existing=False, compress=True)
+    try:
+        result = bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, check_existing=False, compress=True)
+    except Exception:
+        verify_material_save_state(before, path)
+        raise
     verify_material_save_state(before, path)
     if result != {'FINISHED'} or not path.is_file():
         raise RuntimeError('无法写入文件级回退点，未开始修改')
@@ -118,6 +136,7 @@ def checkpoint(path, label='before_prepare'):
 
 def write_json(path, value):
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
 
 

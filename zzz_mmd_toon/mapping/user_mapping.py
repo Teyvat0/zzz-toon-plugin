@@ -49,9 +49,7 @@ def path_for(directory):
     return Path(directory) / FILE
 
 
-def save(directory, rows, material_names):
-    if not str(directory or '').strip():
-        return ''
+def encode(rows, material_names):
     slots = []
     for r in rows:
         sdf_src = r.get('face_sdf_source') or 'AUTO'
@@ -77,7 +75,13 @@ def save(directory, rows, material_names):
                 if sdf_path:
                     item['face_sdf_path'] = sdf_path
             slots.append(item)
-    data = {'schema': SCHEMA, 'slots': slots}
+    return {'schema': SCHEMA, 'slots': slots}
+
+
+def save(directory, rows, material_names):
+    if not str(directory or '').strip():
+        return ''
+    data = encode(rows, material_names)
     target = path_for(directory)
     target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
     return str(target)
@@ -96,13 +100,22 @@ def load(directory):
     return data
 
 
-def apply_saved(plan):
+def apply_saved(plan, *, data=None, source_label=None):
     """Re-apply saved decisions to a fresh plan; mismatching slots are only reported."""
-    data = load(plan.get('resource_dir'))
+    data = load(plan.get('resource_dir')) if data is None else data
     if data is None:
+        return plan
+    if not isinstance(data, dict):
+        plan['warnings'].append('映射记录无效')
         return plan
     if 'error' in data:
         plan['warnings'].append(data['error'])
+        return plan
+    if data.get('schema') != SCHEMA:
+        plan['warnings'].append('映射记录版本不受支持')
+        return plan
+    if not isinstance(data.get('slots'), list):
+        plan['warnings'].append('映射槽列表无效')
         return plan
     names = plan['material_names']
     applied = 0
@@ -134,7 +147,8 @@ def apply_saved(plan):
                 value = item[field]
                 if value not in choices:
                     raise ValueError(f'{field} 无效')
-                if value != default or field == 'special_surface':
+                current = row.get(field, default)
+                if value != current or (field == 'special_surface' and value != default):
                     row[field] = value
                     changed = True
             if 'face_sdf_path' in item:
@@ -173,7 +187,7 @@ def apply_saved(plan):
             return int(m.group(1)) if m else None
         for key in ('slot_errors', 'errors'):
             plan[key][:] = [e for e in plan[key] if _err_slot(e) not in decided]
-        plan['warnings'].append('已载入 %s：%d 个槽使用用户保存的选择' % (FILE, applied))
+        plan['warnings'].append('已载入 %s：%d 个槽使用用户保存的选择' % (source_label or FILE, applied))
         summary = plan.get('summary')
         if summary:
             summary['mapped'] = sum(bool(r['stem']) for r in plan['rows'])

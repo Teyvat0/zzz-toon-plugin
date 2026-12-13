@@ -6,17 +6,18 @@ import bpy
 from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
+from ..core import characters
 from ..core.constants import is_additive_overlay
 
 UNPROVEN_OVERLAY_COLLECTION = 'ZZZ_加法叠层_未证明_'
 from ..core.queries import head_bone
 from . import stage_presets
-from .renderer_scene import build, preflight, base  # noqa: F401  (public entry points)
+from .renderer_scene import build, build_member, member_eye_layer, preflight, base  # noqa: F401  (public entry points)
 from .renderer_scene import KEEP  # noqa: F401
 
 
-def _is_scene_overlay(scene, collection):
-    owner = scene.get('zzz_owner')
+def _is_scene_overlay(scene, collection, owner=None):
+    owner = scene.get('zzz_owner') if owner is None else owner
     if not owner:
         return False
     if collection.get('zzz_collection_role') is not None:
@@ -27,8 +28,11 @@ def _is_scene_overlay(scene, collection):
 
 def set_overlay_visibility(scene, visible):
     shared = False
+    owner = characters.active_owner(scene)
+    if owner is None:
+        return False
     for collection in scene.collection.children_recursive:
-        if not _is_scene_overlay(scene, collection):
+        if not _is_scene_overlay(scene, collection, owner):
             continue
         if any(other != scene and collection in list(other.collection.children_recursive)
                for other in bpy.data.scenes):
@@ -44,57 +48,96 @@ def set_overlay_visibility(scene, visible):
 
 
 def sync_eye_layer(scene):
-    """Eye 视图层必须排除未证明叠层集合（含旧场景）。
+    """同步所有角色的 Eye 视图层：排除未证明叠层、舞台环境与其他角色容器。
 
     髮+ 之类是头发的不透明重复壳，若留在这条「去头发」通道里，眼透叠回来的
-    就是「头发盖眼的自己」，效果等于没有。旧场景没跑过 attach_model，所以渲染前
-    再同步一次。
+    就是「头发盖眼的自己」，效果等于没有；多人同场时各角色专属眼层也须排除
+    舞台（含阴影太阳）与其他角色容器，避免光照不一致与半透明边缘串色。
     """
-    layer = scene.view_layers.get('Eye') if scene is not None else None
-    if layer is None:
+    if scene is None:
         return 0
+    targets = []
+    if characters.REGISTRY in scene:
+        try:
+            for member in characters.list_characters(scene):
+                if member.error:
+                    continue
+                try:
+                    layer_name = __import__('json').loads(member.root['zzz_run']).get('eye_layer', 'Eye')
+                except (ValueError, KeyError, TypeError):
+                    layer_name = 'Eye'
+                targets.append((layer_name, member.owner))
+        except (ValueError, RuntimeError, ReferenceError):
+            pass
+    if not targets:
+        owner = scene.get('zzz_owner')
+        if owner:
+            targets.append(('Eye', owner))
     changed = 0
-    pending = list(layer.layer_collection.children)
-    while pending:
-        item = pending.pop()
-        if _is_scene_overlay(scene, item.collection):
-            if not item.exclude:
-                item.exclude = True
-                changed += 1
-        else:
-            pending.extend(item.children)
+    for layer_name, owner in targets:
+        layer = scene.view_layers.get(layer_name)
+        if layer is None:
+            continue
+        for top in layer.layer_collection.children:
+            col = top.collection
+            col_owner = col.get('zzz_owner')
+            if col.get('zzz_stage_collection') or col.name == 'ZZZ_舞台环境':
+                if not top.exclude:
+                    top.exclude = True
+                    changed += 1
+                continue
+            if col_owner and owner and col_owner != owner:
+                if not top.exclude:
+                    top.exclude = True
+                    changed += 1
+                continue
+        pending = list(layer.layer_collection.children)
+        while pending:
+            item = pending.pop()
+            if _is_scene_overlay(scene, item.collection, owner):
+                if not item.exclude:
+                    item.exclude = True
+                    changed += 1
+            else:
+                pending.extend(item.children)
     return changed
 
 
-def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source_scene):
+def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source_scene, *, container=None, eye_layer="Eye"):
     # Parts were already created and proven by the native MMD material operator.
     # Keep one primary depth-tested render image; do not force through-hair eyes.
     meshes = set(parts.values())
     physics = bpy.data.collections.new('ZZZ_MMD物理_' + owner[:8])
-    scene.collection.children.link(physics)
+    parent = container if container is not None else scene.collection
+    physics['zzz_owner'], physics['zzz_collection_role'] = owner, 'physics'
+    parent.children.link(physics)
     rigid_set, joint_set = set(rig.rigidBodies()), set(rig.joints())
     all_objects = list(rig.allObjects())
+    managed_objects = []
     for ob in all_objects:
         if ob in meshes:
             continue
+        if ob.type in {'LIGHT', 'CAMERA'} and getattr(ob, 'mmd_type', 'NONE') == 'NONE':
+            continue
+        managed_objects.append(ob)
         target = physics if ob in rigid_set or ob in joint_set or ob.mmd_type in {'RIGID_GRP_OBJ', 'JOINT_GRP_OBJ', 'TEMPORARY_GRP_OBJ', 'NON_COLLISION_CONSTRAINT', 'TRACK_TARGET'} else controls
         if ob.name not in target.objects:
             target.objects.link(ob)
     archive = bpy.data.collections.new('ZZZ_MME重复叠层_保留关闭_' + owner[:8])
-    scene.collection.children.link(archive)
+    archive['zzz_owner'], archive['zzz_collection_role'] = owner, 'archive'
+    parent.children.link(archive)
     # 未证明的加法叠层：默认渲染（宁可画错也别缺），但单独成集合，面板可一键关闭。
     overlay_col = bpy.data.collections.new(UNPROVEN_OVERLAY_COLLECTION + owner[:8])
     overlay_col['zzz_owner'] = owner
     overlay_col['zzz_collection_role'] = 'unproven_overlay'
-    scene.collection.children.link(overlay_col)
+    parent.children.link(overlay_col)
     # Eye 视图层必须排除叠层：髮+ 之类若进眼透用的「去头发」通道，叠回来的是
     # 「头发盖眼的自己」，眼透等于失效（0.8.18 起叠层改为渲染后出现）。
-    _eye_layer = scene.view_layers.get('Eye')
-    if _eye_layer is not None:
-        for _lc in _eye_layer.layer_collection.children:
-            if _lc.collection == overlay_col:
-                _lc.exclude = True
-                break
+    eye = scene.view_layers.get(eye_layer)
+    if eye is not None:
+        branch = eye.layer_collection.children.get(container.name) if container else eye.layer_collection
+        if branch is not None:
+            branch.children[overlay_col.name].exclude = True
     _src_settings = getattr(source_scene, 'zzz_toon', None) if source_scene is not None else None
     _settings = _src_settings if (_src_settings is not None and hasattr(_src_settings, 'show_unproven_overlays')) else getattr(scene, 'zzz_toon', None)
     if _settings is not None and not getattr(_settings, 'show_unproven_overlays', True):
@@ -152,44 +195,107 @@ def attach_model(context, scene, rig, parts, rows, cols, controls, owner, source
                                  'policy':'MME_DUPLICATE_OFF','evidence':row['effect_evidence']})
     archive['zzz_effect_policy']='MME_DUPLICATE_OFF'
     archive['zzz_restore_hint']='Toggle each MME_OFF part hide_render to restore; source Material and geometry are retained.'
-    scene['zzz_effect_parts']=__import__('json').dumps(effect_parts,ensure_ascii=False)
+    holder = rig.rootObject() if container is not None else scene
+    holder['zzz_effect_parts'] = __import__('json').dumps(effect_parts, ensure_ascii=False)
     scene['zzz_universal'] = True
     if context.window:
         context.window.scene = scene
         context.window.view_layer = scene.view_layers['ViewLayer']
-    # Never unlink the original collections or Bullet links. A separate world uses
-    # the same original rigid/constraint IDs, preserving their native parameters.
+    # The existing Bullet world is shared by configured roles. An unbuilt
+    # imported rig can contribute its native links without replacing the world.
     with context.temp_override(scene=scene, view_layer=scene.view_layers['ViewLayer']):
         if rigid_set or joint_set:
-            bpy.ops.rigidbody.world_add()
             world = scene.rigidbody_world
-            rbcol = bpy.data.collections.new('ZZZ_Bullet刚体_' + owner[:8])
-            jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + owner[:8])
-            scene.collection.children.link(rbcol)
-            scene.collection.children.link(jtcol)
-            world.collection, world.constraints = rbcol, jtcol
-            for ob in rigid_set:
-                rbcol.objects.link(ob)
-                ob.hide_render = True
-                ob.hide_set(True)
-            for ob in joint_set:
-                jtcol.objects.link(ob)
-                ob.hide_render = True
-                ob.hide_set(True)
-            for ob in rig.temporaryObjects():
-                if ob.rigid_body_constraint and ob.name not in jtcol.objects:
-                    jtcol.objects.link(ob)
-                ob.hide_render = True
-                ob.hide_set(True)
-            world.enabled = bool(rig.rootObject().mmd_root.is_built)
-            world.substeps_per_frame = source_scene.rigidbody_world.substeps_per_frame if source_scene.rigidbody_world else 6
-            world.solver_iterations = source_scene.rigidbody_world.solver_iterations if source_scene.rigidbody_world else 10
-            world.point_cache.frame_start, world.point_cache.frame_end = source_scene.frame_start, source_scene.frame_end
-    scene.frame_start, scene.frame_end = source_scene.frame_start, source_scene.frame_end
-    scene.render.fps = source_scene.render.fps
-    scene.gravity = source_scene.gravity
-    scene.frame_set(source_scene.frame_current)
+            if world is None:
+                bpy.ops.rigidbody.world_add()
+                world = scene.rigidbody_world
+                rbcol = bpy.data.collections.new('ZZZ_Bullet刚体_' + owner[:8])
+                jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + owner[:8])
+                scene.collection.children.link(rbcol)
+                scene.collection.children.link(jtcol)
+                world.collection, world.constraints = rbcol, jtcol
+                world.enabled = bool(rig.rootObject().mmd_root.is_built)
+                world.substeps_per_frame = source_scene.rigidbody_world.substeps_per_frame if source_scene.rigidbody_world else 6
+                world.solver_iterations = source_scene.rigidbody_world.solver_iterations if source_scene.rigidbody_world else 10
+                world.point_cache.frame_start, world.point_cache.frame_end = scene.frame_start, scene.frame_end
+            if world.collection is None:
+                rbcol = bpy.data.collections.new('ZZZ_Bullet刚体_' + owner[:8])
+                scene.collection.children.link(rbcol)
+                world.collection = rbcol
+            if world.constraints is None:
+                jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + owner[:8])
+                scene.collection.children.link(jtcol)
+                world.constraints = jtcol
+            rbcol, jtcol = world.collection, world.constraints
+            for objects, collection in ((rigid_set, rbcol), (joint_set, jtcol),
+                                        ((ob for ob in rig.temporaryObjects() if ob.rigid_body_constraint), jtcol)):
+                for ob in objects:
+                    if ob.name not in collection.objects:
+                        collection.objects.link(ob)
+                    ob.hide_render = True
+                    ob.hide_set(True)
+    # When a user imports a new PMX directly inside the active render scene,
+    # move its objects cleanly out of the top-level / foreign collections into
+    # this member's own container so per-member eye-layer exclusions stay exact.
+    if container is not None and source_scene == scene:
+        member_objs = set(managed_objects) | meshes
+        keep_cols = {container, *container.children_recursive}
+        world = scene.rigidbody_world
+        if world is not None:
+            if world.collection is not None:
+                keep_cols.add(world.collection)
+                keep_cols.update(world.collection.children_recursive)
+            if world.constraints is not None:
+                keep_cols.add(world.constraints)
+                keep_cols.update(world.constraints.children_recursive)
+        for col in (scene.collection, *scene.collection.children_recursive):
+            if col in keep_cols:
+                continue
+            if col != scene.collection and any(
+                    other != scene and col in list(other.collection.children_recursive)
+                    for other in bpy.data.scenes):
+                continue
+            for ob in list(col.objects):
+                if ob in member_objs:
+                    col.objects.unlink(ob)
+    if container is None:
+        scene.frame_start, scene.frame_end = source_scene.frame_start, source_scene.frame_end
+        scene.render.fps, scene.render.fps_base = source_scene.render.fps, source_scene.render.fps_base
+        scene.gravity = source_scene.gravity
+        scene.frame_set(source_scene.frame_current)
+        if scene.rigidbody_world is not None:
+            cache = scene.rigidbody_world.point_cache
+            cache.frame_start, cache.frame_end = scene.frame_start, scene.frame_end
     return {'rigids': len(rigid_set), 'joints': len(joint_set), 'built': rig.rootObject().mmd_root.is_built}
+
+
+def group_initial_member(scene, owner, cols, controls, keep):
+    """Keep the first member removable without detaching the shared camera or Sun."""
+    parent = scene.collection
+    container = bpy.data.collections.new('ZZZ_角色_' + owner[:8])
+    container['zzz_owner'], container['zzz_collection_role'] = owner, 'member'
+    parent.children.link(container)
+    private = bpy.data.collections.new('ZZZ_角色控制_' + owner[:8])
+    container.children.link(private)
+    for obj in list(controls.objects):
+        if obj not in (keep['Camera'], keep['Sun']):
+            private.objects.link(obj)
+            controls.objects.unlink(obj)
+    related = list(cols.values()) + [
+        collection for collection in parent.children
+        if collection.get('zzz_owner') == owner
+        and collection.get('zzz_collection_role') in {'physics', 'archive', 'unproven_overlay'}
+    ]
+    for collection in related:
+        container.children.link(collection)
+        parent.children.unlink(collection)
+    eye = scene.view_layers['Eye'].layer_collection.children[container.name]
+    eye.children[cols['Collection'].name].holdout = True
+    eye.children[cols['Hair'].name].exclude = True
+    for item in eye.children:
+        if item.collection.get('zzz_collection_role') == 'unproven_overlay':
+            item.exclude = True
+    return private, container
 
 
 def head_frame(context, arm, keep, controls, owner, *, face_parts=None):
@@ -321,6 +427,7 @@ def fit_camera(context, scene, camera, parts, resolution, *, aspect_ratio=None,
     res_x, res_y = stage_presets.resolution_for_aspect(resolution, aspect_ratio)
     scene.render.resolution_x = res_x
     scene.render.resolution_y = res_y
+    camera.data.type = 'PERSP'
     camera.data.lens = float(preset['lens'] if lens is None else lens)
     camera.data.sensor_width = 36
     camera.data.sensor_fit = 'HORIZONTAL'
@@ -329,7 +436,14 @@ def fit_camera(context, scene, camera, parts, resolution, *, aspect_ratio=None,
     context.view_layer.update()
     dg = context.evaluated_depsgraph_get()
     import numpy as np
-    points = evaluated_vertices((ob for ob in parts.values() if not ob.hide_render), dg)
+    def _render_visible(ob):
+        if ob.hide_render:
+            return False
+        cols = getattr(ob, 'users_collection', ())
+        if cols and all(getattr(c, 'hide_render', False) for c in cols):
+            return False
+        return True
+    points = evaluated_vertices((ob for ob in parts.values() if _render_visible(ob)), dg)
     if not len(points):
         raise RuntimeError('没有可渲染顶点')
 

@@ -14,6 +14,8 @@ import numpy as np
 from mathutils import Vector
 
 from . import renderer, stage
+from ..core import characters
+from ..core.queries import render_output_settings as _output_settings, set_image_format, temporary_render_output
 from ..core.validation import configured_graph_matches
 
 FRAMINGS = {
@@ -25,7 +27,7 @@ FRAMINGS = {
 _ORBITS = {}
 
 
-def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 0.), bounds=None):
+def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 0.), bounds=None, member=None):
     from mathutils import Quaternion, Vector
 
     if bounds is None:
@@ -36,7 +38,18 @@ def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 
         height = max(.001, maximum.z - minimum.z)
     _, target_height, size = FRAMINGS[kind]
     center = Vector((*xy, minimum.z + height * target_height))
-    run = json.loads(scene.get('zzz_run', '{}'))
+    holder = scene if member is None else member.root
+    if member is None and characters.REGISTRY in scene:
+        try:
+            active_id = scene.get(characters.ACTIVE)
+            active_member = characters.resolve_character(scene, active_id) if active_id else None
+        except (ValueError, RuntimeError, ReferenceError):
+            active_member = None
+        if active_member is None:
+            active_member = next((m for m in characters.list_characters(scene) if not m.error), None)
+        if active_member is not None:
+            holder = active_member.root
+    run = json.loads(holder.get('zzz_run', '{}'))
     keep = run.get('keep', {})
     head = scene.objects.get(keep.get('HeadCenter', ''))
     head_fwd = scene.objects.get(keep.get('HeadForward', ''))
@@ -62,8 +75,19 @@ def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 
 
 
 def set_view(context, kind, azimuth, elevation, zoom, shift=(0., 0.)):
-    center, direction, span = framing(context.scene, kind, azimuth, elevation, zoom, shift)
-    region = context.space_data.region_3d
+    scene = context.scene
+    region = getattr(getattr(context, 'space_data', None), 'region_3d', None)
+    if region is None:
+        raise RuntimeError('当前视口不支持交互展示（请退出四视图或在 3D 视口中重试）')
+    member = None
+    settings = getattr(scene, 'zzz_toon', None)
+    scope = getattr(settings, 'showcase_scope', 'ALL') if settings is not None else 'ALL'
+    if characters.REGISTRY in scene and scope in {'ACTIVE', 'SELECTED'}:
+        try:
+            member = characters.resolve_character(scene, scene.get(characters.ACTIVE))
+        except (ValueError, RuntimeError, ReferenceError):
+            member = None
+    center, direction, span = framing(scene, kind, azimuth, elevation, zoom, shift, member=member)
     region.view_rotation = (-direction).to_track_quat('-Z', 'Y')
     region.view_location = center
     region.view_distance = span * 1.25
@@ -72,7 +96,9 @@ def set_view(context, kind, azimuth, elevation, zoom, shift=(0., 0.)):
 
 
 def start_orbit(context):
-    region = context.space_data.region_3d
+    region = getattr(getattr(context, 'space_data', None), 'region_3d', None)
+    if region is None:
+        raise RuntimeError('当前视口不支持交互展示（请退出四视图或在 3D 视口中重试）')
     key = context.area.as_pointer()
     if key in _ORBITS:
         raise RuntimeError('此视口已在展示模式')
@@ -100,44 +126,27 @@ def stop_all(_unused=None):
         stop_orbit(key)
 
 
-def _output_settings(render):
-    # RNA order restores media and format before channels and depth, and video
-    # container and codec before their dependent settings.
-    blocks = [render.image_settings]
-    if (getattr(render, 'ffmpeg', None) is not None
-            and (getattr(render.image_settings, 'media_type', None) == 'VIDEO'
-                 or render.image_settings.file_format == 'FFMPEG')):
-        blocks.append(render.ffmpeg)
-    return [(block, prop.identifier, getattr(block, prop.identifier))
-            for block in blocks for prop in block.bl_rna.properties
-            if not prop.is_readonly and prop.type in {'ENUM', 'BOOLEAN', 'INT', 'FLOAT', 'STRING'}]
-
-
 @contextmanager
 def render_camera(scene):
-    original, filepath = scene.camera, scene.render.filepath
-    previous = _output_settings(scene.render)
+    original = scene.camera
     camera = bpy.data.cameras.new('ZZZ Showcase Camera')
     obj = None
     try:
         obj = bpy.data.objects.new(camera.name, camera)
         scene.collection.objects.link(obj)
         scene.camera = obj
-        scene.render.image_settings.media_type = 'IMAGE'
-        scene.render.image_settings.file_format = 'PNG'
         camera.type, camera.lens = 'PERSP', 50.
-        yield obj
+        with temporary_render_output(scene):
+            set_image_format(scene.render.image_settings, 'PNG')
+            yield obj
     finally:
         primary = sys.exc_info()[1]
         failures = []
         try:
-            for target, name, value in [(scene, 'camera', original),
-                                        (scene.render, 'filepath', filepath), *previous]:
-                try:
-                    if getattr(target, name) != value:
-                        setattr(target, name, value)
-                except Exception as exc:
-                    failures.append((name, exc))
+            try:
+                scene.camera = original
+            except Exception as exc:
+                failures.append(('活动相机', exc))
         finally:
             try:
                 if obj is not None:
@@ -157,7 +166,7 @@ def render_camera(scene):
                 raise error from failures[0][1]
 
 
-def _render_subjects(scene):
+def _render_subjects(scene, owners=None):
     def visit(layer):
         if layer.exclude or layer.collection.hide_render:
             return
@@ -166,29 +175,40 @@ def _render_subjects(scene):
             yield from visit(child)
 
     objects = set()
-    owner = scene.get('zzz_owner')
-    for layer in scene.view_layers:
-        if layer.use:
-            objects.update(obj for obj in visit(layer.layer_collection) if obj.type == 'MESH'
-                           and obj.get('zzz_owner') == owner and not obj.hide_render)
+    if owners is None:
+        owners = {member.owner for member in characters.list_characters(scene) if not member.error}
+    main_layer = scene.view_layers.get('ViewLayer')
+    layers = [main_layer] if (main_layer is not None and main_layer.use) else [l for l in scene.view_layers if l.use]
+    for layer in layers:
+        objects.update(obj for obj in visit(layer.layer_collection) if obj.type == 'MESH'
+                       and obj.get('zzz_owner') in owners and not obj.hide_render)
     return objects
 
 
-def render_poses(context, camera, kind, views):
+def render_poses(context, camera, kind, views, *, member_ids=None):
     """Fit the frozen pose in the actual camera frustum at every planned angle."""
+    views = int(views)
+    if views < 1:
+        raise ValueError('展示机位数量至少为 1')
     scene = context.scene
     angles = [math.tau * index / views for index in range(views)]
-    if kind not in ('FULL', 'BACK'):
-        aspect = (scene.render.resolution_x * scene.render.pixel_aspect_x /
-                  max(1., scene.render.resolution_y * scene.render.pixel_aspect_y))
-        return [(center + direction * (max(aspect, 1.) * span * camera.data.lens / camera.data.sensor_width),
-                 (-direction).to_track_quat('-Z', 'Y').to_euler())
-                for angle in angles for center, direction, span in [framing(scene, kind, angle)]]
+    if member_ids is not None:
+        members = [characters.resolve_character(scene, char_id) for char_id in member_ids]
+    else:
+        members = [member for member in characters.list_characters(scene) if not member.error]
+    focus = members[0] if len(members) == 1 else None
     context.view_layer.update()
-    points = renderer.evaluated_vertices(_render_subjects(scene), context.evaluated_depsgraph_get())
+    points = renderer.evaluated_vertices(_render_subjects(scene, {member.owner for member in members}),
+                                         context.evaluated_depsgraph_get())
     if not len(points):
         raise RuntimeError('没有可用于展示取景的角色顶点')
     bounds = (Vector(points.min(axis=0)), Vector(points.max(axis=0)))
+    if kind not in ('FULL', 'BACK'):
+        aspect = (scene.render.resolution_x * scene.render.pixel_aspect_x /
+                  max(1., scene.render.resolution_y * scene.render.pixel_aspect_y))
+        poses = [framing(scene, kind, angle, bounds=bounds, member=focus) for angle in angles]
+        return [(center + direction * (max(aspect, 1.) * span * camera.data.lens / camera.data.sensor_width),
+                 (-direction).to_track_quat('-Z', 'Y').to_euler()) for center, direction, span in poses]
     frame = np.asarray([corner / -corner.z for corner in camera.data.view_frame(scene=scene)])
     left, bottom = frame[:, :2].min(axis=0)
     right, top = frame[:, :2].max(axis=0)
@@ -198,7 +218,7 @@ def render_poses(context, camera, kind, views):
     poses = []
     distance = 0.
     for angle in angles:
-        center, direction, _ = framing(scene, kind, angle, bounds=bounds)
+        center, direction, _ = framing(scene, kind, angle, bounds=bounds, member=focus)
         rotation = (-direction).to_track_quat('-Z', 'Y')
         x, y, z = ((points - np.asarray(center)) @ np.asarray(rotation.to_matrix())).T
         required = np.maximum.reduce([x / inner_left, x / inner_right, y / inner_bottom,
@@ -208,24 +228,52 @@ def render_poses(context, camera, kind, views):
     return [(center + direction * distance, rotation) for center, direction, rotation in poses]
 
 
-def render_views(context, folder, kind, views, *, video=False):
+def render_views(context, folder, kind, views, *, video=False, scope='ALL'):
     """Render one unchanged pose from equally spaced azimuths."""
+    views = int(views)
+    if views < 1:
+        raise ValueError('展示机位数量至少为 1')
     scene = context.scene
-    if not configured_graph_matches(scene):
+    if not configured_graph_matches(scene, authored=True):
         raise RuntimeError('场景着色图与配置签名不符，请先使用插件校验')
+    member_ids = None
+    if scope == 'ACTIVE':
+        member_ids = [scene.get(characters.ACTIVE)] if characters.REGISTRY in scene else None
+    elif scope == 'SELECTED':
+        roots = set()
+        selected_owners = set()
+        for selected in context.selected_objects:
+            owner_tag = selected.get('zzz_owner')
+            if owner_tag:
+                selected_owners.add(owner_tag)
+            cur = selected
+            while cur is not None and getattr(cur, 'mmd_type', None) != 'ROOT':
+                cur = cur.parent
+            if cur is not None:
+                roots.add(cur)
+        member_ids = [member.char_id for member in characters.list_characters(scene)
+                      if member.root in roots or member.owner in selected_owners]
+        if not member_ids:
+            raise RuntimeError('请先选中要纳入构图的角色')
+    elif scope != 'ALL':
+        raise ValueError('取景角色范围无效')
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=False)
     from . import render_metrics
+    from ..shader import fringe_depth
 
     elapsed = []
     statistics = []
+    renderer.sync_eye_layer(scene)
     with render_camera(scene) as camera:
-        for index, (location, rotation) in enumerate(render_poses(context, camera, kind, views)):
+        poses = render_poses(context, camera, kind, views, member_ids=member_ids)
+        folder.mkdir(parents=True, exist_ok=False)
+        fringe_depth.update(scene, context.evaluated_depsgraph_get())
+        for index, (location, rotation) in enumerate(poses):
             camera.location = location
             camera.rotation_euler = rotation
             scene.render.filepath = str(folder / f'{index + 1:04}.png')
             started = perf_counter()
-            result = bpy.ops.render.render(write_still=True)
+            result = bpy.ops.render.render(write_still=True, scene=scene.name)
             if result != {'FINISHED'}:
                 raise RuntimeError(f'展示渲染中断，第 {index + 1} 帧')
             elapsed.append(perf_counter() - started)
@@ -234,7 +282,7 @@ def render_views(context, folder, kind, views, *, video=False):
                 regions = render_metrics.projected_regions(scene, camera, context.evaluated_depsgraph_get())
                 statistics.append(render_metrics.inspect(scene.render.filepath, regions))
     metadata = {'frame': scene.frame_current, 'fps': scene.render.fps / scene.render.fps_base,
-                'framing': kind, 'views': views, 'times_seconds': elapsed,
+                'framing': kind, 'scope': scope, 'views': views, 'times_seconds': elapsed,
                 'resolution': [scene.render.resolution_x, scene.render.resolution_y],
                 'render_percentage': scene.render.resolution_percentage}
     metadata['node_count'] = render_metrics.node_count(scene)

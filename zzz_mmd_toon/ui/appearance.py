@@ -7,7 +7,7 @@ from uuid import uuid4
 import bpy
 from bpy.props import IntProperty, StringProperty
 
-from ..core import queries, validation
+from ..core import characters, queries, validation
 from ..scene import art_grade, look_profiles, preview_studio
 
 LABELS = {
@@ -46,10 +46,32 @@ MATERIAL = ('Additional Band', 'Light Edge', 'Softness', 'Skin Protection', 'Sha
             'Reflection Tint', 'Emission Strength', 'Emission Color')
 
 
+_AUTO_PROFILE_CACHE = {}
+
+
+def clear_cache():
+    _AUTO_PROFILE_CACHE.clear()
+
+
+def _has_auto_profile(scene):
+    raw = scene.get('zzz_look_profiles')
+    if not isinstance(raw, str) or '"__auto__"' not in raw:
+        return False
+    owner = characters.active_owner(scene) or ''
+    scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
+    sig = (owner, len(raw), hash(raw))
+    cached = _AUTO_PROFILE_CACHE.get(scene_ptr)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    ok = _auto_profile(scene) is not None
+    _AUTO_PROFILE_CACHE[scene_ptr] = (sig, ok)
+    return ok
+
+
 def _auto_profile(scene):
     try:
         profile = look_profiles._profile_dict(scene, 'zzz_look_profiles').get('__auto__')
-        return profile if look_profiles._decode(profile) and profile.get('owner') == scene.get('zzz_owner') else None
+        return profile if look_profiles._decode(profile) and profile.get('owner') == characters.active_owner(scene) else None
     except (ValueError, TypeError, AttributeError):
         return None
 
@@ -62,7 +84,7 @@ def _require_auto_profile(scene):
 
 
 def _profile(scene, name):
-    profiles = json.loads(scene.get('zzz_look_profiles', '{}'))
+    profiles = look_profiles._profile_dict(scene, 'zzz_look_profiles')
     if name not in profiles:
         raise ValueError('找不到已保存的外观 ' + name)
     return profiles[name]
@@ -79,8 +101,39 @@ def _report_result(operator, missing):
 class ZZZ_OT_look_action(bpy.types.Operator):
     bl_idname = 'zzz_toon.look_action'
     bl_label = '应用外观工具'
+    bl_description = '保存、应用、对比或恢复当前角色的外观与后期参数'
     action: StringProperty()
     name: StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_run'))
+
+    @classmethod
+    def description(cls, context, properties):
+        act = getattr(properties, 'action', '')
+        name = getattr(properties, 'name', '')
+        if act == 'SAVE':
+            return f'将当前角色的外观参数保存为「{name or "指定名称"}」快照'
+        if act == 'LOAD':
+            return f'将已保存的「{name or "指定名称"}」快照按下方勾选的类别应用到当前角色'
+        if act == 'DIFF':
+            return '对比 A 与 B 两套外观快照的参数差异，并将明细写入 Blender 文本编辑器'
+        if act == 'POST':
+            return f'一键应用「{name}」后期调色风格预设（高光、中间调、阴影与对比度）'
+        if act == 'EYE':
+            hints = {
+                '自然': '自然眼透：适度透出眼眉，侧脸平滑淡出（推荐日常使用）',
+                '强化': '强化眼透：提高前刘海下眼睛和眉毛的可见度，适合厚刘海角色',
+                '仅正面': '仅正面眼透：只在正对镜头时透出，稍微转头即快速隐藏',
+                '关闭': '关闭当前角色的前刘海眼透效果（仍可随时重新打开）',
+            }
+            return hints.get(name, f'应用「{name}」眼透预设到当前角色')
+        if act == 'RESET':
+            return '将下方勾选类别的参数恢复为当前角色配置完成时的自动初始值'
+        if act == 'RESET_SLOT':
+            return '仅将当前选中的这一个材质槽恢复为配置完成时的自动初始参数'
+        return cls.bl_description
 
     def execute(self, context):
         scene, settings = context.scene, context.scene.zzz_toon
@@ -135,8 +188,13 @@ def _select_file(operator, context, filename=''):
 class ZZZ_OT_look_export(bpy.types.Operator):
     bl_idname = 'zzz_toon.look_export'
     bl_label = '导出当前外观'
+    bl_description = '将当前角色（及勾选类别）的外观调色参数导出为 JSON 文件，便于备份或复用到其他工程'
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.json', options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_run'))
 
     def invoke(self, context, event):
         return _select_file(self, context, 'ZZZ_look.json')
@@ -156,8 +214,13 @@ class ZZZ_OT_look_export(bpy.types.Operator):
 class ZZZ_OT_look_import(bpy.types.Operator):
     bl_idname = 'zzz_toon.look_import'
     bl_label = '导入并应用外观'
+    bl_description = '读取外部外观 JSON 文件，并按勾选的类别安全应用到当前角色或场景（不会替换材质绑定）'
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.json', options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_run'))
 
     def invoke(self, context, event):
         return _select_file(self, context, '')
@@ -175,20 +238,51 @@ class ZZZ_OT_look_import(bpy.types.Operator):
 class ZZZ_OT_mapping_report(bpy.types.Operator):
     bl_idname = 'zzz_toon.mapping_report'
     bl_label = '导出材质映射报告'
+    bl_description = '将当前所有材质槽的识别依据、手动映射和警告明细导出为 JSON 文件，便于排查问题'
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.json', options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        return bool(scene is not None and hasattr(scene, 'zzz_toon') and scene.zzz_toon.rows)
 
     def invoke(self, context, event):
         return _select_file(self, context, 'ZZZ_mapping.json')
 
     def execute(self, context):
         scene = context.scene
-        run = json.loads(scene.get('zzz_run', '{}'))
-        rows = [{
-            'slot': row.slot, 'name': row.source_name, 'role': row.role, 'stem': row.stem,
-            'source': row.backend, 'manual': row.user_selected, 'keep_original': row.keep_original,
-            'warning': row.warning_text, 'detail': json.loads(row.evidence_json or '{}'),
-        } for row in scene.zzz_toon.rows]
+        settings = scene.zzz_toon
+        run = {}
+        if settings.scan_root is not None:
+            raw_run = settings.scan_root.get('zzz_run', '')
+            if raw_run:
+                try:
+                    run = json.loads(raw_run)
+                except (ValueError, TypeError):
+                    run = {}
+        elif characters.REGISTRY in scene and scene.get(characters.ACTIVE):
+            try:
+                member = characters.resolve_character(scene, scene.get(characters.ACTIVE))
+                run = json.loads(member.root.get('zzz_run', '{}'))
+            except (ValueError, RuntimeError, TypeError, ReferenceError):
+                run = {}
+        else:
+            try:
+                run = json.loads(scene.get('zzz_run', '{}'))
+            except (ValueError, TypeError):
+                run = {}
+        rows = []
+        for row in settings.rows:
+            try:
+                detail = json.loads(row.evidence_json or '{}')
+            except (ValueError, TypeError):
+                detail = {}
+            rows.append({
+                'slot': row.slot, 'name': row.source_name, 'role': row.role, 'stem': row.stem,
+                'source': row.backend, 'manual': row.user_selected, 'keep_original': row.keep_original,
+                'warning': row.warning_text, 'detail': detail,
+            })
         originals = {row['slot']: row for row in run.get('mapping', ())}
         for row in rows:
             source = originals.get(row['slot'])
@@ -205,13 +299,22 @@ class ZZZ_OT_mapping_report(bpy.types.Operator):
 class ZZZ_OT_mapping_unresolved(bpy.types.Operator):
     bl_idname = 'zzz_toon.mapping_unresolved'
     bl_label = '定位下一项待确认材质'
+    bl_description = '在材质映射列表中自动跳到下一个未确认或低置信度的材质槽，方便逐项核对'
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        return bool(scene is not None and hasattr(scene, 'zzz_toon') and scene.zzz_toon.rows)
 
     def execute(self, context):
         settings = context.scene.zzz_toon
         for offset in range(1, len(settings.rows) + 1):
             index = (settings.row_index + offset) % len(settings.rows)
             row = settings.rows[index]
-            confidence = json.loads(row.evidence_json or '{}').get('confidence')
+            try:
+                confidence = json.loads(row.evidence_json or '{}').get('confidence')
+            except (ValueError, TypeError):
+                confidence = None
             if not row.user_selected and (row.keep_original or confidence is not None and confidence < .8):
                 settings.row_index = index
                 return {'FINISHED'}
@@ -242,9 +345,10 @@ class ZZZ_OT_showcase(bpy.types.Operator):
         self.kind = context.scene.zzz_toon.showcase_framing
         try:
             self._update(context)
-        except (RuntimeError, ValueError, ReferenceError):
+        except (RuntimeError, ValueError, ReferenceError, AttributeError) as exc:
             preview_studio.stop_orbit(self.key)
-            raise
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -289,8 +393,24 @@ class ZZZ_OT_showcase(bpy.types.Operator):
 class ZZZ_OT_showcase_render(bpy.types.Operator):
     bl_idname = 'zzz_toon.showcase_render'
     bl_label = '输出展示序列'
+    bl_description = '按当前构图和取景范围批量渲染角色展示图或 360° 转台（不改动正式相机与动作）'
     count: IntProperty(default=4, min=1, max=360)
     directory: StringProperty(subtype='DIR_PATH')
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.get('zzz_run'))
+
+    @classmethod
+    def description(cls, context, properties):
+        count = getattr(properties, 'count', 4)
+        if count == 4:
+            return '以当前姿态渲染正/侧/背四方向展示 PNG，并记录 render.json 指标（自动恢复原相机与输出格式）'
+        if count == 8:
+            return '以当前姿态渲染 8 个等距角度的展示 PNG，并记录 render.json 指标（自动恢复原相机与输出格式）'
+        if count > 8:
+            return f'以当前姿态输出 {count} 帧 360° 转台 PNG 序列（若本机已安装 FFmpeg，将同时编码 MP4 视频）'
+        return cls.bl_description
 
     def invoke(self, context, event):
         self.directory = bpy.path.abspath(context.scene.zzz_toon.output_dir or '//')
@@ -301,7 +421,8 @@ class ZZZ_OT_showcase_render(bpy.types.Operator):
         folder = Path(bpy.path.abspath(self.directory)) / ('ZZZ_Showcase_' + uuid4().hex[:8])
         try:
             metadata = preview_studio.render_views(context, folder, context.scene.zzz_toon.showcase_framing,
-                                                   self.count, video=self.count > 8)
+                                                   self.count, video=self.count > 8,
+                                                   scope=context.scene.zzz_toon.showcase_scope)
         except (OSError, RuntimeError, ValueError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
@@ -341,16 +462,30 @@ class ZZZ_PT_look_profiles(bpy.types.Panel):
     def draw(self, context):
         scene, layout = context.scene, self.layout
         settings = scene.zzz_toon
-        can_reset = _auto_profile(scene) is not None
+        can_reset = _has_auto_profile(scene)
+        active_owner = characters.active_owner(scene)
+        scan_root = settings.scan_root
+        rows_match_active = True
+        if scan_root is not None:
+            if 'zzz_run' not in scan_root:
+                rows_match_active = False
+            elif active_owner:
+                try:
+                    rows_match_active = json.loads(scan_root['zzz_run']).get('owner') == active_owner
+                except (ValueError, TypeError):
+                    rows_match_active = False
         index = settings.row_index
-        if 0 <= index < len(settings.rows):
+        if not rows_match_active:
+            hint_box = layout.box()
+            hint_box.label(text='当前材质列表属于新导入/非活动角色，完成配置或切换编辑角色后再调整材质调色。', icon='INFO')
+        elif 0 <= index < len(settings.rows):
             slot = settings.rows[index].slot
             for obj, mat, core in look_profiles.material_cores(scene):
                 if obj.get('zzz_source_slot') != slot:
                     continue
                 role = mat.get('preview_role')
                 box = layout.box()
-                box.label(text=settings.rows[index].source_name)
+                box.label(text='当前槽调色 · ' + settings.rows[index].source_name, icon='MATERIAL')
                 names = HAIR if role == 'hair' else FACE if role == 'face' else MATERIAL
                 if role == 'stocking':
                     names += ('Stocking Amount', 'Stocking Density', 'Stocking Power')
@@ -384,38 +519,50 @@ class ZZZ_PT_look_profiles(bpy.types.Panel):
                                     box.prop(mod, f'["{ident}"]', text=LABELS.get(socket.name, socket.description))
         comp = queries.scene_compositor_tree(scene)
         if comp:
+            section_titles = {
+                'ZZZ_EyeThrough': ('眼透精细参数', 'HIDE_OFF'),
+                'ZZZ_RimStyle': ('边缘光风格', 'LIGHT_POINT'),
+                art_grade.GROUP: ('后期分级调色', 'COLOR'),
+            }
             for group, names in (('ZZZ_EyeThrough', ('EyeDistance', 'EyeWhiteProtection', 'EyeFalloff', 'BrowFalloff')),
                                  ('ZZZ_RimStyle', ('Mode', 'Left Color', 'Right Color')),
                                  (art_grade.GROUP, (*art_grade.CONTROLS, *art_grade.COLOR_CONTROLS))):
-                node = comp.nodes.get(group)
+                name = characters.eye_node_name(scene) if group == 'ZZZ_EyeThrough' else group
+                node = comp.nodes.get(name)
                 if node is not None:
                     box = layout.box()
+                    title, icon = section_titles[group]
+                    box.label(text=title, icon=icon)
                     _sockets(box, node, names)
                     if group == 'ZZZ_EyeThrough':
+                        erow = box.row(align=True)
                         for key in ('自然', '强化', '仅正面', '关闭'):
-                            _action(box, key, 'EYE', key)
+                            _action(erow, key, 'EYE', key)
                     elif group == art_grade.GROUP:
+                        grid = box.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
                         for key in art_grade.PRESETS:
-                            _action(box, key, 'POST', key)
+                            _action(grid, key, 'POST', key)
         box = layout.box()
+        box.label(text='外观预设与 A/B 对比', icon='PRESET')
         box.prop(settings, 'look_name')
         row = box.row(align=True)
         _action(row, '保存', 'SAVE')
         _action(row, '应用', 'LOAD')
         box.prop(settings, 'look_categories')
+        ab = box.row(align=True)
         for slot in ('A', 'B'):
-            row = box.row(align=True)
-            _action(row, '保存 ' + slot, 'SAVE', slot)
-            _action(row, '应用 ' + slot, 'LOAD', slot)
-        _action(box, '查看 A/B 差异', 'DIFF')
-        reset = box.row()
+            _action(ab, '存 ' + slot, 'SAVE', slot)
+            _action(ab, '用 ' + slot, 'LOAD', slot)
+        act_row = box.row(align=True)
+        _action(act_row, '查看 A/B 差异', 'DIFF')
+        reset = act_row.row(align=True)
         reset.enabled = can_reset
-        _action(reset, '恢复所选类别自动参数', 'RESET')
-        if not reset.enabled:
+        _action(reset, '恢复自动参数', 'RESET')
+        if not can_reset:
             box.label(text='此工程没有自动参数快照，可保存自定义外观或 A/B。', icon='INFO')
         row = box.row(align=True)
-        row.operator(ZZZ_OT_look_import.bl_idname)
-        row.operator(ZZZ_OT_look_export.bl_idname)
+        row.operator(ZZZ_OT_look_import.bl_idname, text='导入 JSON', icon='IMPORT')
+        row.operator(ZZZ_OT_look_export.bl_idname, text='导出 JSON', icon='EXPORT')
 
 
 class ZZZ_PT_showcase(bpy.types.Panel):
@@ -430,11 +577,27 @@ class ZZZ_PT_showcase(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        layout.prop(context.scene.zzz_toon, 'showcase_framing')
-        layout.operator(ZZZ_OT_showcase.bl_idname)
-        layout.label(text='视口使用眼区近似，F12 使用双层深度合成')
-        for count, name in ((4, '四视图'), (8, '八视图'), (72, '360° 转台帧序列')):
-            layout.operator(ZZZ_OT_showcase_render.bl_idname, text=name).count = count
+        box = layout.box()
+        box.label(text='交互预览', icon='VIEW_CAMERA')
+        box.prop(context.scene.zzz_toon, 'showcase_framing')
+        show_scope = False
+        if characters.REGISTRY in context.scene:
+            try:
+                show_scope = len(characters.list_characters(context.scene)) > 1
+            except (ValueError, RuntimeError, ReferenceError):
+                show_scope = False
+        if show_scope:
+            box.prop(context.scene.zzz_toon, 'showcase_scope')
+        box.operator(ZZZ_OT_showcase.bl_idname, icon='ORIENTATION_GIMBAL')
+        box.label(text='视口为眼区近似，F12 为双层深度合成', icon='INFO')
+
+        out_box = layout.box()
+        out_box.label(text='批量出图（自动还原原相机）', icon='RENDER_STILL')
+        views = out_box.row(align=True)
+        views.operator(ZZZ_OT_showcase_render.bl_idname, text='四视图', icon='VIEW_ORTHO').count = 4
+        views.operator(ZZZ_OT_showcase_render.bl_idname, text='八视图', icon='VIEW_ORTHO').count = 8
+        out_box.operator(ZZZ_OT_showcase_render.bl_idname, text='输出 360° 转台（72 帧 / MP4）',
+                         icon='RENDER_ANIMATION').count = 72
 
 
 CLASSES = (

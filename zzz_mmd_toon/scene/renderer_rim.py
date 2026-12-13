@@ -3,7 +3,7 @@
 import json
 import math
 import bpy
-from ..core import node_layout
+from ..core import node_layout, queries
 from . import art_grade, compositor_post
 
 GROUP = 'ZZZ_ScreenSpaceRim'
@@ -344,3 +344,103 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     view.label = '实时查看器'
     node_layout.layout_tree(tree, x_gap=130.0, y_pad=72.0)
     return tree
+
+def member_aov(owner, channel):
+    return f'ZZZ_{channel}_{owner}'
+
+
+def install_member_aovs(parts, owner):
+    """Copy the already shell-masked payload to explicitly owned AOVs."""
+    seen = set()
+    for obj in parts.values():
+        for material in obj.data.materials:
+            if not material or not material.node_tree or material.get('zzz_owner') != owner:
+                continue
+            wrapper = material.node_tree.nodes.get('ZZZ_GameEnhancement')
+            tree = wrapper.node_tree if wrapper is not None and wrapper.type == 'GROUP' else material.node_tree
+            if tree.as_pointer() in seen:
+                continue
+            seen.add(tree.as_pointer())
+            for original in tuple(tree.nodes):
+                if original.type != 'OUTPUT_AOV' or original.aov_name not in {'Hair', 'Eye', 'Eyebrow'}:
+                    continue
+                name = member_aov(owner, original.aov_name)
+                if tree.nodes.get(name) is not None:
+                    continue
+                aov = tree.nodes.new('ShaderNodeOutputAOV')
+                aov.name = aov.aov_name = name
+                aov.location = original.location.x + 220, original.location.y
+                source = original.inputs['Value']
+                if source.is_linked:
+                    tree.links.new(source.links[0].from_socket, aov.inputs['Value'])
+                else:
+                    aov.inputs['Value'].default_value = source.default_value
+
+
+def _ensure_aov(layer, name):
+    if not any(aov.name == name for aov in layer.aovs):
+        aov = layer.aovs.add()
+        aov.name, aov.type = name, 'VALUE'
+
+
+def bind_member_eye(scene, owner, layer, *, previous_owner=None, eye_opacity=None, brow_opacity=None):
+    """Connect this role only, then feed the shared post chain once."""
+    tree = queries.scene_compositor_tree(scene)
+    main = scene.view_layers['ViewLayer']
+    names = {channel: member_aov(owner, channel) for channel in ('Hair', 'Eye', 'Eyebrow')}
+    _ensure_aov(main, names['Hair'])
+    for channel in ('Eye', 'Eyebrow'):
+        _ensure_aov(layer, names[channel])
+    main.update_render_passes()
+    layer.update_render_passes()
+    body = next(node for node in tree.nodes if node.type == 'R_LAYERS' and node.layer == main.name)
+    if previous_owner is None:
+        node = tree.nodes[EYE_THROUGH_GROUP]
+        eye = next(node for node in tree.nodes if node.type == 'R_LAYERS' and node.layer == layer.name)
+    else:
+        old_name = EYE_THROUGH_GROUP if previous_owner == scene.get('zzz_owner') else f'ZZZ_EyeThrough_{previous_owner}'
+        previous = tree.nodes[old_name]
+        old_output = previous.outputs['Image']
+        consumers = [link.to_socket for link in old_output.links]
+        eye = tree.nodes.new('CompositorNodeRLayers')
+        eye.scene, eye.layer = scene, layer.name
+        node = tree.nodes.new('CompositorNodeGroup')
+        node.node_tree = eye_through_group(owner, depth=True)
+        node.name = EYE_THROUGH_GROUP if owner == scene.get('zzz_owner') else f'ZZZ_EyeThrough_{owner}'
+        node.inputs['EyeOpacity'].default_value = DEFAULT_EYE_OPACITY if eye_opacity is None else eye_opacity
+        node.inputs['BrowOpacity'].default_value = DEFAULT_BROW_OPACITY if brow_opacity is None else brow_opacity
+        tree.links.new(old_output, node.inputs['BodyImage'])
+        tree.links.new(body.outputs['Depth'], node.inputs['BodyDepth'])
+        tree.links.new(eye.outputs['Depth'], node.inputs['EyeDepth'])
+        tree.links.new(eye.outputs['Image'], node.inputs['EyeImage'])
+        for consumer in consumers:
+            tree.links.new(node.outputs['Image'], consumer)
+    for source, channel, socket in ((body, 'Hair', 'HairMask'), (eye, 'Eye', 'EyeMask'), (eye, 'Eyebrow', 'BrowMask')):
+        tree.links.new(source.outputs[names[channel]], node.inputs[socket])
+    return node
+
+def unbind_member_eye(scene, owner, eye_layer):
+    """Remove one joined compositor branch and reconnect its predecessor."""
+    tree = queries.scene_compositor_tree(scene)
+    node_name = EYE_THROUGH_GROUP if owner == scene.get('zzz_owner') else f'ZZZ_EyeThrough_{owner}'
+    node = tree.nodes.get(node_name)
+    eye = next((n for n in tree.nodes if n.type == 'R_LAYERS' and n.layer == eye_layer.name), None)
+    if node is None or eye is None or len(node.inputs['BodyImage'].links) != 1:
+        raise RuntimeError('角色眼层结构无法确认')
+    previous = node.inputs['BodyImage'].links[0].from_socket
+    for target in [link.to_socket for link in node.outputs['Image'].links]:
+        tree.links.new(previous, target)
+    node_tree = node.node_tree
+    tree.nodes.remove(node)
+    tree.nodes.remove(eye)
+    if node_tree is not None and node_tree.users == 0 and node_tree.name.startswith(EYE_THROUGH_GROUP):
+        try:
+            bpy.data.node_groups.remove(node_tree)
+        except (RuntimeError, ReferenceError):
+            pass
+    main = scene.view_layers['ViewLayer']
+    hair = next((aov for aov in main.aovs if aov.name == member_aov(owner, 'Hair')), None)
+    if hair is not None:
+        main.aovs.remove(hair)
+    scene.view_layers.remove(eye_layer)
+    main.update_render_passes()

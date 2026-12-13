@@ -320,7 +320,9 @@ def attach(ob, owner, *, skin_image=None, skin_id=None, enabled=False, strength=
 def _iter_scene_skin_modifiers(scene):
     if scene is None:
         return
-    owner = scene.get('zzz_owner')
+    from ..core import characters
+
+    owner = characters.active_owner(scene) or scene.get('zzz_owner')
     if not owner:
         return
     for ob in getattr(scene, 'objects', ()):

@@ -28,7 +28,7 @@ def shade_fringe(g, inputs, entry):
                   g.math('GREATER_THAN', inputs['Fringe Mode'], .5))
 
 
-def configure(faces, hair, keep, owner, scene, scale):
+def configure(faces, hair, keep, owner, scene, scale, *, holder=None):
     """Use per-slot selection on the evaluated character without changing author geometry."""
     if not faces or not hair:
         return {'sources': [], 'fallback': 'No eligible face or opaque hair slots'}
@@ -44,6 +44,16 @@ def configure(faces, hair, keep, owner, scene, scale):
                        for corner in obj.bound_box) > .025 * scale
         selected[slot] = in_front or selected.get(slot, False)
         labels[slot] = obj.get('zzz_source_name', obj.name)
+    face_cores = []
+    for face in faces:
+        material = next((mat for mat in face.data.materials if mat and mat.use_nodes), None)
+        wrapper = material.node_tree.nodes.get('ZZZ_GameEnhancement') if material else None
+        core = wrapper.node_tree.nodes.get('ZZZ_Toon') if wrapper and wrapper.node_tree else None
+        if core is None or 'Fringe Mode' not in core.inputs:
+            continue
+        face_cores.append((face, core))
+    if not face_cores:
+        return {'sources': [], 'fallback': 'No face toon core found'}
     group = bpy.data.node_groups.new('ZZZ_FringeShadow', 'GeometryNodeTree')
     group['zzz_owner'] = owner
     for direction in ('INPUT', 'OUTPUT'):
@@ -61,18 +71,13 @@ def configure(faces, hair, keep, owner, scene, scale):
     group.links.new(incoming.outputs['Geometry'], outgoing.inputs['Geometry'])
     outgoing.location.x = 240.
     cores = set()
-    for face in faces:
-        material = next((mat for mat in face.data.materials if mat and mat.use_nodes), None)
-        wrapper = material.node_tree.nodes.get('ZZZ_GameEnhancement') if material else None
-        core = wrapper.node_tree.nodes.get('ZZZ_Toon') if wrapper and wrapper.node_tree else None
-        if core is None or 'Fringe Mode' not in core.inputs:
-            continue
+    for face, core in face_cores:
         cores.add(core)
         modifier = face.modifiers.new('ZZZ Fringe Shadow', 'NODES')
         modifier.node_group = group
         for socket in group.interface.items_tree:
             if socket.name in editable:
                 queries.gn_mod_set_input(modifier, socket.identifier, socket.default_value)
-    fringe_depth.create(scene, sorted(cores, key=lambda core: core.id_data.name), owner, keep, scale)
+    fringe_depth.create(scene, sorted(cores, key=lambda core: core.id_data.name), owner, keep, scale, holder=holder)
     return {'sources': [labels[slot] for slot, enabled in selected.items() if enabled],
             'fallback': None if any(selected.values()) else 'No front hair slot found'}

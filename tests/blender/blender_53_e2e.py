@@ -17,6 +17,7 @@ Exit code: 0 only when every check passes; any failure raises (Blender exits 1).
 """
 import json
 import os
+import struct
 import sys
 import time
 import traceback
@@ -137,6 +138,16 @@ def main():
     pngs = [p for p in output.rglob('*.png') if p.stat().st_size > 1024]
     check('render_png', bool(pngs), [str(p) for p in pngs][:3])
     image = pngs[0]
+    with image.open('rb') as file:
+        header = file.read(24)
+    png_size = struct.unpack('>II', header[16:24])
+    expected_size = scene.render.resolution_x, scene.render.resolution_y
+    percentage = scene.render.resolution_percentage
+    expected_pixels = tuple(value * percentage // 100 for value in expected_size)
+    check('actual_png_dimensions', png_size == expected_pixels, (png_size, expected_pixels))
+    preset = report.get('render_preset')
+    if preset is not None:
+        check('reported_preset_dimensions', tuple(preset['resolution']) == expected_size, preset)
 
     main = scene.view_layers.get('ViewLayer')
     eye = scene.view_layers.get('Eye')

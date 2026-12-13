@@ -103,3 +103,53 @@ def _build(context, owner, eye_opacity=None, brow_opacity=None):
     tree = light_head.build(owner, keep['Sun'], keep['HeadCenter'], keep['HeadForward'], keep['HeadRight'])
     renderer_rim.chain(scene, eye_opacity=eye_opacity, brow_opacity=brow_opacity)
     return scene, {'LightHead': tree}, keep, cols, controls
+
+def build_member(scene, owner, sun):
+    """Create only the private collections and head controls in an existing scene."""
+    container = bpy.data.collections.new('ZZZ_角色_' + owner[:8])
+    container['zzz_owner'] = owner
+    container['zzz_collection_role'] = 'member'
+    scene.collection.children.link(container)
+    cols = {}
+    for role in ('Collection', 'Eye', 'Hair'):
+        col = bpy.data.collections.new(f'ZZZ_{role}_{owner[:8]}')
+        col['zzz_owner'], col['zzz_collection_role'] = owner, role
+        container.children.link(col)
+        cols[role] = col
+    controls = bpy.data.collections.new('ZZZ_控制_' + owner[:8])
+    container.children.link(controls)
+    keep = {'Camera': scene.camera, 'Sun': sun}
+    for name, location in HEADS.items():
+        ob = bpy.data.objects.new(name, None)
+        ob.empty_display_type, ob.location, ob.hide_render = 'PLAIN_AXES', location, True
+        ob['zzz_owner'] = owner
+        controls.objects.link(ob)
+        keep[name] = ob
+    layer = member_eye_layer(scene, cols, container, 'ZZZ_Eye_' + owner)
+    tree = light_head.build(owner, sun, *(keep[name] for name in HEADS))
+    return {'LightHead': tree}, keep, cols, controls, container, layer
+
+
+def member_eye_layer(scene, cols, container, name):
+    layer = scene.view_layers.new(name)
+    layer.use_pass_z = True
+    owner = container.get('zzz_owner')
+    for child in layer.layer_collection.children:
+        col = child.collection
+        if col == container:
+            continue
+        col_owner = col.get('zzz_owner')
+        if col.get('zzz_stage_collection') or col.name == 'ZZZ_舞台环境':
+            child.exclude = True
+        elif col_owner and owner and col_owner != owner:
+            child.exclude = True
+    branch = layer.layer_collection.children[container.name]
+    branch.children[cols['Collection'].name].holdout = True
+    branch.children[cols['Hair'].name].exclude = True
+    for item in branch.children:
+        if item.collection.get('zzz_collection_role') == 'unproven_overlay':
+            item.exclude = True
+    for label in ('Eye', 'Eyebrow'):
+        item = layer.aovs.add()
+        item.name, item.type = label, 'VALUE'
+    return layer

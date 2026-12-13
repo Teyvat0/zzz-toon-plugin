@@ -2,7 +2,9 @@
 """主渲染面板、环境能力诊断展示与高级/回退面板。"""
 import sys
 import bpy
+from ..core import characters
 from ..core import capabilities
+from ..core import update_check
 from ..scene import lighting
 from . import ui_text
 
@@ -11,6 +13,9 @@ _STATUS_ICON = {'info': 'INFO', 'warn': 'ERROR', 'error': 'CANCEL', 'done': 'CHE
 
 
 def _addon_version():
+    ver = update_check.current_version()
+    if ver > (0, 0, 0):
+        return update_check.format_version(ver)
     info = getattr(sys.modules.get(_ADDON_PACKAGE), 'bl_info', None) or {}
     return '.'.join(str(x) for x in info.get('version', ()))
 
@@ -37,6 +42,34 @@ def _row_icon(item):
     if ui_text.is_transparent(item.transparency, item.transparent_auto):
         return 'GHOST_ENABLED'
     return 'MATERIAL_DATA' if item.keep_original else 'CHECKMARK'
+
+
+def _selected_new_root(context):
+    """Return the uniquely selected unconfigured MMD ROOT inside an active render scene."""
+    scene = getattr(context, 'scene', None)
+    if scene is None or not scene.get('zzz_run'):
+        return None
+    def _root_of(obj):
+        cur = obj
+        while cur is not None:
+            if getattr(cur, 'mmd_type', None) == 'ROOT':
+                return cur
+            cur = cur.parent
+        return None
+    active = getattr(context, 'active_object', None)
+    if active is not None:
+        r = _root_of(active)
+        if r is not None:
+            return r if 'zzz_run' not in r else None
+    roots = {}
+    for obj in (getattr(context, 'selected_objects', ()) or ()):
+        r = _root_of(obj)
+        if r is not None:
+            roots[r.as_pointer()] = r
+    if len(roots) == 1:
+        only = next(iter(roots.values()))
+        return only if 'zzz_run' not in only else None
+    return None
 
 
 def _draw_status(layout, context, settings):
@@ -67,12 +100,48 @@ class ZZZ_PT_panel(bpy.types.Panel):
     def draw(self, context):
         layout, settings = self.layout, context.scene.zzz_toon
         layout.use_property_split = False
+        upd = update_check.get_state()
+        if upd.get('status') == 'update_available' and not upd.get('dismissed'):
+            ubox = layout.box()
+            urow = ubox.row(align=True)
+            urow.label(text=f"发现新版本 v{upd['latest']}", icon='URL')
+            urow.operator('zzz_toon.dismiss_update', text='', icon='X', emboss=False)
+            _wrapped(ubox, context, upd.get('message') or f"最新版本 v{upd['latest']} 已发布", 'NONE', limit=3)
+            op = ubox.operator('wm.url_open', text='前往 GitHub 下载新版', icon='IMPORT')
+            op.url = upd.get('url') or update_check.RELEASES_URL
         rep = _environment()
         if not rep['can_render']:
             box = layout.box()
             box.alert = not rep['can_scan']
             for idx, line in enumerate(rep.get('missing_capabilities') or ()):
                 _wrapped(box, context, line, 'ERROR' if not rep['can_scan'] and idx == 0 else 'INFO', limit=4)
+        if characters.REGISTRY in context.scene:
+            members_box = layout.box()
+            try:
+                members = characters.list_characters(context.scene)
+            except (ValueError, RuntimeError, ReferenceError) as exc:
+                members_box.label(text='同场角色', icon='COMMUNITY')
+                members_box.label(text=str(exc), icon='ERROR')
+                members = ()
+            else:
+                members_box.label(text=f'同场角色（{len(members)} 人）', icon='COMMUNITY')
+            for member in members:
+                row = members_box.row(align=True)
+                if member.error:
+                    row.label(text=f'{member.label} · {member.error}', icon='ERROR')
+                else:
+                    active = member.char_id == context.scene.get(characters.ACTIVE)
+                    row.operator('zzz_toon.select_member', text=member.label, depress=active).char_id = member.char_id
+                    if len(members) > 1 and member.root.get('zzz_member_collection') is not None:
+                        row.operator('zzz_toon.remove_member', text='', icon='X').char_id = member.char_id
+            if len(members) > 1:
+                members_box.operator('zzz_toon.scene_physics', icon='PHYSICS')
+        new_root = _selected_new_root(context)
+        if new_root is not None:
+            join_hint = layout.box()
+            _wrapped(join_hint, context,
+                     f'检测到新导入角色「{new_root.name}」：请先在下方「1 角色资源设置」确认/切换此角色的资源目录（或勾选免资源模式），再点击「3 配置并加入当前场景」。',
+                     'ADD', limit=4)
         col = layout.column(align=True)
         col.label(text='1  角色资源设置')
         col.prop(settings, 'no_resource_mode')
@@ -81,6 +150,7 @@ class ZZZ_PT_panel(bpy.types.Panel):
         else:
             _wrapped(col, context, '选这个角色的游戏资源文件夹（里面要有 Materials 和 Textures，放着材质 JSON 与贴图）。', 'INFO', limit=4)
             col.prop(settings, 'resource_dir', text='', icon='FILE_FOLDER')
+            col.prop(settings, 'use_shared_mapping')
             if settings.resource_dir:
                 col.operator('zzz_toon.find_resources', icon='VIEWZOOM')
         layout.separator(factor=.4)
@@ -94,13 +164,14 @@ class ZZZ_PT_panel(bpy.types.Panel):
         row.operator('zzz_toon.scan', text='2  扫描材质', icon='VIEWZOOM')
         big = layout.row(align=True)
         big.scale_y = 1.7
-        big.operator('zzz_toon.run', text='3  一键配置并渲染', icon='RENDER_STILL')
+        if new_root is not None:
+            big.operator('zzz_toon.run', text='3  配置并加入当前场景', icon='ADD')
+        else:
+            big.operator('zzz_toon.run', text='3  一键配置并渲染', icon='RENDER_STILL')
+        if not context.scene.get('zzz_run') and any(sc != context.scene and sc.get('zzz_run') for sc in bpy.data.scenes):
+            layout.operator('zzz_toon.join_scene', icon='ADD')
         _draw_status(layout, context, settings)
-        tip = layout.box()
-        tip.label(text='出图后头发/部件整块发黑？', icon='INFO')
-        _wrapped(tip, context,
-                 '先看有没有带 + 的重复层（映射表里取消它的勾即可，只影响这一层）；没有 + 层还是黑，就在映射表里把那一行的「着色来源」改成「保留MMD原材质」。',
-                 'NONE', limit=4)
+        _wrapped(layout, context, '部件发黑：先在「材质映射」关掉 + 层，或改「保留MMD原材质」（详见「高级与回退」）。', 'INFO', limit=3)
         if lighting.group_for(context.scene):
             layout.prop(settings, 'main_light', text='主光', icon='LIGHT_SUN')
 
@@ -118,24 +189,34 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         layout, settings = self.layout, context.scene.zzz_toon
         layout.use_property_split = True
         layout.use_property_decorate = False
-        col = layout.column(align=True)
+
+        box_param = layout.box()
+        box_param.label(text='描边、皮肤平滑与镀铬', icon='MODIFIER')
+        col = box_param.column(align=True)
         col.prop(settings, 'outline_scale')
         col.prop(settings, 'skin_smooth')
         if settings.skin_smooth:
             col.prop(settings, 'skin_smooth_strength', slider=True)
         col.prop(settings, 'show_unproven_overlays')
-        hint = layout.box()
-        hint.label(text='头发或某个部位发黑？先看这里', icon='INFO')
-        _wrapped(hint, context,
-                 '发黑两种可能：①名字以 + 结尾的重复层（映射表里单独关掉那个槽）；②该槽套错了游戏材质（把该行「着色来源」改成「保留MMD原材质」，用模型自带贴图）。下面这个勾是全部一起关 + 层的应急开关。',
-                 'NONE', limit=6)
+        col.separator(factor=.3)
         col.prop(settings, 'chrome_hue')
         col.prop(settings, 'chrome_sat')
         col.prop(settings, 'chrome_val')
-        col.prop(settings, 'keep_runs')
-        col.prop(settings, 'rollback_archives')
+        hint = box_param.box()
+        hint.label(text='头发或部位发黑排查', icon='INFO')
+        _wrapped(hint, context,
+                 '①名字带 + 的重复层：在「材质映射」单独取消勾选；②不带 + 仍发黑：改选「保留MMD原材质」。上方「显示未证明的加法叠层」为全部 + 层一键开关。',
+                 'NONE', limit=4)
+
+        box_disk = layout.box()
+        box_disk.label(text='输出保留与运行选项', icon='DISK_DRIVE')
+        col_d = box_disk.column(align=True)
+        col_d.prop(settings, 'keep_runs')
+        col_d.prop(settings, 'rollback_archives')
+        box_disk.use_property_split = False
+        box_disk.operator('zzz_toon.run', text='仅配置，不渲染', icon='MATERIAL').render = False
+
         layout.use_property_split = False
-        layout.operator('zzz_toon.run', text='仅配置，不渲染', icon='MATERIAL').render = False
 
         cap_box = layout.box()
         cap_box.label(text='环境能力矩阵', icon='SYSTEM')
@@ -152,4 +233,16 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         box.label(text='回退', icon='LOOP_BACK')
         box.prop(settings, 'checkpoint_path', text='')
         box.operator('zzz_toon.restore', icon='FILE_REFRESH')
+
+        upd_box = layout.box()
+        upd_row = upd_box.row(align=True)
+        upd_row.label(text='插件版本 v' + _addon_version(), icon='URL')
+        upd_row.operator('zzz_toon.check_update', text='检查更新', icon='FILE_REFRESH')
+        upd_info = update_check.get_state()
+        if upd_info.get('message'):
+            _wrapped(upd_box, context, upd_info['message'],
+                     'INFO' if upd_info.get('status') != 'error' else 'ERROR', limit=3)
+        if upd_info.get('status') == 'update_available':
+            op = upd_box.operator('wm.url_open', text='前往下载 v' + upd_info['latest'], icon='IMPORT')
+            op.url = upd_info.get('url') or update_check.RELEASES_URL
         _wrapped(layout, context, '背面剔除按 PMX/JSON 推断，异常请自行检查。不含角色模型、贴图或游戏 JSON。', 'INFO', limit=6)

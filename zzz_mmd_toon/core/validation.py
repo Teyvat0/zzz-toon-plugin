@@ -643,6 +643,8 @@ def shader_state_data(parts):
                 raise RuntimeError('原材质槽引用已被替换: ' + ob.name + '/' + str(index))
             if mat is None or not mat.get('zzz_owner'):
                 continue
+            if not mat.use_nodes or mat.node_tree is None:
+                raise RuntimeError('材质节点树已关闭或缺失: ' + mat.name)
             native = mat.node_tree.nodes.get('mmd_shader')
             expected_tree = mat.get('zzz_native_tree_ref')
             if native is None or native.type != 'GROUP' or expected_tree is None or native.node_tree != expected_tree:
@@ -697,17 +699,53 @@ def shader_state(parts):
     return digest(shader_state_data(parts))
 
 
-def configured_graph_matches(scene):
+def _check_render_compositor(scene, compositor):
+    comp_tree = scene_compositor_tree(scene)
+    if not scene.render.use_compositing or comp_tree is None:
+        raise RuntimeError('双层合成器被关闭')
+    required = {'ViewLayer'}
+    required.update(layer.name for layer in scene.view_layers
+                    if layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))
+    for name in required:
+        layer = scene.view_layers.get(name)
+        if layer is None or not layer.use or not layer.use_pass_z:
+            raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
+    if compositor and digest(graph_state(comp_tree)) != compositor:
+        raise RuntimeError('已配置的双层合成链路被修改；请回退后重新配置')
+    rlayers = [n for n in comp_tree.nodes if n.type == 'R_LAYERS']
+    if not required.issubset({n.layer for n in rlayers}) or any(n.scene != scene for n in rlayers):
+        raise RuntimeError('合成器引用了其它场景或缺少眼层')
+    if not any(n.type in {'COMPOSITE', 'GROUP_OUTPUT'} and n.inputs and n.inputs[0].is_linked for n in comp_tree.nodes):
+        raise RuntimeError('合成器输出已断开')
+
+def configured_graph_matches(scene, *, authored=False):
     """Validate the configured graph baseline before allowing preview shortcuts."""
     try:
-        run = json.loads(scene.get('zzz_run', '{}'))
-        owner = scene.get('zzz_owner')
-        meshes = {int(obj['zzz_slot']): obj for obj in scene.objects
-                  if obj.type == 'MESH' and obj.get('zzz_owner') == owner and 'zzz_slot' in obj}
-        comp = scene_compositor_tree(scene)
-        return bool(run.get('shader') and comp and shader_state(meshes) == run['shader']
-                    and digest(graph_state(comp)) == run.get('compositor'))
-    except (RuntimeError, ValueError, ReferenceError):
+        from .characters import list_characters, slot_parts
+
+        members = list_characters(scene)
+        if not members or any(member.error for member in members):
+            return False
+        runs = [json.loads(member.root['zzz_run']) for member in members]
+        compositor = scene.get('zzz_compositor_digest') or runs[0].get('compositor')
+        if not compositor or (len(members) > 1 and not scene.get('zzz_compositor_digest')):
+            return False
+        _check_render_compositor(scene, compositor)
+        for member, run in zip(members, runs):
+            meshes = slot_parts(scene, member.owner)
+            layer_name = run.get('eye_layer', 'Eye')
+            if scene.view_layers.get(layer_name) is None or shader_state(meshes) != member.root.get('zzz_member_shader', run.get('shader')):
+                return False
+            if authored:
+                from .dependencies import verify_retained_images
+                verify_retained_images(run.get('retained_images', []))
+                if mesh_state(meshes) != run.get('mesh'):
+                    return False
+                for path, expected in run.get('resource_hashes', {}).items():
+                    if not Path(path).is_file() or file_hash(path) != expected:
+                        return False
+        return True
+    except (RuntimeError, ValueError, ReferenceError, TypeError, KeyError, AttributeError, OSError):
         return False
 
 
@@ -716,26 +754,13 @@ def active_images(parts):
     return reachable(parts)
 
 
-def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=None):
+def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=None, *, eye_layer="Eye"):
     """Required dependency checks while allowing normal VMD/camera/light edits."""
     import bpy
     from mathutils import Vector
     if scene.camera is None or scene.camera.type != 'CAMERA' or scene.camera.name not in scene.objects:
         raise RuntimeError('渲染相机丢失或不属于当前场景')
-    comp_tree = scene_compositor_tree(scene)
-    if not scene.render.use_compositing or comp_tree is None:
-        raise RuntimeError('双层合成器被关闭')
-    for name in ('ViewLayer', 'Eye'):
-        layer = scene.view_layers.get(name)
-        if layer is None or not layer.use or not layer.use_pass_z:
-            raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
-    if compositor and digest(graph_state(comp_tree)) != compositor:
-        raise RuntimeError('已配置的双层合成链路被修改；请回退后重新配置')
-    rlayers = [n for n in comp_tree.nodes if n.type == 'R_LAYERS']
-    if not {'ViewLayer', 'Eye'}.issubset({n.layer for n in rlayers}) or any(n.scene != scene for n in rlayers):
-        raise RuntimeError('合成器引用了其它场景或缺少眼层')
-    if not any(n.type in {'COMPOSITE', 'GROUP_OUTPUT'} and n.inputs and n.inputs[0].is_linked for n in comp_tree.nodes):
-        raise RuntimeError('合成器输出已断开')
+    _check_render_compositor(scene, compositor)
     from .dependencies import compositor_images
     for cim in compositor_images(scene):
         if not (cim.packed_file or cim.source == 'GENERATED') or min(cim.size) <= 0:
@@ -748,9 +773,13 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
             if result is not None:
                 return result
         return None
+    main_layer = scene.view_layers.get('ViewLayer')
+    eye_vl = scene.view_layers.get(eye_layer)
+    if main_layer is None or eye_vl is None:
+        raise RuntimeError('必需渲染视图层缺失: ' + ('ViewLayer' if main_layer is None else eye_layer))
     for key, col in collections.items():
-        main = find(scene.view_layers['ViewLayer'].layer_collection, col)
-        eye = find(scene.view_layers['Eye'].layer_collection, col)
+        main = find(main_layer.layer_collection, col)
+        eye = find(eye_vl.layer_collection, col)
         if col.hide_render or col.hide_viewport or main is None or eye is None or main.exclude or main.holdout:
             raise RuntimeError('必需角色集合被关闭/移出/设为遮罩: ' + key)
         if key == 'Collection' and (not eye.holdout or eye.exclude):
@@ -761,10 +790,10 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
             raise RuntimeError('眼层眼睛集合被关闭')
     gn = groups['LightHead']
     sun = current_light(gn, keep['Sun'])   # the user may have picked another sun as main light
-    if sun.type != 'LIGHT' or sun.data.type != 'SUN' or sun.hide_render or sun.hide_viewport:
+    if sun is None or sun.name not in scene.objects or sun.type != 'LIGHT' or sun.data.type != 'SUN' or sun.hide_render or sun.hide_viewport:
         raise RuntimeError('必需 Sun 灯光被删除/关闭')
     face_sun = current_face_light(gn, sun)
-    if face_sun.type != 'LIGHT' or face_sun.data.type != 'SUN' or face_sun.hide_render or face_sun.hide_viewport:
+    if face_sun is None or face_sun.name not in scene.objects or face_sun.type != 'LIGHT' or face_sun.data.type != 'SUN' or face_sun.hide_render or face_sun.hide_viewport:
         raise RuntimeError('必需面部 Sun 灯光被删除/关闭')
     drivers = list(gn.animation_data.drivers) if gn.animation_data else []
     targets = [t for f in drivers for v in f.driver.variables for t in v.targets]
@@ -786,17 +815,22 @@ def scene_gate(scene, parts, groups, keep, collections, root, arm, compositor=No
         ob = keep[name]
         if ob.parent != anchor or ob.hide_viewport or len(ob.constraints) or (ob.location-Vector(offset)).length > 1e-6:
             raise RuntimeError('头部辅助对象被关闭/改绑: ' + name)
-    bpy.context.view_layer.update()
+    main_layer.update()
     if head is not None and not anchor.get('zzz_head_fallback') and (center.matrix_world.translation - (arm.matrix_world @ head.head)).length > 1e-4:
         raise RuntimeError('头部坐标没有正确跟随当前姿态')
-    return shader_gate(scene, parts, groups, root, arm)
+    return shader_gate(scene, parts, groups, root, arm, eye_layer=eye_layer)
 
 
-def shader_gate(scene, parts, groups, root, arm):
+def shader_gate(scene, parts, groups, root, arm, *, eye_layer="Eye"):
+    import bpy
+    main_layer = scene.view_layers.get('ViewLayer')
+    eye_vl = scene.view_layers.get(eye_layer)
+    if main_layer is None or eye_vl is None:
+        raise RuntimeError('必需渲染视图层缺失: ' + ('ViewLayer' if main_layer is None else eye_layer))
     expected = {('Normal', 'COLOR'), ('Rim', 'COLOR'), ('Hair', 'VALUE'), ('Avatar', 'VALUE')}
-    if not expected.issubset({(a.name, a.type) for a in scene.view_layers['ViewLayer'].aovs}):
+    if not expected.issubset({(a.name, a.type) for a in main_layer.aovs}):
         raise RuntimeError('主渲染层 AOV 不完整')
-    if not {('Eye', 'VALUE'), ('Eyebrow', 'VALUE')}.issubset({(a.name, a.type) for a in scene.view_layers['Eye'].aovs}):
+    if not {('Eye', 'VALUE'), ('Eyebrow', 'VALUE')}.issubset({(a.name, a.type) for a in eye_vl.aovs}):
         raise RuntimeError('眼层 AOV 不完整')
     images = active_images(parts)
     if not all((im.packed_file or im.source == 'GENERATED') and im.size[0] > 0 for im in images):
@@ -806,15 +840,19 @@ def shader_gate(scene, parts, groups, root, arm):
     if len(drivers) != 4 or not all(f.is_valid for f in drivers):
         raise RuntimeError('Sun 的四个几何灯光驱动无效')
     visible = [o for o in parts.values() if not o.hide_render]
-    for ob in visible:
-        ev = ob.evaluated_get(__import__('bpy').context.evaluated_depsgraph_get())
-        me = ev.to_mesh()
-        try:
-            for name in ('LightDirectionWS', 'FaceLightDirectionWS', 'LightColor', 'HeadCenter', 'HeadForward', 'HeadRight'):
-                if name not in me.attributes:
-                    raise RuntimeError(ob.name + ' 缺失属性 ' + name)
-        finally:
-            ev.to_mesh_clear()
+    with bpy.context.temp_override(scene=scene, view_layer=main_layer):
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        for ob in visible:
+            ev = ob.evaluated_get(depsgraph)
+            me = ev.to_mesh()
+            if me is None:
+                raise RuntimeError(ob.name + ' 无法求值网格（请确认部件未被视图隐藏或数据损坏）')
+            try:
+                for name in ('LightDirectionWS', 'FaceLightDirectionWS', 'LightColor', 'HeadCenter', 'HeadForward', 'HeadRight'):
+                    if name not in me.attributes:
+                        raise RuntimeError(ob.name + ' 缺失属性 ' + name)
+            finally:
+                ev.to_mesh_clear()
     return {'verdict': 'pass', 'scope': 'shader resources/AOV/head-light attributes only; not collision or topology certificate',
             'render_parts': len(visible), 'active_packed_images': len(images), 'bones': len(arm.data.bones),
             'physics_built': bool(root.mmd_root.is_built)}

@@ -99,10 +99,34 @@ class ZZZ_PT_motion_60fps(bpy.types.Panel):
         box = layout.box()
         box.label(text='帧率: %d fps  ·  帧范围: %d–%d' % (info['fps'], info['frame_start'], info['frame_end']), icon='TIME')
         if info['total_actions']:
-            box.label(text='动作: %d 个（已倍帧 %d / 待处理 %d）' % (
-                info['total_actions'], info['scaled_actions'], info['unscaled_actions']), icon='ACTION')
+            box.label(
+                text='角色 %d 位（动作 %d）· 相机动作 %d' % (
+                    info['role_count'], info['role_actions'], info['camera_actions']),
+                icon='ACTION',
+            )
+            box.label(
+                text='状态: 已倍帧 %d / 待处理 %d' % (info['scaled_actions'], info['unscaled_actions']),
+                icon='CHECKMARK' if info['unscaled_actions'] == 0 else 'SORTTIME',
+            )
         else:
-            box.label(text='尚未检测到关键帧动作（可先导入 VMD 动作）', icon='INFO')
+            box.label(text='尚未检测到关键帧动作（可先导入人物与相机 VMD）', icon='INFO')
+        if settings.motion_include_camera and info['total_actions'] and info['camera_actions'] == 0:
+            box.label(text='未检测到相机动画（导完镜头 VMD 后可一起倍帧）', icon='CAMERA_DATA')
+        if info['has_nla']:
+            warn_nla = box.box()
+            warn_nla.alert = True
+            _wrapped(warn_nla, context, '检测到 NLA 条带：请导入 VMD 时取消勾选 Use NLA，再执行倍帧。', 'ERROR', limit=3)
+        elif info['physics_baked']:
+            warn_bake = box.box()
+            warn_bake.alert = True
+            _wrapped(warn_bake, context, '刚体缓存已烘焙：请先在 MMD Tools 清理物理烘焙后再倍帧。', 'ERROR', limit=3)
+        elif info['timebase_mismatch']:
+            warn_fps = box.box()
+            warn_fps.alert = not info['has_batch']
+            if info['has_batch']:
+                _wrapped(warn_fps, context, '帧率被新导入的 VMD 改回 %dfps：点下方倍帧会自动同步回 60fps 并补倍新动作。' % info['fps'], 'INFO', limit=3)
+            else:
+                _wrapped(warn_fps, context, '当前场景为 %dfps（需标准 30fps）：请先在输出属性设回 30fps 或重新导入 VMD。' % info['fps'], 'ERROR', limit=3)
         layout.prop(settings, 'motion_include_camera')
         row = layout.row(align=True)
         row.scale_y = 1.25

@@ -10,6 +10,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 
+from ..core import characters
 from ..core import capabilities
 from ..core.queries import scene_compositor_tree, set_image_format
 from ..shader import backend as shader_backend
@@ -52,16 +53,30 @@ def ensure_stage_collection(scene, owner):
         col = bpy.data.collections.new(stage_collection_name(owner))
         scene.collection.children.link(col)
     col['zzz_stage_owner'] = owner
+    col['zzz_stage_collection'] = True
     if 'ViewLayer' in scene.view_layers:
         lc_main = _find_layer_collection(scene.view_layers['ViewLayer'].layer_collection, col)
         if lc_main is not None:
             lc_main.exclude = False
             lc_main.holdout = False
-    if 'Eye' in scene.view_layers:
-        lc_eye = _find_layer_collection(scene.view_layers['Eye'].layer_collection, col)
-        if lc_eye is not None:
-            lc_eye.exclude = True
+    for vl in scene.view_layers:
+        if vl.name == 'Eye' or vl.name.startswith('ZZZ_Eye_'):
+            lc_eye = _find_layer_collection(vl.layer_collection, col)
+            if lc_eye is not None:
+                lc_eye.exclude = True
     return col
+
+
+def _require_private_stage(scene, owner):
+    if scene is None or not owner:
+        return
+    col = find_stage_collection(scene, owner)
+    others = [s for s in bpy.data.scenes if s != scene]
+    if col is not None and any(col in list(s.collection.children_recursive) for s in others):
+        raise RuntimeError('舞台集合由其他场景共用，请先解除共享再编辑舞台')
+    candidates = [obj for obj in scene.objects if obj.get('zzz_stage_role') and obj.get('zzz_stage_owner') == owner]
+    if any(any(s != scene for s in obj.users_scene) for obj in candidates):
+        raise RuntimeError('舞台对象由其他场景共用，请先解除共享再编辑舞台')
 
 
 def _purge_orphan_stage_data(owner):
@@ -76,6 +91,7 @@ def clear_stage(scene, owner=None, *, keep_collider=False):
     target_owner = owner or (scene.get('zzz_owner') if scene else None)
     if not scene:
         return 0
+    _require_private_stage(scene, target_owner)
     col = find_stage_collection(scene, target_owner)
     candidates = []
     seen = set()
@@ -124,15 +140,27 @@ def clear_stage(scene, owner=None, *, keep_collider=False):
 
 
 def character_bounds(scene, owner):
-    """Fast world-space bounding box from guarded character meshes."""
+    """World-space bounding box from guarded character meshes (evaluated when available)."""
     xs, ys, zs = [], [], []
+    owners = ({member.owner for member in characters.list_characters(scene) if not member.error}
+              if characters.REGISTRY in scene else {owner})
+    depsgraph = None
+    try:
+        if getattr(bpy.context, 'scene', None) == scene:
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+    except (AttributeError, RuntimeError):
+        depsgraph = None
     for ob in scene.objects:
-        if ob.type != 'MESH' or ob.get('zzz_owner') != owner or ob.hide_render:
+        if ob.type != 'MESH' or ob.get('zzz_owner') not in owners or ob.hide_render:
+            continue
+        cols = getattr(ob, 'users_collection', ())
+        if cols and all(getattr(c, 'hide_render', False) for c in cols):
             continue
         if not getattr(ob.data, 'vertices', None):
             continue
-        mw = ob.matrix_world
-        for corner in ob.bound_box:
+        eval_ob = ob.evaluated_get(depsgraph) if depsgraph is not None else ob
+        mw = eval_ob.matrix_world
+        for corner in eval_ob.bound_box:
             wp = mw @ Vector(corner)
             xs.append(wp.x)
             ys.append(wp.y)
@@ -388,6 +416,7 @@ def sync_floor_collider(scene, owner, enabled, *, ground_z=None, center_xy=None,
     """Create or remove optional passive rigid-body floor collider (off by default)."""
     if not scene or not owner:
         return None
+    _require_private_stage(scene, owner)
     existing = [o for o in list(scene.objects)
                 if o.get('zzz_stage_owner') == owner and o.get('zzz_stage_role') == 'collider']
     rbw = getattr(scene, 'rigidbody_world', None)
@@ -408,30 +437,39 @@ def sync_floor_collider(scene, owner, enabled, *, ground_z=None, center_xy=None,
         return None
 
     col = ensure_stage_collection(scene, owner)
+    min_v, max_v, cxy, gz, h = character_bounds(scene, owner)
+    span_xy = max(max_v.x - min_v.x, max_v.y - min_v.y)
     if ground_z is None or center_xy is None or scale is None:
-        _, _, cxy, gz, h = character_bounds(scene, owner)
         center_xy = cxy if center_xy is None else center_xy
         ground_z = gz if ground_z is None else ground_z
         scale = h / 1.6 if scale is None else scale
+    floor_radius = max(2.2 * scale, span_xy * 0.9 + 1.2 * scale)
 
     collider_ob = existing[0] if existing else None
     if collider_ob is None:
         mesh = bpy.data.meshes.new('ZZZ_防穿透地板')
         mesh['zzz_stage_owner'] = owner
         bm = bmesh.new()
-        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=2.2 * scale)
+        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=floor_radius)
         bm.to_mesh(mesh)
         bm.free()
         mesh.update()
         collider_ob = bpy.data.objects.new('ZZZ_防穿透地板', mesh)
         collider_ob['zzz_stage_owner'] = owner
         collider_ob['zzz_stage_role'] = 'collider'
+        collider_ob['zzz_floor_radius'] = float(floor_radius)
         collider_ob.hide_render = True
         collider_ob.display_type = 'WIRE'
         col.objects.link(collider_ob)
+    else:
+        base_r = float(collider_ob.get('zzz_floor_radius', 2.2 * scale) or 1.0)
+        if floor_radius > base_r * 1.05:
+            ratio = floor_radius / base_r
+            collider_ob.scale = (ratio, ratio, 1.0)
     collider_ob.location = (center_xy[0], center_xy[1], float(ground_z) - 0.002)
 
-    vl = scene.view_layers[0] if getattr(scene, 'view_layers', None) else None
+    vl = (scene.view_layers.get('ViewLayer')
+          or (scene.view_layers[0] if getattr(scene, 'view_layers', None) else None))
     if scene.rigidbody_world is None:
         ov = {'scene': scene}
         if vl is not None:
@@ -472,23 +510,28 @@ def apply_stage(context, scene, preset_key, *, stage_color=None, accent_color=No
 
     clear_stage(scene, owner, keep_collider=True)
     scene.render.film_transparent = bool(preset['film_transparent'])
+    if scene.world is not None and scene.world.users > 1:
+        scene.world = scene.world.copy()
     _set_world_background(scene, preset['world_color'], preset['world_strength'])
 
-    _, _, center_xy, ground_z, height = character_bounds(scene, owner)
+    min_v, max_v, center_xy, ground_z, height = character_bounds(scene, owner)
+    span_xy = max(max_v.x - min_v.x, max_v.y - min_v.y)
     scale = height / 1.6
+    # 多人并排站开时适度放大地面/圆台半径，避免两侧角色悬空出圆台
+    stage_radius_scale = max(scale, span_xy / 1.15)
     cx, cy = center_xy
 
     created = []
     if preset['id'] != 'NONE' and preset['id'] != 'TRANSPARENT':
         col = ensure_stage_collection(scene, owner)
         if preset['id'] == 'SOLID_SHADOW':
-            radius = 2.6 * scale
+            radius = 2.6 * stage_radius_scale
             mat = _make_soft_disc_material(owner, 'ZZZ_StageMat_Disc', scol, radius)
             mesh = _build_disc_mesh(owner, 'ZZZ_StageMesh_Disc', radius)
             created.append(_link_stage_object(col, owner, 'ground', 'ZZZ_纯色地面', mesh, (cx, cy, ground_z - 0.001), mat))
         elif preset['id'] == 'STUDIO_CYC':
             mat = _make_cyc_material(owner, 'ZZZ_StageMat_Cyc', scol, roughness=0.92, metallic=0.0)
-            mesh = _build_cyclorama_mesh(owner, 'ZZZ_StageMesh_Cyc', scale)
+            mesh = _build_cyclorama_mesh(owner, 'ZZZ_StageMesh_Cyc', stage_radius_scale)
             created.append(_link_stage_object(col, owner, 'backdrop', 'ZZZ_弧形影棚', mesh, (cx, cy, ground_z - 0.001), mat))
         elif preset['id'] == 'ZZZ_PEDESTAL':
             mat_top = _make_cyc_material(owner, 'ZZZ_StageMat_Pedestal', scol, roughness=0.42, metallic=0.35)
@@ -496,32 +539,39 @@ def apply_stage(context, scene, preset_key, *, stage_color=None, accent_color=No
                                           (scol[0] * 0.65, scol[1] * 0.65, scol[2] * 0.65), roughness=0.55, metallic=0.25)
             mat_ring = _make_accent_material(owner, 'ZZZ_StageMat_Ring', acol, strength=2.4)
             disc_mat = _make_soft_disc_material(owner, 'ZZZ_StageMat_PedestalDisc',
-                                                (scol[0] * 0.45, scol[1] * 0.45, scol[2] * 0.45), 3.0 * scale)
+                                                (scol[0] * 0.45, scol[1] * 0.45, scol[2] * 0.45), 3.0 * stage_radius_scale)
 
             top_h = 0.042 * scale
-            top_mesh = _build_pedestal_mesh(owner, 'ZZZ_StageMesh_PedestalTop', 0.76 * scale, 0.81 * scale, top_h)
+            top_mesh = _build_pedestal_mesh(owner, 'ZZZ_StageMesh_PedestalTop', 0.76 * stage_radius_scale, 0.81 * stage_radius_scale, top_h)
             created.append(_link_stage_object(
                 col, owner, 'pedestal', 'ZZZ_绝区零主圆台', top_mesh,
                 (cx, cy, ground_z - top_h * 0.5 - 0.0005), mat_top))
 
             base_h = 0.072 * scale
-            base_mesh = _build_pedestal_mesh(owner, 'ZZZ_StageMesh_PedestalBase', 0.89 * scale, 0.99 * scale, base_h)
+            base_mesh = _build_pedestal_mesh(owner, 'ZZZ_StageMesh_PedestalBase', 0.89 * stage_radius_scale, 0.99 * stage_radius_scale, base_h)
             created.append(_link_stage_object(
                 col, owner, 'pedestal', 'ZZZ_绝区零底座', base_mesh,
                 (cx, cy, ground_z - top_h - base_h * 0.5 - 0.001), mat_base))
 
-            ring_mesh = _build_ring_mesh(owner, 'ZZZ_StageMesh_NeonRing', 0.82 * scale, 0.865 * scale, 0.015 * scale)
+            ring_mesh = _build_ring_mesh(owner, 'ZZZ_StageMesh_NeonRing', 0.82 * stage_radius_scale, 0.865 * stage_radius_scale, 0.015 * scale)
             created.append(_link_stage_object(
                 col, owner, 'accent', 'ZZZ_霓虹灯环', ring_mesh,
                 (cx, cy, ground_z - top_h - 0.001), mat_ring))
 
-            disc_mesh = _build_disc_mesh(owner, 'ZZZ_StageMesh_PedestalFloor', 2.8 * scale)
+            disc_mesh = _build_disc_mesh(owner, 'ZZZ_StageMesh_PedestalFloor', 2.8 * stage_radius_scale)
             created.append(_link_stage_object(
                 col, owner, 'ground', 'ZZZ_圆台接影地面', disc_mesh,
                 (cx, cy, ground_z - top_h - base_h - 0.002), disc_mat))
 
-        if preset['needs_shadow_sun'] and sh_str > 0.001:
-            created.append(_build_shadow_sun(scene, col, owner, sh_str))
+        if preset['needs_shadow_sun']:
+            shadow_sun = _build_shadow_sun(scene, col, owner, max(0.0, sh_str))
+            if sh_str <= 0.001:
+                shadow_sun.data.energy = 0.0
+                shadow_sun.hide_render = True
+                main_sun = _current_sun(scene)
+                if main_sun is not None and 'zzz_prev_diffuse_factor' in main_sun:
+                    main_sun.data.diffuse_factor = float(main_sun['zzz_prev_diffuse_factor'])
+            created.append(shadow_sun)
 
     if floor_collider is not None:
         sync_floor_collider(scene, owner, bool(floor_collider), ground_z=ground_z, center_xy=center_xy, scale=scale)
@@ -536,7 +586,10 @@ def update_stage_look(scene, *, stage_color=None, accent_color=None, shadow_stre
     owner = scene.get('zzz_owner') if scene else None
     if not owner:
         return
-    for mat in bpy.data.materials:
+    _require_private_stage(scene, owner)
+    materials = {mat for obj in scene.objects if obj.get('zzz_stage_owner') == owner
+                 for slot in obj.material_slots if (mat := slot.material) is not None}
+    for mat in materials:
         if mat.get('zzz_stage_owner') != owner or not mat.use_nodes or mat.node_tree is None:
             continue
         kind = mat.get('zzz_stage_mat')
@@ -559,20 +612,35 @@ def update_stage_look(scene, *, stage_color=None, accent_color=None, shadow_stre
 
     if shadow_strength is not None:
         val = max(0.0, float(shadow_strength))
+        found_shadow = False
         for ob in scene.objects:
             if ob.get('zzz_stage_owner') == owner and ob.get('zzz_stage_role') == 'shadow_sun' and ob.type == 'LIGHT':
+                found_shadow = True
                 ob.data.energy = max(0.0, 1.8 * val)
                 ob.hide_render = val <= 0.001
+        if found_shadow:
+            main_sun = _current_sun(scene)
+            if main_sun is not None:
+                if val <= 0.001 and 'zzz_prev_diffuse_factor' in main_sun:
+                    main_sun.data.diffuse_factor = float(main_sun['zzz_prev_diffuse_factor'])
+                elif val > 0.001:
+                    if 'zzz_prev_diffuse_factor' not in main_sun:
+                        main_sun['zzz_prev_diffuse_factor'] = float(main_sun.data.diffuse_factor)
+                    main_sun.data.diffuse_factor = 0.0
 
 
 def _current_sun(scene):
     gn = lighting.group_for(scene)
     if gn is None:
         return None
-    owner = scene.get('zzz_owner')
+    sun = lighting.current(gn, None)
+    if sun is not None and scene.objects.get(sun.name) == sun:
+        return sun
+    owner = characters.active_owner(scene) or scene.get('zzz_owner')
     default_sun = next((o for o in scene.objects
                         if o.type == 'LIGHT' and o.data.type == 'SUN'
-                        and o.get('zzz_owner') == owner and not o.get('zzz_stage_role')), None)
+                        and o.get('zzz_owner') in (owner, scene.get('zzz_owner'))
+                        and not o.get('zzz_stage_role')), None)
     return lighting.current(gn, default_sun)
 
 
@@ -645,19 +713,22 @@ def apply_camera_framing(context, scene, *, framing=None, aspect_ratio=None, len
         w, h = stage_presets.resolution_for_aspect(scene.render.resolution_y, aspect_ratio)
         scene.render.resolution_x, scene.render.resolution_y = w, h
 
-    if vmd_camera_yield and _has_camera_animation(camera):
+    if (vmd_camera_yield or characters.REGISTRY in scene) and _has_camera_animation(camera):
         return {'yielded_to_vmd': True, 'camera': camera.name}
-
-    parts = {int(o['zzz_slot']): o for o in scene.objects
-             if o.get('zzz_owner') == owner and o.type == 'MESH' and 'zzz_slot' in o}
-    if not parts:
-        raise RuntimeError('未找到可取景的角色分部网格')
 
     framing_key = framing or stage_presets.DEFAULT_FRAMING_PRESET
     preset = stage_presets.FRAMING_PRESETS.get(framing_key, stage_presets.FRAMING_PRESETS['FULL'])
+    active = characters.active_owner(scene) or owner
+    owners = ({member.owner for member in characters.list_characters(scene) if not member.error}
+              if preset['id'] not in {'CLOSEUP', 'HALF'} and characters.REGISTRY in scene else {active})
+    parts = {(o.get('zzz_owner'), int(o['zzz_slot'])): o for o in scene.objects
+             if o.get('zzz_owner') in owners and o.type == 'MESH' and 'zzz_slot' in o}
+    if not parts:
+        raise RuntimeError('未找到可取景的角色分部网格')
+
     focal = float(preset['lens'] if lens is None else lens)
     head_ob = next((o for o in scene.objects
-                    if o.get('zzz_owner') == owner and o.name.startswith('HeadCenter')), None)
+                    if o.get('zzz_owner') == active and o.name.startswith('HeadCenter')), None)
     head_center = head_ob.matrix_world.translation.copy() if head_ob is not None else None
 
     result = renderer.fit_camera(
@@ -691,7 +762,7 @@ def apply_camera_dof(scene, *, dof_enabled=None, dof_fstop=None):
     """Lightweight DoF toggle / aperture update without refitting camera framing."""
     if not scene or scene.camera is None or scene.camera.type != 'CAMERA':
         return None
-    owner = scene.get('zzz_owner')
+    owner = characters.active_owner(scene) or scene.get('zzz_owner')
     dof = scene.camera.data.dof
     if dof_enabled is not None:
         dof.use_dof = bool(dof_enabled)

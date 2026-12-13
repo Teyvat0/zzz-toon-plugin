@@ -5,9 +5,9 @@ from pathlib import Path
 import bpy
 from bpy.props import BoolProperty, StringProperty
 from .. import workflow
-from ..core import transaction
+from ..core import characters, transaction, update_check
 from ..core.queries import scene_compositor_tree
-from ..mapping import resources, user_mapping
+from ..mapping import resources
 from ..mmd import fbx_transfer, mmd_adapter
 from ..scene import compositor_post
 from . import live_tune, state
@@ -58,6 +58,148 @@ class ZZZ_OT_find_resources(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _bound_scan(context, settings, mode, *, force=False):
+    _, _, root, _, meshes = mmd_adapter.selected(context)
+    plan = workflow.scan(context, settings.resource_dir, mode=mode, force=force,
+                         use_shared_mapping=settings.use_shared_mapping)
+    state.populate(settings, dict(plan, scan_root=root, scan_slots=workflow.material_slot_signature(meshes)))
+
+
+class ZZZ_OT_join_scene(bpy.types.Operator):
+    bl_idname = 'zzz_toon.join_scene'
+    bl_label = '加入已有渲染场景'
+    bl_description = '把当前选中的原生 MMD 角色加入到已配置好的渲染场景（最多 3 人同场）；保留原有舞台、相机、主光与后期设置，并在写入前生成完整回退点'
+    scene_name: StringProperty(name='目标渲染场景')
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        return bool(scene is not None and not scene.get('zzz_run')
+                    and any(sc != scene and sc.get('zzz_run') for sc in bpy.data.scenes))
+
+    def draw(self, context):
+        self.layout.prop_search(self, 'scene_name', bpy.data, 'scenes')
+        self.layout.label(text='当前所选 MMD 根会加入目标场景，并生成完整文件回退点。')
+
+    def invoke(self, context, event):
+        if not self.scene_name or self.scene_name not in bpy.data.scenes:
+            targets = [sc.name for sc in bpy.data.scenes if sc != context.scene and sc.get('zzz_run')]
+            if len(targets) == 1:
+                self.scene_name = targets[0]
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        try:
+            scene = bpy.data.scenes.get(self.scene_name)
+            if scene is None:
+                raise ValueError('请选择目标渲染场景')
+            settings = context.scene.zzz_toon
+            mode = 'PMX_STYLIZED' if settings.no_resource_mode else 'GAME_JSON'
+            _, _, root, _, meshes = mmd_adapter.selected(context)
+            mapping = (state.mapping(settings) if settings.scan_root == root and settings.scan_mode == mode
+                       and settings.scan_slots == workflow.material_slot_signature(meshes)
+                       and settings.rows else None)
+            report = workflow.run(context, settings.resource_dir, settings.output_dir, False,
+                                  mapping=mapping, outline_scale=settings.outline_scale, mode=mode,
+                                  eye_opacity=settings.eye_opacity, brow_opacity=settings.brow_opacity,
+                                  target_scene=scene, use_shared_mapping=settings.use_shared_mapping)
+            self.report({'INFO'}, '已加入角色，工程已另存至 ' + report['output'])
+            return {'FINISHED'}
+        except (RuntimeError, ValueError, OSError, ReferenceError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_select_member(bpy.types.Operator):
+    bl_idname = 'zzz_toon.select_member'
+    bl_label = '编辑角色'
+    bl_description = '切换为当前编辑的角色：后续材质映射、眼透强度、刘海发影、面部补光与外观快照都将仅作用于此角色'
+    char_id: StringProperty(options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and characters.REGISTRY in context.scene)
+
+    def execute(self, context):
+        try:
+            scene = context.scene
+            member = characters.resolve_character(scene, self.char_id)
+            main_layer = scene.view_layers.get('ViewLayer')
+            if main_layer is not None:
+                with context.temp_override(scene=scene, view_layer=main_layer):
+                    mmd_adapter.select_root(context, member.root)
+            else:
+                mmd_adapter.select_root(context, member.root)
+            scene[characters.ACTIVE] = member.char_id
+            workflow.sync_member_ui(scene, member)
+            settings = scene.zzz_toon
+            settings.checkpoint_path = member.root.get('zzz_checkpoint', '') or scene.get('zzz_checkpoint', '')
+            return {'FINISHED'}
+        except (RuntimeError, ValueError, TypeError, KeyError, ReferenceError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_remove_member(bpy.types.Operator):
+    bl_idname = 'zzz_toon.remove_member'
+    bl_label = '移出角色并另存工程'
+    bl_description = '将此角色从当前渲染场景安全移出并另存新工程（先生成完整回退点）；原始 MMD 模型与动作会完整保留，其余角色不受影响'
+    char_id: StringProperty(options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        if scene is None or characters.REGISTRY not in scene:
+            return False
+        try:
+            return len(characters.list_characters(scene)) > 1
+        except (ValueError, RuntimeError, ReferenceError):
+            return False
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        try:
+            result = workflow.remove_character(context, self.char_id, context.scene.zzz_toon.output_dir)
+            active = context.scene.get(characters.ACTIVE)
+            if active:
+                bpy.ops.zzz_toon.select_member(char_id=active)
+            self.report({'INFO'}, '角色已移出，原始 MMD 仍可恢复 · ' + result['output'])
+            return {'FINISHED'}
+        except (RuntimeError, ValueError, OSError, ReferenceError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_scene_physics(bpy.types.Operator):
+    bl_idname = 'zzz_toon.scene_physics'
+    bl_label = '构建全场角色物理并另存'
+    bl_description = '为同场所有原生 MMD 角色构建物理，共享 Bullet 时基，先保存完整回退点'
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        if scene is None or characters.REGISTRY not in scene:
+            return False
+        try:
+            return len(characters.list_characters(scene)) > 1
+        except (ValueError, RuntimeError, ReferenceError):
+            return False
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        try:
+            report = workflow.build_scene_physics(context, context.scene.zzz_toon.output_dir)
+            self.report({'INFO'}, '全场角色物理已就绪' if report['status'] == 'scene_physics_built' else '全场物理已构建')
+            return {'FINISHED'}
+        except (RuntimeError, ValueError, OSError, ReferenceError, KeyError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
 class ZZZ_OT_scan(bpy.types.Operator):
     bl_idname = 'zzz_toon.scan'
     bl_label = '扫描材质 / 自动映射'
@@ -67,7 +209,7 @@ class ZZZ_OT_scan(bpy.types.Operator):
         settings = context.scene.zzz_toon
         try:
             mode = 'PMX_STYLIZED' if settings.no_resource_mode else 'GAME_JSON'
-            state.populate(settings, workflow.scan(context, settings.resource_dir, mode=mode, force=True))
+            _bound_scan(context, settings, mode, force=True)
             self.report({'INFO'}, settings.status.splitlines()[0])
             return {'FINISHED'}
         except Exception as exc:
@@ -85,11 +227,20 @@ class ZZZ_OT_run(bpy.types.Operator):
     def execute(self, context):
         settings = context.scene.zzz_toon
         try:
-            _, _, root, _, _ = mmd_adapter.selected(context)
+            _, _, root, _, meshes = mmd_adapter.selected(context)
             mode = 'PMX_STYLIZED' if settings.no_resource_mode else 'GAME_JSON'
             options = {k: getattr(settings, k) for k in ('resource_dir', 'output_dir', 'outline_scale', 'samples', 'resolution', 'eye_opacity', 'brow_opacity')}
-            if not settings.rows and 'zzz_run' not in root:
-                state.populate(settings, workflow.scan(context, settings.resource_dir, mode=mode))
+            joining_current = bool(context.scene.get('zzz_run')) and 'zzz_run' not in root
+            if joining_current:
+                # 同场景直接加入的新角色使用干净的默认眼透，不继承既有角色当前的实时滑杆值
+                options['eye_opacity'] = None
+                options['brow_opacity'] = None
+            if 'zzz_run' not in root and (
+                not settings.rows or settings.scan_root != root or settings.scan_mode != mode
+                or settings.scan_slots != workflow.material_slot_signature(meshes)
+                or (mode == 'GAME_JSON' and settings.scan_directory != workflow._resource_path(settings.resource_dir))
+            ):
+                _bound_scan(context, settings, mode)
             todo = [r for r in settings.rows if pending(r)] if ('zzz_run' not in root and mode != 'PMX_STYLIZED') else []
             if todo and not settings.unmapped_ack:
                 settings.unmapped_ack, settings.status_kind = True, 'warn'
@@ -98,9 +249,27 @@ class ZZZ_OT_run(bpy.types.Operator):
                 self.report({'WARNING'}, '有 %d 个材质槽未映射；再点一次将忽略它们并渲染' % len(todo))
                 return {'CANCELLED'}
             settings.unmapped_ack = False
-            # Existing rows are checked, not silently discarded. Changing a row
-            # after configure requires file rollback, never a hidden rebuild.
-            rows = state.mapping(settings) if settings.rows else None
+            # Existing rows are checked when editing the same configured root.
+            # When the user selected a different configured root directly in the
+            # viewport (or changed the form for a new role), use that root's own
+            # saved configuration instead of cross-contaminating it with the form.
+            if 'zzz_run' in root:
+                root_run = json.loads(root['zzz_run'])
+                editing_same = (settings.scan_root == root)
+                if not editing_same:
+                    mode = root_run.get('mode', 'GAME_JSON')
+                    options['resource_dir'] = root_run.get('resource_dir', '')
+                    options['outline_scale'] = float(root_run.get('outline_scale', options['outline_scale']))
+                    options['eye_opacity'] = None
+                    options['brow_opacity'] = None
+                    rows = None
+                else:
+                    rows = state.mapping(settings) if settings.rows else None
+                    if characters.active_owner(context.scene) != root_run.get('owner'):
+                        options['eye_opacity'] = None
+                        options['brow_opacity'] = None
+            else:
+                rows = state.mapping(settings) if settings.rows else None
             options.update({
                 'stage_preset': settings.stage_preset,
                 'aspect_ratio': settings.aspect_ratio,
@@ -120,13 +289,16 @@ class ZZZ_OT_run(bpy.types.Operator):
                     'motion_include_camera': bool(settings.motion_include_camera),
                 },
             })
-            result = workflow.run(context, mapping=rows, render=self.render, mode=mode, **options)
+            result = workflow.run(context, mapping=rows, render=self.render, mode=mode,
+                                  target_scene=(context.scene if joining_current else None),
+                                  use_shared_mapping=settings.use_shared_mapping, **options)
             new = context.scene.zzz_toon
             # workflow inherits paths/mapping BEFORE saving the renderer scene.
             new.status = '完成：' + result['status'] + '\n输出：' + result['output']
             new.status_kind = 'done'
             new.checkpoint_path = root.get('zzz_checkpoint', '')
-            self.report({'INFO'}, '仿ZZZ渲染完成；原工程回退点和验证报告已保留')
+            self.report({'INFO'}, '角色已加入当前渲染场景；原工程回退点和验证报告已保留' if joining_current
+                        else '仿ZZZ渲染完成；原工程回退点和验证报告已保留')
             return {'FINISHED'}
         except Exception as exc:
             context.scene.zzz_toon.status = str(exc)
@@ -152,13 +324,19 @@ class ZZZ_OT_choice(bpy.types.Operator):
         row = settings.rows[settings.row_index]
         if self.keep:
             row.stem, row.keep_original, row.backend = '', True, 'MMD_ORIGINAL'
-            ev = json.loads(row.evidence_json or '{}')
+            try:
+                ev = json.loads(row.evidence_json or '{}')
+            except (ValueError, TypeError):
+                ev = {}
             ev['math_face_sdf'] = False
             ev['builtin_face_sdf'] = ''
             row.evidence_json = json.dumps(ev, ensure_ascii=False)
         elif settings.choice:
             row.stem, row.keep_original, row.backend = settings.choice, False, 'GAME_JSON'
-            ev = json.loads(row.evidence_json or '{}')
+            try:
+                ev = json.loads(row.evidence_json or '{}')
+            except (ValueError, TypeError):
+                ev = {}
             offered = next((c for c in (ev.get('choices') or []) if c.get('stem') == settings.choice), None)
             ev['math_face_sdf'] = bool(offered and offered.get('math_face_sdf'))
             ev['builtin_face_sdf'] = offered.get('builtin_face_sdf', '') if offered else ''
@@ -167,16 +345,11 @@ class ZZZ_OT_choice(bpy.types.Operator):
             return {'CANCELLED'}
         row.user_selected = True
         settings.unmapped_ack = False
-        raw_dir = str(settings.scan_directory or settings.resource_dir or '').strip()
-        if raw_dir:
-            try:
-                names = {r.slot: r.source_name for r in settings.rows}
-                path = user_mapping.save(bpy.path.abspath(raw_dir), state.mapping(settings), names)
-                settings.status, settings.status_kind = '已选择并记住（下次扫描自动沿用）：' + path, 'info'
-            except Exception as exc:
-                settings.status, settings.status_kind = '已选择，但无法写入映射文件（本次仍然有效）：%s' % exc, 'warn'
-        else:
-            settings.status, settings.status_kind = '已选择（未指定资源目录，未写入映射文件）', 'info'
+        try:
+            storage = state.remember_mapping(settings)
+            settings.status, settings.status_kind = '已选择，保存位置 · ' + (storage or '当前材质表'), 'info'
+        except (RuntimeError, OSError, ValueError, TypeError) as exc:
+            settings.status, settings.status_kind = '选择保存失败 · ' + str(exc), 'warn'
         return {'FINISHED'}
 
 
@@ -184,6 +357,13 @@ class ZZZ_OT_restore(bpy.types.Operator):
     bl_idname = 'zzz_toon.restore'
     bl_label = '打开完整文件回退点'
     bl_description = '重新打开备份 .blend，会放弃当前未保存改动；不是对象级假回滚'
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        if scene is None or not hasattr(scene, 'zzz_toon'):
+            return False
+        return bool(scene.zzz_toon.checkpoint_path or scene.get('zzz_checkpoint', ''))
 
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(self, event)
@@ -204,6 +384,11 @@ class ZZZ_OT_load_lut(bpy.types.Operator):
 
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.dds;*.exr;*.png;*.tga;*.hdr', options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        return _comp_node(scene, 'ZZZ_ToneLUT') is not None if scene is not None else False
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -279,4 +464,29 @@ class ZZZ_OT_transfer_ref_fbx(bpy.types.Operator):
         )
         settings.status, settings.status_kind = msg, 'done'
         self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class ZZZ_OT_check_update(bpy.types.Operator):
+    bl_idname = 'zzz_toon.check_update'
+    bl_label = '检查更新'
+    bl_description = '异步检查 GitHub 是否有新版本（原域名超时时自动改走镜像源）'
+
+    def execute(self, context):
+        started = update_check.start_check(manual=True)
+        info = update_check.get_state()
+        if not started and info.get('status') == 'offline':
+            self.report({'WARNING'}, info.get('message') or 'Blender 未允许在线访问')
+            return {'CANCELLED'}
+        self.report({'INFO'}, '正在后台检查更新…')
+        return {'FINISHED'}
+
+
+class ZZZ_OT_dismiss_update(bpy.types.Operator):
+    bl_idname = 'zzz_toon.dismiss_update'
+    bl_label = '忽略本次更新提示'
+    bl_description = '在本次 Blender 会话中隐藏顶部的更新提醒'
+
+    def execute(self, context):
+        update_check.dismiss()
         return {'FINISHED'}

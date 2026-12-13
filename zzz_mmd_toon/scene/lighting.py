@@ -5,6 +5,7 @@ import logging
 import re
 import bpy
 
+from ..core import characters
 from ..core.constants import (
     LIGHT_CHANNELS as CHANNELS,
     LIGHT_DEFAULT_KEY as DEFAULT_KEY,
@@ -15,24 +16,52 @@ from ..core.queries import _valid_sun, current_face_light as current_face, curre
 from . import light_rig
 
 _log = logging.getLogger(__name__)
+_GROUP_CACHE = {}
 
 
-def group_for(scene):
+def clear_cache():
+    _GROUP_CACHE.clear()
+
+
+def _is_light_head(tree, scene_owner, scene):
+    if tree is None:
+        return False
+    owner = tree.get('zzz_owner')
+    if not owner or not tree.name.startswith('ZZZ_LightHead'):
+        return False
+    if tree.name != 'ZZZ_LightHead' and re.sub(r'\.\d{3}$', '', tree.name) != 'ZZZ_LightHead':
+        return False
+    if scene_owner:
+        return owner == scene_owner
+    return bool(scene is not None and scene.name.endswith(owner[:8]))
+
+
+def group_for(scene, owner=None):
     """The owned 'ZZZ_LightHead' group of this ZZZ scene, or None for any other scene."""
-    scene_owner = scene.get('zzz_owner')
+    if scene is None:
+        return None
+    scene_owner = characters.active_owner(scene) if owner is None else owner
+    if not scene_owner:
+        scene_owner = scene.get('zzz_owner')
     if not scene_owner and scene.get('zzz_run'):
         try:
             scene_owner = json.loads(scene['zzz_run']).get('owner')
         except (ValueError, TypeError):
             scene_owner = None
-    for tree in bpy.data.node_groups:
-        owner = tree.get('zzz_owner')
-        if not owner or re.sub(r'\.\d{3}$', '', tree.name) != 'ZZZ_LightHead':
-            continue
-        if scene_owner:
-            if owner == scene_owner:
-                return tree
-        elif scene.name.endswith(owner[:8]):
+    scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
+    cache_key = (scene_ptr, scene_owner or '')
+    cached_name = _GROUP_CACHE.get(cache_key)
+    node_groups = getattr(getattr(bpy, 'data', None), 'node_groups', None)
+    if cached_name and node_groups is not None:
+        tree = node_groups.get(cached_name)
+        if _is_light_head(tree, scene_owner, scene):
+            return tree
+        _GROUP_CACHE.pop(cache_key, None)
+    if node_groups is None:
+        return None
+    for tree in node_groups:
+        if _is_light_head(tree, scene_owner, scene):
+            _GROUP_CACHE[cache_key] = tree.name
             return tree
     return None
 
@@ -55,20 +84,23 @@ def _objects(tree, seen=None):
 
 def set_main_light(gn, light):
     """light: a SUN light object, or None to return to the scene's own sun."""
-    if gn.get(DEFAULT_KEY) is None:
-        sockets = [s for s in _objects(gn) if s.default_value and s.default_value.type == 'LIGHT']
+    if _valid_sun(gn.get(DEFAULT_KEY)) is None:
+        sockets = [s for s in _objects(gn) if _valid_sun(s.default_value) is not None]
         gn[DEFAULT_KEY] = sockets[0].default_value if sockets else None
-    light = light or gn.get(DEFAULT_KEY)
-    if light is None or light.type != 'LIGHT' or light.data.type != 'SUN':
+    light = _valid_sun(light) if light is not None else _valid_sun(gn.get(DEFAULT_KEY))
+    if light is None:
         raise ValueError('主光必须是日光 (SUN) 灯')
-    previous = gn.get(KEY) or gn.get(DEFAULT_KEY)
+    previous = _valid_sun(gn.get(KEY)) or _valid_sun(gn.get(DEFAULT_KEY))
+    main_node = gn.nodes.get('MainSunObj') if hasattr(gn, 'nodes') else None
     face_node = gn.nodes.get('FaceSunObj') if hasattr(gn, 'nodes') else None
     for sock in _objects(gn):
-        if face_node is not None and sock.node == face_node and gn.get(FACE_KEY) is not None:
+        if face_node is not None and sock.node == face_node and _valid_sun(gn.get(FACE_KEY)) is not None:
             continue
-        if sock.default_value == previous:
+        if (main_node is not None and sock.node == main_node) or (previous is not None and sock.default_value == previous):
             sock.default_value = light
-    if face_node is not None and gn.get(FACE_KEY) is None:
+    if main_node is not None and 'Object' in main_node.inputs:
+        main_node.inputs['Object'].default_value = light
+    if face_node is not None and _valid_sun(gn.get(FACE_KEY)) is None:
         face_node.inputs['Object'].default_value = light
     drivers = list(gn.animation_data.drivers) if gn.animation_data else []
     for fcurve in drivers:
@@ -81,7 +113,7 @@ def set_main_light(gn, light):
     try:
         owner = gn.get('zzz_owner')
         for sc in bpy.data.scenes:
-            if not owner or sc.get('zzz_owner') == owner:
+            if not owner or sc.get('zzz_owner') == owner or characters.active_owner(sc) == owner:
                 light_rig.sync_shadow_sun_target(sc, light, previous_sun=previous)
     except Exception:
         # 阴影太阳同步失败不应阻止换主光，但必须留痕，否则阴影方向与主光不一致时无从排查

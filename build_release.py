@@ -40,9 +40,11 @@ MODULES = (
     'core/hashing',
     'core/node_layout',
     'core/queries',
+    'core/characters',
     'core/scan_cache',
     'core/transaction',
     'core/ui_hooks',
+    'core/update_check',
     'core/validation',
     'mapping/__init__',
     'mapping/auto_mapping',
@@ -275,8 +277,13 @@ def checked_sources():
             raise RuntimeError('Missing/ambiguous version: ' + key)
         return values[0]
 
-    if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != '.'.join(map(str, VERSION)):
+    version_str = '.'.join(map(str, VERSION))
+    if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != version_str:
         raise RuntimeError('Release version disagrees with runtime')
+    import tomllib
+    manifest_data = tomllib.loads((SOURCE / 'blender_manifest.toml').read_text(encoding='utf-8'))
+    if manifest_data.get('version') != version_str:
+        raise RuntimeError('blender_manifest.toml version disagrees with bl_info: ' + str(manifest_data.get('version')))
     policy = assignment(trees['core/constants'], 'RENDER_POLICY')
     if policy != 'mmd-npr53.v1':
         raise RuntimeError('Unexpected renderer policy: ' + str(policy))

@@ -83,6 +83,31 @@ def _draw_status(layout, context, settings):
         box.label(text='已生成回退点，可在「高级与回退」恢复', icon='LOOP_BACK')
 
 
+def _detached_roots(scene, members):
+    scene_id = scene.get(characters.SCENE_ID) if scene is not None else None
+    if not scene_id:
+        return ()
+    active_ptrs = {m.root.as_pointer() for m in members if m.root is not None}
+    detached = []
+    for obj in bpy.data.objects:
+        if getattr(obj, 'mmd_type', None) != 'ROOT':
+            continue
+        if obj.get('zzz_member_detached_from') != scene_id:
+            continue
+        if obj.as_pointer() in active_ptrs:
+            continue
+        container = obj.get('zzz_member_collection')
+        if container is None:
+            continue
+        try:
+            if any(container in list(other.collection.children_recursive) for other in bpy.data.scenes):
+                continue
+        except ReferenceError:
+            continue
+        detached.append(obj)
+    return tuple(detached)
+
+
 class ZZZ_PT_panel(bpy.types.Panel):
     bl_label = '仿ZZZ渲染'
     bl_idname = 'ZZZ_PT_render'
@@ -136,6 +161,19 @@ class ZZZ_PT_panel(bpy.types.Panel):
                         row.operator('zzz_toon.remove_member', text='', icon='X').char_id = member.char_id
             if len(members) > 1:
                 members_box.operator('zzz_toon.scene_physics', icon='PHYSICS')
+            detached = _detached_roots(context.scene, members)
+            if detached:
+                members_box.separator(factor=.3)
+                members_box.label(text=f'已移出（可恢复 · {len(detached)} 人）', icon='LOOP_BACK')
+                can_rejoin = 0 < len(members) < 3 and not any(m.error for m in members)
+                for droot in detached:
+                    drow = members_box.row(align=True)
+                    drow.enabled = can_rejoin
+                    op = drow.operator('zzz_toon.rejoin_member', text=f'恢复：{droot.name}', icon='ADD')
+                    op.char_id = str(droot.get('zzz_char_id') or '')
+                    op.root_name = droot.name
+                if not can_rejoin and len(members) >= 3:
+                    members_box.label(text='同场已达 3 人上限，移出其他成员后可恢复', icon='INFO')
         new_root = _selected_new_root(context)
         if new_root is not None:
             join_hint = layout.box()

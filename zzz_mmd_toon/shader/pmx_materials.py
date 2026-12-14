@@ -642,6 +642,8 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             )
 
             sdf_img = None
+            if req_mode == 'CUSTOM_SDF' and not custom_sdf_path:
+                raise ValueError('已选择「自定义外部 SDF」但未指定贴图路径，请先选择 SDF 贴图文件或切换为自动模式')
             if use_custom and custom_sdf_path:
                 p = Path(custom_sdf_path)
                 if not p.is_file():

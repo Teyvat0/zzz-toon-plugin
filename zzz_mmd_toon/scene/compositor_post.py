@@ -139,7 +139,8 @@ def read_dds_rgba(filepath):
 def _mark_lut_image(im, owner):
     im.colorspace_settings.name = 'Non-Color'
     im.alpha_mode = 'CHANNEL_PACKED'
-    im['zzz_owner'] = owner
+    if owner:
+        im['zzz_owner'] = owner
     im['zzz_owned'] = True
 
 
@@ -147,7 +148,7 @@ def builtin_lut_image(owner, size=LUT_SIZE):
     """获取或实时生成当前 owner 的打包程序化 EXR 3D LUT 图像。"""
     target_name = f'ZZZ_Builtin_LUT_{owner[:8]}' if owner else 'ZZZ_Builtin_LUT'
     for im in bpy.data.images:
-        if (im.get('zzz_lut_builtin') and (owner is None or im.get('zzz_owner') == owner)
+        if (im.get('zzz_lut_builtin') and im.get('zzz_owner') == (owner or None)
                 and tuple(im.size) == (size * size, size) and im.packed_file):
             return im
     rgba = builtin_lut_rgba(size)
@@ -316,26 +317,16 @@ def set_alpha_replace_node(tree, image_sock, alpha_sock, name='ZZZ_PreserveAlpha
     return set_alpha
 
 
-def _find_or_reset_group(role, owner, version):
-    tree = None
-    for ng in bpy.data.node_groups:
-        if ng.bl_idname == 'CompositorNodeTree' and ng.get('zzz_role') == role and (owner is None or ng.get('zzz_owner') == owner):
-            tree = ng
-            break
-    if tree is None:
-        cand = bpy.data.node_groups.get(role)
-        if cand is not None and (owner is None or cand.get('zzz_owner') in (None, owner)):
-            tree = cand
-    if tree is not None and tree.get('zzz_version') == version and (owner is None or tree.get('zzz_owner') == owner):
-        return tree, True
-    if tree is None:
-        tree = bpy.data.node_groups.new(role, 'CompositorNodeTree')
-    else:
-        tree.nodes.clear()
-        tree.interface.clear()
+def _find_or_create_group(role, owner, version):
+    if owner:
+        for tree in bpy.data.node_groups:
+            if (tree.bl_idname == 'CompositorNodeTree' and tree.get('zzz_role') == role
+                    and tree.get('zzz_owner') == owner and tree.get('zzz_version') == version):
+                return tree, True
+    tree = bpy.data.node_groups.new(role, 'CompositorNodeTree')
     tree['zzz_version'] = version
     tree['zzz_role'] = role
-    if owner is not None:
+    if owner:
         tree['zzz_owner'] = owner
     return tree, False
 
@@ -357,7 +348,7 @@ def external_lut_image(node):
 
 def build_lut_group(owner=None):
     """构建 Goo 4.4 原生 8 角 NEAREST 精确三线性 3D LUT 合成器节点组。"""
-    tree, cached = _find_or_reset_group(LUT_GROUP, owner, VERSION)
+    tree, cached = _find_or_create_group(LUT_GROUP, owner, VERSION)
     if cached:
         return tree
     tree['zzz_editable_inputs'] = _EDITABLE_LUT
@@ -495,7 +486,7 @@ def _blur_level(tree, src, factor_xy, scale_factor=1.0):
 
 def build_bloom_group(owner=None):
     """构建 Goo 4.4 原生 3 级多尺度金字塔 Bloom 节点组。"""
-    tree, cached = _find_or_reset_group(BLOOM_GROUP, owner, VERSION)
+    tree, cached = _find_or_create_group(BLOOM_GROUP, owner, VERSION)
     if cached:
         return tree
     tree['zzz_editable_inputs'] = _EDITABLE_BLOOM

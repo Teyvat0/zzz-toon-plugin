@@ -117,8 +117,18 @@ def invalidate_image_cache():
 
 def _parts_key(parts):
     try:
-        return tuple(sorted((int(slot), int(ob.as_pointer())) for slot, ob in parts.items()))
-    except (AttributeError, TypeError, ValueError):
+        items = []
+        for slot, ob in sorted(parts.items(), key=lambda kv: int(kv[0])):
+            mats = tuple(
+                (m.as_pointer(), bool(getattr(m, 'use_nodes', False)),
+                 len(m.node_tree.nodes) if getattr(m, 'node_tree', None) is not None else 0,
+                 len(m.node_tree.links) if getattr(m, 'node_tree', None) is not None else 0)
+                if m is not None else None
+                for m in getattr(getattr(ob, 'data', None), 'materials', ())
+            )
+            items.append((int(slot), int(ob.as_pointer()), bool(getattr(ob, 'hide_render', False)), mats))
+        return tuple(items)
+    except (AttributeError, TypeError, ValueError, ReferenceError):
         return None
 
 

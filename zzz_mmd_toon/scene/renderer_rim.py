@@ -21,29 +21,12 @@ def _math(tree, op, a=None, b=None, clamp=False):
 
 def rim_group(owner=None):
     """Depth-edge mask: displaces depth along the normal's screen direction and compares it."""
-    tree = None
-    for ng in bpy.data.node_groups:
-        if ng.bl_idname == 'CompositorNodeTree' and ng.get('zzz_role') == GROUP and (owner is None or ng.get('zzz_owner') == owner):
-            tree = ng
-            break
-    if tree is None:
-        cand = bpy.data.node_groups.get(GROUP)
-        if cand is not None and (owner is None or cand.get('zzz_owner') in (None, owner)):
-            tree = cand
-    if tree is not None and tree.get('zzz_version') == VERSION and (owner is None or tree.get('zzz_owner') == owner):
+    tree, cached = compositor_post._find_or_create_group(GROUP, owner, VERSION)
+    if cached:
         return tree
-    if tree is None:
-        tree = bpy.data.node_groups.new(GROUP, 'CompositorNodeTree')
-    else:
-        tree.nodes.clear()
-        tree.interface.clear()
-    tree['zzz_version'] = VERSION
-    tree['zzz_role'] = GROUP
     tree['zzz_editable_inputs'] = json.dumps({
         'Brightness': {'type': 'FLOAT', 'min': 0.0, 'max': 10.0}
     }, sort_keys=True)
-    if owner is not None:
-        tree['zzz_owner'] = owner
     spec = (('Normal', 'NodeSocketVector', 0, -10000, 10000), ('Width', 'NodeSocketFloat', 1, 0, 10),
             ('Threshold', 'NodeSocketFloat', .01, 0, 1), ('Fadeout', 'NodeSocketFloat', .2, 0, 10),
             ('Brightness', 'NodeSocketFloat', 1, 0, 10), ('Depth', 'NodeSocketFloat', 0, -3.4e38, 3.4e38))
@@ -93,20 +76,9 @@ def rim_group(owner=None):
 def eye_through_group(owner=None, *, depth=False):
     """眼/眉分离前刘海透眼混合组，暴露 EyeOpacity 与 BrowOpacity 白名单输入。"""
     version = EYE_VERSION if depth else VERSION
-    tree = None
-    for ng in bpy.data.node_groups:
-        if ng.bl_idname == 'CompositorNodeTree' and ng.get('zzz_role') == EYE_THROUGH_GROUP and (owner is None or ng.get('zzz_owner') == owner):
-            tree = ng
-            break
-    if tree is None:
-        cand = bpy.data.node_groups.get(EYE_THROUGH_GROUP)
-        if cand is not None and (owner is None or cand.get('zzz_owner') in (None, owner)):
-            tree = cand
-    if tree is not None and tree.get('zzz_version') == version and (owner is None or tree.get('zzz_owner') == owner):
+    tree, cached = compositor_post._find_or_create_group(EYE_THROUGH_GROUP, owner, version)
+    if cached:
         return tree
-    tree = bpy.data.node_groups.new(EYE_THROUGH_GROUP, 'CompositorNodeTree')
-    tree['zzz_version'] = version
-    tree['zzz_role'] = EYE_THROUGH_GROUP
     editable = {
         'EyeOpacity': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
         'BrowOpacity': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -117,8 +89,6 @@ def eye_through_group(owner=None, *, depth=False):
                         EyeFalloff={'type': 'FLOAT', 'min': .25, 'max': 4.},
                         BrowFalloff={'type': 'FLOAT', 'min': .25, 'max': 4.})
     tree['zzz_editable_inputs'] = json.dumps(editable, sort_keys=True)
-    if owner is not None:
-        tree['zzz_owner'] = owner
     tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
     sockets = (
         ('BodyImage', 'NodeSocketColor', (0., 0., 0., 1.), None, None),
@@ -177,14 +147,9 @@ def eye_through_group(owner=None, *, depth=False):
 
 def rim_style_group(owner):
     name = 'ZZZ_RimStyle'
-    tree = next((group for group in bpy.data.node_groups if group.get('zzz_role') == name
-                 and group.get('zzz_owner') == owner), None)
-    if tree is not None:
+    tree, cached = compositor_post._find_or_create_group(name, owner, VERSION)
+    if cached:
         return tree
-    tree = bpy.data.node_groups.new(name, 'CompositorNodeTree')
-    tree['zzz_role'] = name
-    if owner:
-        tree['zzz_owner'] = owner
     tree['zzz_editable_inputs'] = json.dumps({
         'Mode': {'type': 'FLOAT', 'min': 0., 'max': 4.},
         'Left Color': {'type': 'RGBA', 'min': 0., 'max': 1.},
@@ -225,6 +190,11 @@ def rim_style_group(owner):
     return tree
 
 
+def _is_owned_compositor(tree, owner):
+    return (bool(owner) and tree is not None and tree.bl_idname == 'CompositorNodeTree'
+            and tree.get('zzz_role') == 'ZZZ_Compositor' and tree.get('zzz_owner') == owner)
+
+
 def chain(scene, eye_opacity=None, brow_opacity=None):
     """Body + eye/brow + rim -> linear HDR Bloom -> 3D LUT -> Avatar mask + outer Bloom Glow."""
     eye_val = DEFAULT_EYE_OPACITY if eye_opacity is None else float(eye_opacity)
@@ -236,27 +206,26 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     if is_v5 and hasattr(scene, 'compositing_node_group'):
         comp_name = f'ZZZ_Compositor_{owner[:8]}' if owner else 'ZZZ_Compositor'
         tree = getattr(scene, 'compositing_node_group', None)
-        if tree is None or tree.bl_idname != 'CompositorNodeTree' or (owner and tree.get('zzz_owner') not in (None, owner)):
-            tree = next(
-                (ng for ng in bpy.data.node_groups
-                 if ng.bl_idname == 'CompositorNodeTree' and ng.get('zzz_role') == 'ZZZ_Compositor'
-                 and (owner is None or ng.get('zzz_owner') == owner)),
-                None,
-            )
+        if not _is_owned_compositor(tree, owner):
+            tree = next((ng for ng in bpy.data.node_groups if _is_owned_compositor(ng, owner)), None) if owner else None
         if tree is None:
             tree = bpy.data.node_groups.new(comp_name, 'CompositorNodeTree')
-        tree.nodes.clear()
-        tree.interface.clear()
+        else:
+            tree.nodes.clear()
+            tree.interface.clear()
         tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
-        tree['zzz_role'] = 'ZZZ_Compositor'
-        if owner is not None:
-            tree['zzz_owner'] = owner
         tree.use_fake_user = True
         scene.compositing_node_group = tree
     else:
+        tree = scene.node_tree
+        if tree is not None and not _is_owned_compositor(tree, owner):
+            raise RuntimeError('当前场景已有其他所有权的合成器，无法覆盖内置节点树')
         scene.use_nodes = True
         tree = scene.node_tree
         tree.nodes.clear()
+    tree['zzz_role'] = 'ZZZ_Compositor'
+    if owner:
+        tree['zzz_owner'] = owner
     N, L = tree.nodes, tree.links
     def rl(name):
         node = N.new('CompositorNodeRLayers'); node.scene = scene; node.layer = name
@@ -282,7 +251,6 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     L.new(body.outputs['Normal'], group.inputs['Normal']); L.new(body.outputs['Depth'], group.inputs['Depth'])
     def mix(blend, fac, a, b):
         return compositor_post.mix_rgb_node(tree, blend, 1.0 if fac is None else fac, a, b)
-    rim = mix('MULTIPLY', None, group.outputs[0], body.outputs['Rim'])
     grade = None
     if is_v5:
         grade = N.new('CompositorNodeGroup')
@@ -295,6 +263,8 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
         L.new(body.outputs['Rim'], mode_group.inputs['LitRim'])
         L.new(group.outputs[0], mode_group.inputs['Edge'])
         rim = mode_group.outputs[0]
+    else:
+        rim = mix('MULTIPLY', None, group.outputs[0], body.outputs['Rim'])
     # 先在线性 HDR 空间合并角色与屏幕边缘光，提取未被 LUT 压缩的自发光/高光辉光
     hdr_avatar = mix('ADD', None, et.outputs['Image'], rim)
     pre_bloom = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], hdr_avatar)

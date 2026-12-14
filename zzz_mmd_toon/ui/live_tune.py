@@ -125,14 +125,14 @@ def _tag_compositor(scene):
 
 def _outline_scale_sockets(scene, owner=None):
     owner = characters.active_owner(scene) if owner is None else owner
+    if not scene or not owner:
+        return []
     result = []
-    if not scene:
-        return result
     for ob in scene.objects:
-        if ob.type != 'MESH' or (owner and ob.get('zzz_owner') != owner):
+        if ob.type != 'MESH' or ob.get('zzz_owner') != owner:
             continue
         for mod in ob.modifiers:
-            if mod.type == 'NODES' and mod.node_group and (not owner or mod.node_group.get('zzz_owner') == owner):
+            if mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner') == owner:
                 if hasattr(mod.node_group, 'interface'):
                     ident = next((s.identifier for s in mod.node_group.interface.items_tree
                                   if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Global Scale'), None)
@@ -145,23 +145,25 @@ def _first_outline_scale_socket(scene, owner=None):
     if not scene:
         return None
     owner = characters.active_owner(scene) if owner is None else owner
+    if not owner:
+        return None
     scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
-    cache_key = (scene_ptr, owner or '')
+    cache_key = (scene_ptr, owner)
     cached = _OUTLINE_FIRST_CACHE.get(cache_key)
     if cached is not None:
         obj_name, mod_name, ident = cached
         ob = scene.objects.get(obj_name)
-        if ob is not None and ob.type == 'MESH' and (not owner or ob.get('zzz_owner') == owner):
+        if ob is not None and ob.type == 'MESH' and ob.get('zzz_owner') == owner:
             mod = ob.modifiers.get(mod_name)
-            if mod is not None and mod.type == 'NODES' and mod.node_group and (not owner or mod.node_group.get('zzz_owner') == owner):
+            if mod is not None and mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner') == owner:
                 if gn_mod_has_input(mod, ident):
                     return (ob, mod, ident)
         _OUTLINE_FIRST_CACHE.pop(cache_key, None)
     for ob in scene.objects:
-        if ob.type != 'MESH' or (owner and ob.get('zzz_owner') != owner):
+        if ob.type != 'MESH' or ob.get('zzz_owner') != owner:
             continue
         for mod in ob.modifiers:
-            if mod.type == 'NODES' and mod.node_group and (not owner or mod.node_group.get('zzz_owner') == owner):
+            if mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner') == owner:
                 if hasattr(mod.node_group, 'interface'):
                     ident = next((s.identifier for s in mod.node_group.interface.items_tree
                                   if getattr(s, 'in_out', '') == 'INPUT' and s.name == 'Global Scale'), None)
@@ -173,8 +175,10 @@ def _first_outline_scale_socket(scene, owner=None):
 
 def _get_live_outline(self):
     scene = _owner_scene(self)
-    owner = characters.active_owner(scene) if scene is not None else None
-    key = ('live_outline', scene.name if scene is not None else '', owner)
+    owner = characters.active_owner(scene)
+    if not owner:
+        return 1.0
+    key = ('live_outline', scene.name, owner)
     if key in _DEFERRED_TASKS and '_live_outline_scale' in self and self.get('_live_outline_owner') == (owner or ''):
         return float(self['_live_outline_scale'])
     item = _first_outline_scale_socket(scene, owner)
@@ -190,6 +194,8 @@ def _set_live_outline(self, value):
     if scene is None:
         return
     owner = characters.active_owner(scene)
+    if not owner:
+        return
     self['_live_outline_scale'] = val
     self['_live_outline_owner'] = owner or ''
     scene_name = scene.name
@@ -428,17 +434,18 @@ def _on_stage_preset_change(self, context):
                 return
             st = sc.zzz_toon
             try:
-                stage.apply_stage(
-                    bpy.context, sc, st.stage_preset,
-                    stage_color=st.stage_color,
-                    accent_color=st.stage_accent_color,
-                    shadow_strength=st.stage_shadow_strength,
-                    floor_collider=st.floor_collider,
-                )
+                with bpy.context.temp_override(scene=sc):
+                    stage.apply_stage(
+                        bpy.context, sc, st.stage_preset,
+                        stage_color=st.stage_color,
+                        accent_color=st.stage_accent_color,
+                        shadow_strength=st.stage_shadow_strength,
+                        floor_collider=st.floor_collider,
+                    )
             except Exception as exc:
                 st.status, st.status_kind = '切换舞台失败：%s' % exc, 'warn'
 
-        _defer('stage_preset', _apply, delay=0.0)
+        _defer(('stage_preset', scene_name), _apply, delay=0.0)
 
 
 def _on_stage_look_change(self, context):
@@ -446,12 +453,15 @@ def _on_stage_look_change(self, context):
         return
     scene = _owner_scene(self)
     if scene is not None and lighting.group_for(scene) is not None and scene.get('zzz_owner'):
-        stage.update_stage_look(
-            scene,
-            stage_color=self.stage_color,
-            accent_color=self.stage_accent_color,
-            shadow_strength=self.stage_shadow_strength,
-        )
+        try:
+            stage.update_stage_look(
+                scene,
+                stage_color=self.stage_color,
+                accent_color=self.stage_accent_color,
+                shadow_strength=self.stage_shadow_strength,
+            )
+        except Exception as exc:
+            self.status, self.status_kind = '调节舞台外观失败：%s' % exc, 'warn'
 
 
 def _on_floor_collider_change(self, context):
@@ -467,11 +477,12 @@ def _on_floor_collider_change(self, context):
                 return
             st = sc.zzz_toon
             try:
-                stage.sync_floor_collider(sc, sc.get('zzz_owner'), st.floor_collider)
+                with bpy.context.temp_override(scene=sc):
+                    stage.sync_floor_collider(sc, sc.get('zzz_owner'), st.floor_collider)
             except Exception as exc:
                 st.status, st.status_kind = '切换防穿透地板失败：%s' % exc, 'warn'
 
-        _defer('floor_collider', _apply, delay=0.0)
+        _defer(('floor_collider', scene_name), _apply, delay=0.0)
 
 
 def _on_camera_framing_change(self, context):
@@ -487,19 +498,20 @@ def _on_camera_framing_change(self, context):
                 return
             st = sc.zzz_toon
             try:
-                stage.apply_camera_framing(
-                    bpy.context, sc,
-                    framing=st.framing_preset,
-                    aspect_ratio=st.aspect_ratio,
-                    lens=st.camera_lens,
-                    dof_enabled=st.dof_enabled,
-                    dof_fstop=st.dof_fstop,
-                    vmd_camera_yield=st.vmd_camera_yield,
-                )
+                with bpy.context.temp_override(scene=sc):
+                    stage.apply_camera_framing(
+                        bpy.context, sc,
+                        framing=st.framing_preset,
+                        aspect_ratio=st.aspect_ratio,
+                        lens=st.camera_lens,
+                        dof_enabled=st.dof_enabled,
+                        dof_fstop=st.dof_fstop,
+                        vmd_camera_yield=st.vmd_camera_yield,
+                    )
             except Exception as exc:
                 st.status, st.status_kind = '切换构图失败：%s' % exc, 'warn'
 
-        _defer('camera_framing', _apply, delay=0.02)
+        _defer(('camera_framing', scene_name), _apply, delay=0.02)
 
 
 def _on_camera_lens_change(self, context):
@@ -591,8 +603,11 @@ def _on_render_preset_change(self, context):
         _POPULATING[0] = False
     scene = _owner_scene(self)
     if scene is not None and lighting.group_for(scene) is not None:
-        stage.apply_render_preset(
-            scene, self.render_preset,
-            aspect_ratio=self.aspect_ratio,
-            video_format=self.video_format,
-        )
+        try:
+            stage.apply_render_preset(
+                scene, self.render_preset,
+                aspect_ratio=self.aspect_ratio,
+                video_format=self.video_format,
+            )
+        except Exception as exc:
+            self.status, self.status_kind = '切换出图预设失败：%s' % exc, 'warn'

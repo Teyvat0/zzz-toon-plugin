@@ -133,7 +133,7 @@ class ZZZ_OT_select_member(bpy.types.Operator):
             scene[characters.ACTIVE] = member.char_id
             workflow.sync_member_ui(scene, member)
             settings = scene.zzz_toon
-            settings.checkpoint_path = member.root.get('zzz_checkpoint', '') or scene.get('zzz_checkpoint', '')
+            settings.checkpoint_path = scene.get('zzz_checkpoint', '') or member.root.get('zzz_checkpoint', '')
             return {'FINISHED'}
         except (RuntimeError, ValueError, TypeError, KeyError, ReferenceError) as exc:
             self.report({'ERROR'}, str(exc))
@@ -162,12 +162,56 @@ class ZZZ_OT_remove_member(bpy.types.Operator):
     def execute(self, context):
         try:
             result = workflow.remove_character(context, self.char_id, context.scene.zzz_toon.output_dir)
-            active = context.scene.get(characters.ACTIVE)
-            if active:
-                bpy.ops.zzz_toon.select_member(char_id=active)
-            self.report({'INFO'}, '角色已移出，原始 MMD 仍可恢复 · ' + result['output'])
+            self.report({'INFO'}, '角色已移出，可在成员列表中一键恢复 · ' + result['output'])
             return {'FINISHED'}
         except (RuntimeError, ValueError, OSError, ReferenceError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_rejoin_member(bpy.types.Operator):
+    bl_idname = 'zzz_toon.rejoin_member'
+    bl_label = '恢复已移出角色'
+    bl_description = '将此前从当前渲染场景移出的角色重新接入，保留其原始材质、眼透设置与动作（先生成完整回退点）'
+    char_id: StringProperty(options={'HIDDEN'})
+    root_name: StringProperty(options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        scene = getattr(context, 'scene', None)
+        if scene is None or characters.REGISTRY not in scene or not scene.get(characters.SCENE_ID):
+            return False
+        try:
+            members = characters.list_characters(scene)
+            return 0 < len(members) < 3 and not any(m.error for m in members)
+        except (ValueError, RuntimeError, ReferenceError):
+            return False
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        try:
+            scene = context.scene
+            scene_id = scene.get(characters.SCENE_ID)
+            root = None
+            for obj in bpy.data.objects:
+                if getattr(obj, 'mmd_type', None) != 'ROOT':
+                    continue
+                if obj.get('zzz_member_detached_from') != scene_id:
+                    continue
+                if self.char_id and obj.get('zzz_char_id') == self.char_id:
+                    root = obj
+                    break
+                if not self.char_id and self.root_name and obj.name == self.root_name:
+                    root = obj
+                    break
+            if root is None:
+                raise RuntimeError('找不到对应的已移出角色，可能已被删除或已恢复')
+            report = workflow.rejoin_character(context, scene, root, scene.zzz_toon.output_dir)
+            self.report({'INFO'}, f'角色「{root.name}」已恢复 · ' + report['output'])
+            return {'FINISHED'}
+        except (RuntimeError, ValueError, OSError, ReferenceError, KeyError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
 
@@ -193,7 +237,11 @@ class ZZZ_OT_scene_physics(bpy.types.Operator):
     def execute(self, context):
         try:
             report = workflow.build_scene_physics(context, context.scene.zzz_toon.output_dir)
-            self.report({'INFO'}, '全场角色物理已就绪' if report['status'] == 'scene_physics_built' else '全场物理已构建')
+            skipped = report.get('skipped_no_physics') or []
+            base = '全场角色物理已就绪' if report['status'] == 'scene_physics_built' else '全场物理已构建'
+            if skipped:
+                base += '（已跳过无刚体/关节角色：' + '、'.join(skipped) + '）'
+            self.report({'INFO'}, base)
             return {'FINISHED'}
         except (RuntimeError, ValueError, OSError, ReferenceError, KeyError) as exc:
             self.report({'ERROR'}, str(exc))

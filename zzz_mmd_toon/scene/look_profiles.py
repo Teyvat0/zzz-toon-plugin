@@ -276,17 +276,27 @@ def _decode(profile):
 
 
 def _eye_source_key(address, values, categories):
-    """Bridge single-character ('post', '', 'ZZZ_EyeThrough', name) and
+    """Bridge single-character ('post', '', 'ZZZ_EyeThrough[_<owner>]', name) and
     multiplayer ('material', 'eye', '@eye', name) eye-through addresses so
     saved snapshots survive 1 <-> 2/3 character transitions."""
     if address[0] == 'material' and address[1] == 'eye' and address[2] == '@eye':
-        legacy = ('post', '', 'ZZZ_EyeThrough', address[3])
-        if legacy in values and ('material' in categories or 'post' in categories):
-            return legacy
+        if 'material' in categories or 'post' in categories:
+            legacy = ('post', '', 'ZZZ_EyeThrough', address[3])
+            if legacy in values:
+                return legacy
+            for candidate in values:
+                if (candidate[0] == 'post' and candidate[2].startswith('ZZZ_EyeThrough')
+                        and candidate[3] == address[3]):
+                    return candidate
     if address[0] == 'post' and address[2].startswith('ZZZ_EyeThrough'):
-        multi = ('material', 'eye', '@eye', address[3])
-        if multi in values and ('post' in categories or 'material' in categories):
-            return multi
+        if 'post' in categories or 'material' in categories:
+            multi = ('material', 'eye', '@eye', address[3])
+            if multi in values:
+                return multi
+            if address[2] != 'ZZZ_EyeThrough':
+                legacy = ('post', '', 'ZZZ_EyeThrough', address[3])
+                if legacy in values:
+                    return legacy
     return None
 
 
@@ -329,9 +339,20 @@ def apply(scene, profile, categories=CATEGORIES):
                 if mode.default_value > 1.5 and not bound:
                     changes.append((mode, 'default_value', 0.))
     for key, target, attr, spec in targets:
-        if key[0] not in categories or (reject_lut and key[:3] == mode_key[:3]):
+        if reject_lut and key[:3] == mode_key[:3]:
             continue
-        actual = materials.get(key) if key[0] == 'material' else (key if key in values else _eye_source_key(key, values, categories))
+        is_eye_target = (
+            (key[0] == 'post' and key[2].startswith('ZZZ_EyeThrough'))
+            or (key[0] == 'material' and key[1] == 'eye' and key[2] == '@eye')
+        )
+        if key[0] not in categories:
+            if not is_eye_target:
+                continue
+            actual = _eye_source_key(key, values, categories)
+            if actual is None:
+                continue
+        else:
+            actual = materials.get(key) if key[0] == 'material' else (key if key in values else _eye_source_key(key, values, categories))
         if actual not in values:
             continue
         value = values[actual]

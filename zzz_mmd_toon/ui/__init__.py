@@ -3,7 +3,7 @@
 import bpy
 from bpy.props import PointerProperty
 from .. import workflow
-from ..core import ui_hooks, update_check
+from ..core import dependencies, ui_hooks, update_check
 from ..core.ui_hooks import _POPULATING
 from ..mmd import motion_60fps
 from ..shader import fringe_depth, viewport_preview
@@ -30,6 +30,7 @@ CLASSES = (
     operators_main.ZZZ_OT_join_scene,
     operators_main.ZZZ_OT_select_member,
     operators_main.ZZZ_OT_remove_member,
+    operators_main.ZZZ_OT_rejoin_member,
     operators_main.ZZZ_OT_scene_physics,
     operators_main.ZZZ_OT_find_resources,
     slot_highlight.ZZZ_OT_slot_highlight,
@@ -85,28 +86,36 @@ def _clear_caches_on_load(_unused=None):
     motion_60fps.clear_inspect_cache()
     lighting.clear_cache()
     appearance.clear_cache()
+    dependencies.invalidate_image_cache()
 
 
-def _refresh_fringe_on_load(_unused=None):
-    scene = getattr(bpy.context, 'scene', None)
+def _refresh_fringe_in_main_layer(scene, depsgraph=None):
     if scene is None:
         return
-    try:
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-    except (AttributeError, RuntimeError):
-        depsgraph = None
-    fringe_depth.update(scene, depsgraph)
-
-
-def _refresh_fringe_on_render_pre(scene, depsgraph=None):
-    if scene is None:
-        return
+    main_layer = scene.view_layers.get('ViewLayer')
+    if main_layer is not None:
+        try:
+            with bpy.context.temp_override(scene=scene, view_layer=main_layer):
+                dg = bpy.context.evaluated_depsgraph_get()
+                fringe_depth.update(scene, dg)
+            return
+        except (AttributeError, RuntimeError):
+            pass
     if depsgraph is None:
         try:
             depsgraph = bpy.context.evaluated_depsgraph_get()
         except (AttributeError, RuntimeError):
             depsgraph = None
     fringe_depth.update(scene, depsgraph)
+
+
+def _refresh_fringe_on_load(_unused=None):
+    scene = getattr(bpy.context, 'scene', None)
+    _refresh_fringe_in_main_layer(scene, None)
+
+
+def _refresh_fringe_on_render_pre(scene, depsgraph=None):
+    _refresh_fringe_in_main_layer(scene, depsgraph)
 
 
 def register():
@@ -136,6 +145,7 @@ def unregister():
     motion_60fps.clear_inspect_cache()
     lighting.clear_cache()
     appearance.clear_cache()
+    dependencies.invalidate_image_cache()
     slot_highlight.clear()
     _unhook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
     preview_studio.stop_all()

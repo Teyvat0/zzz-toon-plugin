@@ -22,12 +22,12 @@ INS_EXTRA = [('Base Color', C, (1, 1, 1, 1))]
 
 
 def _find_owned_outline(owner):
+    if not owner:
+        return None
     for ng in bpy.data.node_groups:
-        if ng.bl_idname == 'ShaderNodeTree' and ng.get('zzz_toon_role') == SHADER and ng.get('zzz_owner') == owner:
+        if (ng.bl_idname == 'ShaderNodeTree' and ng.get('zzz_toon_role') == SHADER
+                and ng.get('zzz_owner') == owner and ng.get('zzz_toon_version') == VERSION):
             return ng
-    cand = bpy.data.node_groups.get(SHADER)
-    if cand is not None and cand.get('zzz_owner') in (None, owner):
-        return cand
     return None
 
 
@@ -35,12 +35,9 @@ def shader_group(owner, name=SHADER):
     """Hull colour = palette entry of the material id. Domain 3 (body) picks the entry from
     OtherData.R (same id decode as ZZZ_Toon_Maps), every other domain uses OutlineColor."""
     ng = _find_owned_outline(owner)
-    if ng is not None and ng.get('zzz_toon_version') == VERSION and ng.get('zzz_owner') == owner:
+    if ng is not None:
         return ng
-    if ng is None:
-        ng = bpy.data.node_groups.new(name, 'ShaderNodeTree')
-    ng.nodes.clear()
-    ng.interface.clear()
+    ng = bpy.data.node_groups.new(name, 'ShaderNodeTree')
     ng.interface.new_socket('Shader', in_out='OUTPUT', socket_type='NodeSocketShader')
     for sname, kind, default in INS + INS_EXTRA:
         sock = ng.interface.new_socket(sname, in_out='INPUT', socket_type=kind)
@@ -92,6 +89,8 @@ def shader_group(owner, name=SHADER):
     layout_group(ng, frame_order=[fr_pal, fr_dark, fr_lit], x_gap=110.0, y_pad=56.0, frame_gap=150.0)
 
     ng['zzz_toon_role'] = SHADER
-    ng['zzz_toon_version'], ng['zzz_owner'] = VERSION, owner
+    ng['zzz_toon_version'] = VERSION
+    if owner:
+        ng['zzz_owner'] = owner
     ng.use_fake_user = True
     return ng

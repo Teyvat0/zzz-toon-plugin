@@ -26,14 +26,14 @@ def stage_collection_name(owner):
 
 def find_stage_collection(scene, owner=None):
     target_owner = owner or (scene.get('zzz_owner') if scene else None)
+    legacy = None
     for col in scene.collection.children:
-        if target_owner and col.get('zzz_stage_owner') == target_owner:
+        col_owner = col.get('zzz_stage_owner')
+        if col_owner and (not target_owner or col_owner == target_owner):
             return col
-        if target_owner and col.name == stage_collection_name(target_owner):
-            return col
-        if not target_owner and col.get('zzz_stage_owner'):
-            return col
-    return None
+        if target_owner and not col_owner and col.name == stage_collection_name(target_owner):
+            legacy = col
+    return legacy
 
 
 def _find_layer_collection(layer_col, target_col):
@@ -67,16 +67,30 @@ def ensure_stage_collection(scene, owner):
     return col
 
 
-def _require_private_stage(scene, owner):
+def _stage_objects(scene, col, owner):
+    objects = (*scene.objects, *col.objects) if col is not None else scene.objects
+    return [ob for ob in dict.fromkeys(objects)
+            if ob.get('zzz_stage_role') and ob.get('zzz_stage_owner') == owner]
+
+
+def _require_private_stage(scene, owner, *, unlink_shared=False):
     if scene is None or not owner:
         return
     col = find_stage_collection(scene, owner)
     others = [s for s in bpy.data.scenes if s != scene]
-    if col is not None and any(col in list(s.collection.children_recursive) for s in others):
+    if col is not None and any(col in s.collection.children_recursive for s in others):
         raise RuntimeError('舞台集合由其他场景共用，请先解除共享再编辑舞台')
-    candidates = [obj for obj in scene.objects if obj.get('zzz_stage_role') and obj.get('zzz_stage_owner') == owner]
-    if any(any(s != scene for s in obj.users_scene) for obj in candidates):
+    if not unlink_shared and any(any(s != scene for s in ob.users_scene)
+                                 for ob in _stage_objects(scene, col, owner)):
         raise RuntimeError('舞台对象由其他场景共用，请先解除共享再编辑舞台')
+
+
+def _stage_scene_collections(scene):
+    collections = {scene.collection, *scene.collection.children_recursive}
+    rbw = getattr(scene, 'rigidbody_world', None)
+    if rbw is not None and rbw.collection is not None:
+        collections.add(rbw.collection)
+    return collections
 
 
 def _purge_orphan_stage_data(owner):
@@ -89,39 +103,35 @@ def _purge_orphan_stage_data(owner):
 def clear_stage(scene, owner=None, *, keep_collider=False):
     """Remove generated stage objects (optionally keeping the passive collider) with zero orphans."""
     target_owner = owner or (scene.get('zzz_owner') if scene else None)
-    if not scene:
+    if not scene or not target_owner:
         return 0
-    _require_private_stage(scene, target_owner)
+    _require_private_stage(scene, target_owner, unlink_shared=True)
     col = find_stage_collection(scene, target_owner)
-    candidates = []
-    seen = set()
-    for ob in list(scene.objects):
-        if not ob.get('zzz_stage_role'):
-            continue
-        if target_owner and ob.get('zzz_stage_owner') != target_owner:
-            continue
-        if keep_collider and ob.get('zzz_stage_role') == 'collider':
-            continue
-        if ob.as_pointer() not in seen:
-            seen.add(ob.as_pointer())
-            candidates.append(ob)
-    if col is not None:
-        for ob in list(col.objects):
-            if keep_collider and ob.get('zzz_stage_role') == 'collider':
-                continue
-            if ob.get('zzz_stage_role') and ob.as_pointer() not in seen:
-                seen.add(ob.as_pointer())
-                candidates.append(ob)
+    candidates = _stage_objects(scene, col, target_owner)
 
-    rb_col = scene.rigidbody_world.collection if getattr(scene, 'rigidbody_world', None) else None
+    scene_collections = _stage_scene_collections(scene)
+    shared_collections = set().union(*(_stage_scene_collections(s) for s in bpy.data.scenes if s != scene))
+    local_collections = scene_collections - shared_collections
     removed = 0
     removed_shadow_sun = False
     for ob in candidates:
-        if ob.get('zzz_stage_role') == 'shadow_sun':
-            removed_shadow_sun = True
-        if rb_col is not None and ob.name in rb_col.objects:
-            rb_col.objects.unlink(ob)
-        bpy.data.objects.remove(ob, do_unlink=True)
+        role = ob.get('zzz_stage_role')
+        if keep_collider and role == 'collider':
+            continue
+        users_scene = ob.users_scene
+        users_collection = tuple(ob.users_collection)
+        if (len(users_scene) > 1 or any(s != scene for s in users_scene)
+                or shared_collections.intersection(users_collection)):
+            local_links = local_collections.intersection(users_collection)
+            for collection in local_links:
+                collection.objects.unlink(ob)
+            if not local_links:
+                continue
+            if scene in ob.users_scene:
+                continue
+        else:
+            bpy.data.objects.remove(ob, do_unlink=True)
+        removed_shadow_sun |= role == 'shadow_sun'
         removed += 1
     if removed_shadow_sun:
         main_sun = _current_sun(scene)
@@ -129,9 +139,8 @@ def clear_stage(scene, owner=None, *, keep_collider=False):
             main_sun.data.diffuse_factor = float(main_sun['zzz_prev_diffuse_factor'])
             del main_sun['zzz_prev_diffuse_factor']
 
-    if target_owner:
-        _purge_orphan_stage_data(target_owner)
-    if col is not None and len(col.objects) == 0:
+    _purge_orphan_stage_data(target_owner)
+    if col is not None and col.get('zzz_stage_owner') == target_owner and len(col.objects) == 0:
         if col.name in scene.collection.children:
             scene.collection.children.unlink(col)
         if col.users == 0:
@@ -139,11 +148,14 @@ def clear_stage(scene, owner=None, *, keep_collider=False):
     return removed
 
 
-def character_bounds(scene, owner):
+def character_bounds(scene, owner, *, owners=None):
     """World-space bounding box from guarded character meshes (evaluated when available)."""
     xs, ys, zs = [], [], []
-    owners = ({member.owner for member in characters.list_characters(scene) if not member.error}
-              if characters.REGISTRY in scene else {owner})
+    if owners is not None:
+        owners = set(owners)
+    else:
+        owners = ({member.owner for member in characters.list_characters(scene) if not member.error}
+                  if characters.REGISTRY in scene else {owner})
     depsgraph = None
     try:
         if getattr(bpy.context, 'scene', None) == scene:
@@ -379,8 +391,7 @@ def _build_ring_mesh(owner, name, inner_r, outer_r, thickness, segments=48):
 
 
 def _build_shadow_sun(scene, col, owner, shadow_strength):
-    gn = lighting.group_for(scene)
-    main_sun = lighting.current(gn, None) if gn is not None else None
+    main_sun = _current_sun(scene)
     sun_data = bpy.data.lights.new('ZZZ_StageShadowSun', 'SUN')
     sun_data['zzz_stage_owner'] = owner
     sun_data.use_shadow = True
@@ -695,7 +706,7 @@ def _has_camera_animation(camera):
             return True
         ob = ob.parent
     data_ad = getattr(getattr(camera, 'data', None), 'animation_data', None)
-    return bool(data_ad and data_ad.action is not None)
+    return bool(data_ad and (data_ad.action is not None or len(getattr(data_ad, 'nla_tracks', ())) > 0))
 
 
 def apply_camera_framing(context, scene, *, framing=None, aspect_ratio=None, lens=None,
@@ -749,10 +760,18 @@ def apply_camera_framing(context, scene, *, framing=None, aspect_ratio=None, len
     return result
 
 
-def apply_camera_lens(scene, lens):
+def apply_camera_lens(scene, lens, *, vmd_camera_yield=None):
     """Lightweight focal-length update without running 45-step fit_camera or to_mesh."""
     if not scene or scene.camera is None or scene.camera.type != 'CAMERA':
         return None
+    settings = getattr(scene, 'zzz_toon', None)
+    should_yield = (
+        bool(vmd_camera_yield)
+        if vmd_camera_yield is not None
+        else bool(getattr(settings, 'vmd_camera_yield', False))
+    )
+    if (should_yield or characters.REGISTRY in scene) and _has_camera_animation(scene.camera):
+        return float(scene.camera.data.lens)
     scene.camera.data.lens = max(18.0, min(200.0, float(lens)))
     scene.camera.data.update_tag()
     return scene.camera.data.lens

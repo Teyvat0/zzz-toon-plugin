@@ -54,12 +54,19 @@ def clear_cache():
 
 
 def _has_auto_profile(scene):
-    raw = scene.get('zzz_look_profiles')
+    try:
+        holder = look_profiles._profile_holder(scene)
+    except (ValueError, TypeError, AttributeError, ReferenceError):
+        holder = scene
+    if holder is None:
+        return False
+    raw = holder.get('zzz_look_profiles')
     if not isinstance(raw, str) or '"__auto__"' not in raw:
         return False
     owner = characters.active_owner(scene) or ''
     scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
-    sig = (owner, len(raw), hash(raw))
+    holder_ptr = holder.as_pointer() if hasattr(holder, 'as_pointer') else id(holder)
+    sig = (owner, holder_ptr, len(raw), hash(raw))
     cached = _AUTO_PROFILE_CACHE.get(scene_ptr)
     if cached is not None and cached[0] == sig:
         return cached[1]

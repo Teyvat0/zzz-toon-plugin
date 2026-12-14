@@ -1055,6 +1055,19 @@ def plan(materials, meshes, arm, resource_dir='', *, mode='GAME_JSON') -> dict:
     if not entries:
         errors.append('目录没有可解析的游戏材质 JSON。')
         return result
+    seen_stems = {}
+    dup_stems = []
+    for md in entries:
+        key = str(md.stem).casefold()
+        if key in seen_stems:
+            dup_stems.append((md.stem, seen_stems[key], str(md.path)))
+        else:
+            seen_stems[key] = str(md.path)
+    if dup_stems:
+        for stem, first_path, second_path in dup_stems:
+            errors.append(
+                f'资源目录内存在同名材质 JSON「{stem}」，请只保留一份后再扫描：{first_path} 与 {second_path}'
+            )
 
     bpy = sys.modules.get('bpy')
     cache, loaded, thumbs, binding_candidates, loaded_by_path, pixel_cache = {}, [], {}, {}, {}, {}

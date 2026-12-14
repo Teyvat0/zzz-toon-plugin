@@ -33,12 +33,31 @@ def driven_toggle(tree, scene, properties):
     return node.outputs[0]
 
 
+_PLAYBACK_CACHE = {}
+
+
+def _playback_graph_ok(scene):
+    from ..core.validation import configured_graph_matches
+    from ..core import characters
+
+    scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
+    comp = scene.get('zzz_compositor_digest', '')
+    reg = scene.get(characters.REGISTRY, '')
+    sig = (scene_ptr, len(scene.objects), len(scene.view_layers), comp, reg)
+    cached = _PLAYBACK_CACHE.get(scene_ptr)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    ok = bool(configured_graph_matches(scene))
+    if len(_PLAYBACK_CACHE) > 8:
+        _PLAYBACK_CACHE.clear()
+    _PLAYBACK_CACHE[scene_ptr] = (sig, ok)
+    return ok
+
+
 def playback_begin(scene, _depsgraph=None):
     settings = getattr(scene, 'zzz_toon', None)
     if settings is not None:
-        from ..core.validation import configured_graph_matches
-
-        settings.preview_playing = bool(settings.fast_preview and configured_graph_matches(scene))
+        settings.preview_playing = bool(settings.fast_preview and _playback_graph_ok(scene))
         scene.update_tag()
 
 
@@ -50,6 +69,7 @@ def playback_end(scene, _depsgraph=None):
 
 
 def reset_playback(_):
+    _PLAYBACK_CACHE.clear()
     for scene in bpy.data.scenes:
         settings = getattr(scene, 'zzz_toon', None)
         if settings is not None and settings.preview_playing:

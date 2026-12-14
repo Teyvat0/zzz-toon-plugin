@@ -3,11 +3,13 @@
 import base64
 import json
 import math
+from statistics import median
 import time
 import uuid
 import zlib
 import bpy
-from ..core.queries import action_fcurves
+from ..core import ui_hooks
+from ..core.queries import action_fcurve_groups, action_fcurves
 from ..core.hashing import digest
 
 SCALED_FLAG = 'zzz_scaled_60fps'
@@ -48,13 +50,23 @@ def scale_keyframes_data(points, factor, *, pivot=1.0, protect_hard_cuts=False, 
     ordered = sorted(enumerate(points), key=lambda item: float(item[1]['co'][0]))
     hard_cut_backups = {}
     if protect_hard_cuts and factor > 1.0:
-        for pos in range(len(ordered) - 1):
+        coords = [(float(pt['co'][0]), float(pt['co'][1])) for _, pt in ordered]
+        steps = [(x2 - x1, abs(y2 - y1)) for (x1, y1), (x2, y2) in zip(coords, coords[1:])]
+        for pos, (dx, dy) in enumerate(steps):
             orig_idx, curr = ordered[pos]
-            _, nxt = ordered[pos + 1]
-            dx = float(nxt['co'][0]) - float(curr['co'][0])
-            dy = abs(float(nxt['co'][1]) - float(curr['co'][1]))
-            if 0.0 < dx <= hard_cut_threshold and dy > 1e-4 and curr.get('interpolation') != 'CONSTANT':
-                hard_cut_backups[str(orig_idx)] = str(curr.get('interpolation', 'BEZIER'))
+            if not (0.0 < dx <= hard_cut_threshold and dy > 1e-4) or curr.get('interpolation') == 'CONSTANT':
+                continue
+            neighbors = steps[max(0, pos - 1):pos] + steps[pos + 1:pos + 2]
+            speeds = [delta / gap for gap, delta in neighbors if 0.0 < gap <= hard_cut_threshold]
+            sparse = any(gap > hard_cut_threshold for gap, _ in neighbors)
+            if speeds:
+                speed = dy / dx
+                if sparse:
+                    if speed <= 3.5 * median(speeds):
+                        continue
+                elif dy <= 0.05 or speed <= 4.0 * max(speeds):
+                    continue
+            hard_cut_backups[str(orig_idx)] = str(curr.get('interpolation', 'BEZIER'))
 
     scaled = []
     for idx, pt in enumerate(points):
@@ -78,11 +90,15 @@ def _iter_ad_actions(ad):
     if ad is None:
         return
     if getattr(ad, 'action', None) is not None:
-        yield ad.action
+        yield ad.action, getattr(ad, 'action_slot_handle', None), False
     for track in getattr(ad, 'nla_tracks', ()):
         for strip in getattr(track, 'strips', ()):
             if getattr(strip, 'action', None) is not None:
-                yield strip.action
+                yield strip.action, getattr(strip, 'action_slot_handle', None), True
+
+
+def _id_key(data):
+    return data.as_pointer() if hasattr(data, 'as_pointer') else id(data)
 
 
 def _root_owner(root):
@@ -157,22 +173,21 @@ def _find_character_objects(scene, root):
 
 def collect_mmd_actions(scene, root=None, *, include_camera=False):
     """Collect deduplicated actions for armature, mesh ShapeKeys, root/materials, and optional camera."""
-    actions = {}  # ptr -> {'action': Action, 'is_camera': bool, 'kind': str}
+    actions = {}
 
-    def collect(holder, kind, is_camera=False):
+    def collect(holder, kind, is_camera=False, *, owners=()):
         ad = getattr(holder, 'animation_data', None)
-        if ad is None:
-            return
-        nla_ids = {strip.action.as_pointer() for track in ad.nla_tracks for strip in track.strips
-                   if getattr(strip, 'action', None) is not None}
-        for act in _iter_ad_actions(ad):
+        for act, slot, is_nla in _iter_ad_actions(ad):
             ptr = act.as_pointer()
             row = actions.setdefault(ptr, {'action': act, 'kind': kind, 'is_camera': False,
-                                           'has_nla': False, 'holders': []})
+                                           'has_nla': False, 'holders': [], 'owners': [],
+                                           'camera_slots': set(), 'role_slots': set()})
             row['is_camera'] |= is_camera
-            row['has_nla'] |= ptr in nla_ids
+            row['has_nla'] |= is_nla
+            row['camera_slots' if is_camera else 'role_slots'].add(slot)
             if not any(old is holder for old in row['holders']):
                 row['holders'].append(holder)
+            row['owners'].extend(owners)
 
     arms, meshes = _find_character_objects(scene, root)
     collect(root, 'root')
@@ -180,30 +195,40 @@ def collect_mmd_actions(scene, root=None, *, include_camera=False):
         collect(arm, 'armature')
     for ob in meshes:
         collect(ob, 'mesh')
-        collect(ob.data.shape_keys, 'shapekey')
+        collect(ob.data.shape_keys, 'shapekey', owners=(ob.data, ob))
         for mat in ob.data.materials:
             if mat is not None:
-                collect(mat, 'material')
+                collect(mat, 'material', owners=(ob.data, ob))
                 if mat.use_nodes:
-                    collect(mat.node_tree, 'material_tree')
+                    collect(mat.node_tree, 'material_tree', owners=(mat, ob.data, ob))
 
     if include_camera:
         cameras = []
         if scene.camera is not None:
             cameras.append(scene.camera)
         for ob in scene.objects:
-            if ob in cameras:
+            if any(_id_key(ob) == _id_key(cam) for cam in cameras):
                 continue
             if getattr(ob, 'mmd_type', None) == 'CAMERA' or (
                     ob.type == 'CAMERA' and ob.parent is not None and getattr(ob.parent, 'mmd_type', None) == 'CAMERA'):
                 cameras.append(ob)
+        stack = list(cameras)
+        seen = set()
+        while stack:
+            obj = stack.pop()
+            if obj is None or getattr(obj, 'mmd_type', None) == 'ROOT' or obj.type == 'ARMATURE':
+                continue
+            ptr = _id_key(obj)
+            if ptr in seen:
+                continue
+            seen.add(ptr)
+            collect(obj, 'camera', is_camera=True)
+            stack.append(obj.parent)
+            for constraint in getattr(obj, 'constraints', ()):
+                stack.extend((getattr(constraint, 'target', None), getattr(constraint, 'pole_target', None)))
         for cam_ob in cameras:
-            cur = cam_ob
-            while cur is not None and getattr(cur, 'mmd_type', None) != 'ROOT' and cur.type != 'ARMATURE':
-                collect(cur, 'camera', is_camera=True)
-                cur = cur.parent
             if getattr(cam_ob, 'data', None) is not None:
-                collect(cam_ob.data, 'camera_data', is_camera=True)
+                collect(cam_ob.data, 'camera_data', is_camera=True, owners=(cam_ob,))
 
     return list(actions.values())
 
@@ -223,22 +248,26 @@ def _scene_roots(scene):
     return [obj for obj in scene.objects if getattr(obj, 'mmd_type', None) == 'ROOT']
 
 
-def _scene_actions(scene, include_camera):
+def _scene_actions(scene, include_camera, *, source=None):
     actions = {}
-    for index, root in enumerate(_scene_roots(scene) or [None]):
-        for row in collect_mmd_actions(scene, root, include_camera=include_camera and index == 0):
-            key = row['action'].as_pointer()
-            if key not in actions:
-                actions[key] = row
-            else:
-                current = actions[key]
-                current['is_camera'] |= row['is_camera']
-                current['has_nla'] |= row['has_nla']
-                current['holders'].extend(row['holders'])
+    for scan_scene in (scene,) if source is None else (scene, source):
+        for index, root in enumerate(_scene_roots(scan_scene) or [None]):
+            for row in collect_mmd_actions(scan_scene, root, include_camera=include_camera and index == 0):
+                key = row['action'].as_pointer()
+                if key not in actions:
+                    actions[key] = row
+                else:
+                    current = actions[key]
+                    current['is_camera'] |= row['is_camera']
+                    current['has_nla'] |= row['has_nla']
+                    current['holders'].extend(row['holders'])
+                    current['owners'].extend(row['owners'])
+                    current['camera_slots'].update(row['camera_slots'])
+                    current['role_slots'].update(row['role_slots'])
     return list(actions.values())
 
 
-def _scale_blender_action(act, factor, *, pivot=1.0, is_camera=False):
+def _scale_blender_action(act, factor, *, pivot=1.0, is_camera=False, camera_slots=()):
     backup_map = {}
     if not is_camera and HARDCUT_PROP not in act:
         backup_map = {}
@@ -249,6 +278,11 @@ def _scale_blender_action(act, factor, *, pivot=1.0, is_camera=False):
             backup_map = {}
 
     fcurves = action_fcurves(act)
+    protect_all = is_camera and factor > 1.0 and getattr(act, 'fcurves', None) is not None
+    camera_curves = set()
+    if is_camera and factor > 1.0 and not protect_all:
+        camera_curves = {_id_key(curve) for slot, curves in action_fcurve_groups(act)
+                         if slot is not None and slot in camera_slots for curve in curves}
     new_backups = {}
     for fc_idx, fc in enumerate(fcurves):
         kps = list(fc.keyframe_points)
@@ -261,7 +295,7 @@ def _scale_blender_action(act, factor, *, pivot=1.0, is_camera=False):
             'interpolation': kp.interpolation,
         } for kp in kps]
         scaled_pts, hc_map = scale_keyframes_data(
-            pts, factor, pivot=pivot, protect_hard_cuts=(is_camera and factor > 1.0))
+            pts, factor, pivot=pivot, protect_hard_cuts=protect_all or _id_key(fc) in camera_curves)
         if hc_map:
             new_backups[str(fc_idx)] = hc_map
         restore_map = backup_map.get(str(fc_idx), {}) if factor < 1.0 else {}
@@ -316,22 +350,33 @@ def _write_snapshot(action, state):
         curve.update()
 
 
+def _point_cache(scene):
+    return getattr(getattr(scene, 'rigidbody_world', None), 'point_cache', None)
+
+
 def _motion_time(scene):
-    return [scene.render.fps, scene.render.fps_base, scene.frame_start, scene.frame_end,
-            getattr(scene, 'frame_current', scene.frame_start), getattr(scene, 'frame_subframe', 0.)]
+    state = [scene.render.fps, scene.render.fps_base, scene.frame_start, scene.frame_end,
+             getattr(scene, 'frame_current', scene.frame_start), getattr(scene, 'frame_subframe', 0.)]
+    cache = _point_cache(scene)
+    if cache is not None:
+        state.extend((cache.frame_start, cache.frame_end))
+    return state
 
 
 def _set_motion_time(scene, state):
-    fps, base, start, end, current, subframe = state
+    fps, base, start, end, current, subframe = state[:6]
     scene.render.fps, scene.render.fps_base = fps, base
     if start > scene.frame_end:
         scene.frame_end = end
     scene.frame_start, scene.frame_end = start, end
+    cache = _point_cache(scene)
+    if cache is not None:
+        cache_start, cache_end = state[6:] or (start, end)
+        if cache_start > cache.frame_end:
+            cache.frame_end = cache_end
+        cache.frame_start, cache.frame_end = cache_start, cache_end
     if hasattr(scene, 'frame_set'):
         scene.frame_set(current, subframe=subframe)
-    cache = getattr(getattr(scene, 'rigidbody_world', None), 'point_cache', None)
-    if cache is not None:
-        cache.frame_start, cache.frame_end = start, end
 
 
 def _encode_batch(batch):
@@ -359,58 +404,83 @@ def _actions_max_frame(actions, default_end):
     return max_frame
 
 
-def _preflight_motion(scene, items):
+def _preflight_motion(scene, items, *, source=None):
     if any(row['has_nla'] for row in items):
         raise RuntimeError('当前倍帧尚未支持 NLA 条带，请导入 VMD 时取消勾选 Use NLA，本次操作未写入')
-    cache = getattr(getattr(scene, 'rigidbody_world', None), 'point_cache', None)
-    if cache is not None and cache.is_baked:
-        raise RuntimeError('刚体缓存已烘焙，请先在 MMD Tools 清理物理/烘焙，再转换动作时基')
+    scenes = (scene,) if source is None else (scene, source)
+    allowed_scenes = {_id_key(owner) for owner in scenes}
+    for owner in scenes:
+        cache = _point_cache(owner)
+        if cache is not None and cache.is_baked:
+            raise RuntimeError('刚体缓存已烘焙，请先在 MMD Tools 清理物理/烘焙，再转换动作时基')
+
+    user_map = getattr(getattr(bpy, 'data', None), 'user_map', None)
+    users_by_id = {}
+
+    def users_of(data):
+        key = _id_key(data)
+        if key not in users_by_id:
+            users_by_id[key] = user_map(subset={data}).get(data, ())
+        return users_by_id[key]
+
     for row in items:
+        action = row['action']
         if any(getattr(curve, 'sampled_points', ()) or getattr(curve, 'modifiers', ())
-               for curve in action_fcurves(row['action'])):
-            raise RuntimeError('当前倍帧仅支持未添加曲线修改器的原始关键帧：' + getattr(row['action'], 'name', ''))
-        if hasattr(getattr(bpy, 'data', None), 'user_map'):
-            action = row['action']
-            users = bpy.data.user_map(subset={action}).get(action, set())
-            holders = {holder for holder in row['holders']}
-            holders.update(holder.id_data for holder in tuple(holders) if hasattr(holder, 'id_data'))
-            if users - holders:
-                raise RuntimeError('动作被操作范围以外的数据共用：' + action.name)
-            conflicts = []
-            for holder in holders:
-                if hasattr(holder, 'users_scene'):
-                    for other in holder.users_scene:
-                        if other != scene and _is_conflicting_scene(scene, other):
-                            if other.name not in conflicts:
-                                conflicts.append(other.name)
-            if conflicts:
-                raise RuntimeError(
-                    '动作使用者由多个场景共用（%s，冲突场景：%s）；请切换到已配置的渲染场景执行倍帧'
-                    % (action.name, '、'.join(conflicts))
-                )
+               for curve in action_fcurves(action)):
+            raise RuntimeError('当前倍帧仅支持未添加曲线修改器的原始关键帧：' + getattr(action, 'name', ''))
+        holders = [*row['holders'], *row.get('owners', ())]
+        holders.extend(data for holder in row['holders']
+                       if (data := getattr(holder, 'id_data', None)) is not None)
+        users = users_of(action) if user_map is not None else ()
+        if {_id_key(user) for user in users} - {_id_key(holder) for holder in holders}:
+            raise RuntimeError('动作被操作范围以外的数据共用：' + action.name)
+        stack = [*holders, *users]
+        seen = set()
+        conflicts = set()
+        while stack:
+            holder = stack.pop()
+            key = _id_key(holder)
+            if key in seen:
+                continue
+            seen.add(key)
+            host_scenes = getattr(holder, 'users_scene', None)
+            if host_scenes is None and user_map is not None:
+                stack.extend(users_of(holder))
+            for other in host_scenes or ():
+                if _id_key(other) not in allowed_scenes and _is_conflicting_scene(scene, other):
+                    conflicts.add(other.name)
+        if conflicts:
+            raise RuntimeError(
+                '动作使用者由多个场景共用（%s，冲突场景：%s）；请切换到已配置的渲染场景执行倍帧'
+                % (action.name, '、'.join(sorted(conflicts)))
+            )
+
+
+def _is_render_scene(scene):
+    from ..core import characters
+
+    return bool(scene.get('zzz_run') or characters.REGISTRY in scene)
 
 
 def _is_conflicting_scene(scene, other):
-    """Allow the unconfigured native source scene that still links the same MMD rig
-    when scaling inside a ZZZ-configured render scene; reject sharing with another
-    configured render scene or when the current scene itself is unconfigured."""
-    from ..core import characters
-
-    current_is_render = bool(scene.get('zzz_run') or characters.REGISTRY in scene)
-    other_is_render = bool(other.get('zzz_run') or characters.REGISTRY in other or other.get(BATCH))
-    if current_is_render and not other_is_render:
-        return False
-    return True
+    """A configured render scene may share the rig with its native source scene."""
+    return not (_is_render_scene(scene) and not (_is_render_scene(other) or other.get(BATCH)))
 
 
-def _forget(action):
-    for key in (ACTION_TOKEN, SCALED_FLAG, PIVOT_PROP, HARDCUT_PROP):
-        if key in action:
-            del action[key]
+_ACTION_PROPS = (ACTION_TOKEN, SCALED_FLAG, PIVOT_PROP, HARDCUT_PROP)
+_SCENE_PROPS = (BATCH, RANGE_FLAG)
 
 
-def _batch_actions(scene, batch, *, allow_prune=False):
-    rows = _scene_actions(scene, include_camera=True)
+def _write_props(owner, keys, values):
+    for key in keys:
+        if key in values:
+            owner[key] = values[key]
+        elif key in owner:
+            del owner[key]
+
+
+def _batch_actions(scene, batch, *, allow_prune=False, source=None):
+    rows = _scene_actions(scene, include_camera=True, source=source)
     by_token = {}
     for row in rows:
         token = row['action'].get(ACTION_TOKEN)
@@ -418,28 +488,40 @@ def _batch_actions(scene, batch, *, allow_prune=False):
             if token in by_token:
                 raise RuntimeError('倍帧动作身份重复，请从可信工程恢复')
             by_token[token] = row
+
     entries = batch['actions']
-    kept_entries = []
-    for row in entries:
-        if row['token'] in by_token:
-            kept_entries.append(row)
-        elif not allow_prune:
-            raise RuntimeError('倍帧批次成员已变化，请从可信工程恢复')
-    extra_tokens = set(by_token) - {row['token'] for row in kept_entries}
-    if extra_tokens:
+    tokens = {row['token'] for row in entries}
+    if len(tokens) != len(entries):
+        raise RuntimeError('倍帧动作身份重复，请从可信工程恢复')
+    missing = tokens - by_token.keys()
+    if missing:
+        for action in getattr(getattr(bpy, 'data', None), 'actions', ()) or ():
+            token = action.get(ACTION_TOKEN)
+            if token in missing:
+                if token in by_token:
+                    raise RuntimeError('倍帧动作身份重复，请从可信工程恢复')
+                by_token[token] = {'action': action, 'has_nla': False, 'holders': []}
+    if by_token.keys() - tokens:
         raise RuntimeError('检测到属于其他倍帧批次的动作，请先还原或重新导入该动作')
-    for row in kept_entries:
-        act = by_token[row['token']]['action']
-        if digest(_snapshot(act)) != row['scaled']:
+
+    kept_entries = []
+    for entry in entries:
+        row = by_token.get(entry['token'])
+        if row is None:
+            if not allow_prune:
+                raise RuntimeError('倍帧批次成员已变化，请从可信工程恢复')
+            continue
+        action = row['action']
+        if digest(_snapshot(action)) != entry['scaled']:
             raise RuntimeError(
                 '倍帧动作「%s」在倍帧后被编辑过（或被叠导了新 VMD），请先「还原 30fps」或重新导入该动作后再倍帧'
-                % getattr(act, 'name', '')
+                % getattr(action, 'name', '')
             )
-    if allow_prune and len(kept_entries) != len(entries):
+        kept_entries.append(entry)
+    if kept_entries:
+        _preflight_motion(scene, [by_token[row['token']] for row in kept_entries], source=source)
+    if allow_prune:
         batch['actions'] = kept_entries
-    active_rows = [by_token[row['token']] for row in kept_entries]
-    if active_rows:
-        _preflight_motion(scene, active_rows)
     return [(by_token[row['token']]['action'], row['original']) for row in kept_entries]
 
 
@@ -449,147 +531,178 @@ def scale_scene_to_60fps(context, *, include_camera=True, pivot=None):
     scene = context.scene
     time = _motion_time(scene)
     physics = any(getattr(getattr(root, 'mmd_root', None), 'is_built', False) for root in _scene_roots(scene))
-    if scene.get(BATCH):
-        batch = _decode_batch(scene[BATCH])
-        orig_count = len(batch['actions'])
-        pairs = _batch_actions(scene, batch, allow_prune=True)
-        pruned = len(batch['actions']) != orig_count
-        # All previously scaled actions were removed/replaced: drop stale batch and fall through to fresh 30->60 scale.
-        if not pairs:
-            del scene[BATCH]
-            if RANGE_FLAG in scene:
-                del scene[RANGE_FLAG]
-            if int(time[0]) == 60:
-                scene.render.fps = int(batch['time'][0])
-                scene.render.fps_base = float(batch['time'][1])
-                time = _motion_time(scene)
-        else:
-            all_rows = _scene_actions(scene, include_camera)
-            new_rows = [row for row in all_rows
-                        if not row['action'].get(SCALED_FLAG) and not row['action'].get(ACTION_TOKEN)]
-            origin = float(batch['time'][2] if pivot is None else pivot)
-            if not math.isfinite(origin):
-                raise ValueError('倍帧轴心无效')
-            if new_rows:
-                _preflight_motion(scene, new_rows)
-            pending = [(row, _snapshot(row['action'])) for row in new_rows]
-            attempted = []
-            hard_cuts = 0
-            try:
-                for row, original in pending:
-                    action = row['action']
-                    attempted.append((action, original))
-                    _, count = _scale_blender_action(action, 2., pivot=origin, is_camera=row['is_camera'])
-                    hard_cuts += count
-                    token = uuid.uuid4().hex
-                    action[ACTION_TOKEN] = token
-                    batch['actions'].append({'token': token, 'original': original, 'scaled': digest(_snapshot(action))})
-                all_scaled_actions = [act for act, _ in pairs] + [row['action'] for row in new_rows]
-                base_end = estimate_scaled_frame_end(batch['time'][2], batch['time'][3], 2.)
-                target_end = _actions_max_frame(all_scaled_actions, max(int(time[3]), base_end))
-                need_time_fix = (
-                    int(time[0]) != 60
-                    or not math.isclose(time[1], 1., abs_tol=1e-6)
-                    or int(time[3]) != int(target_end)
-                )
-                if need_time_fix:
-                    _set_motion_time(scene, [60, 1., int(time[2]), int(target_end), int(time[4]), float(time[5])])
-                if new_rows or pruned:
-                    scene[BATCH] = _encode_batch(batch)
-            except Exception:
-                for action, original in reversed(attempted):
-                    _write_snapshot(action, original)
-                    _forget(action)
-                _set_motion_time(scene, time)
-                raise
-            if not new_rows and not need_time_fix:
-                return {'status': 'already_scaled_60fps', 'scaled_actions': 0, 'skipped_already_scaled': len(pairs),
-                        'hard_cuts_protected': 0, 'fps': 60, 'frame_end': int(scene.frame_end),
-                        'physics_rebuild_required': physics}
-            return {'status': 'scaled_to_60fps', 'scaled_actions': len(new_rows), 'skipped_already_scaled': len(pairs),
-                    'hard_cuts_protected': hard_cuts, 'fps': int(scene.render.fps),
-                    'frame_end': int(scene.frame_end), 'physics_rebuild_required': physics,
-                    'timebase_repaired': bool(need_time_fix and not new_rows)}
-    if scene.get(RANGE_FLAG):
+    scene_props = {key: scene[key] for key in _SCENE_PROPS if key in scene}
+    previous = _decode_batch(scene[BATCH]) if scene.get(BATCH) else None
+    pairs = []
+    pruned = False
+    if previous is not None:
+        orig_count = len(previous['actions'])
+        pairs = _batch_actions(scene, previous, allow_prune=True)
+        pruned = len(previous['actions']) != orig_count
+    elif scene.get(RANGE_FLAG):
         raise RuntimeError('旧版本的倍帧记录缺少批次清单，请使用旧版还原或打开原档')
-    preset_only = time[0] == 60 and scene.get('zzz_render_preset') == 'DANCE_60FPS'
-    if not (time[0] == 30 or preset_only) or not math.isclose(time[1], 1., abs_tol=1e-6):
-        raise RuntimeError(
-            '只接受明确的标准 30fps 动作与时基（当前为 %s fps / fps_base=%.4g）；请先在输出属性设回 30fps 后再倍帧'
-            % (time[0], float(time[1]))
-        )
+
+    baseline = list(previous['time'] if previous is not None else time)
     items = _scene_actions(scene, include_camera)
-    if not items or any(row['action'].get(SCALED_FLAG) or row['action'].get(ACTION_TOKEN) for row in items):
-        raise RuntimeError('找不到可倍帧的动作，或动作已属于另一个批次')
-    _preflight_motion(scene, items)
-    origin = float(time[2] if pivot is None else pivot)
+    if pairs:
+        items = [row for row in items if not row['action'].get(SCALED_FLAG) and not row['action'].get(ACTION_TOKEN)]
+    else:
+        preset_only = previous is None and baseline[0] == 60 and scene.get('zzz_render_preset') == 'DANCE_60FPS'
+        if preset_only:
+            baseline[0] = 30
+        if baseline[0] != 30 or not math.isclose(baseline[1], 1., abs_tol=1e-6):
+            raise RuntimeError(
+                '只接受明确的标准 30fps 动作与时基（当前为 %s fps / fps_base=%.4g）；请先在输出属性设回 30fps 后再倍帧'
+                % (baseline[0], float(baseline[1]))
+            )
+        if not items or any(row['action'].get(SCALED_FLAG) or row['action'].get(ACTION_TOKEN) for row in items):
+            raise RuntimeError('找不到可倍帧的动作，或动作已属于另一个批次')
+
+    origin = float(baseline[2] if pairs or pivot is None else pivot)
     if not math.isfinite(origin):
         raise ValueError('倍帧轴心无效')
+    if items:
+        _preflight_motion(scene, items)
     pending = [(row, _snapshot(row['action'])) for row in items]
-    end = estimate_scaled_frame_end(time[2], time[3], 2.)
-    target_frame = origin + (time[4] + time[5] - origin) * 2
-    batch = {'time': [30 if preset_only else time[0], *time[1:]], 'actions': []}
+    if pairs and items:
+        new_end = _actions_max_frame([row['action'] for row in items], baseline[2])
+        if len(time) > 6 and len(baseline) == 6:
+            baseline.extend(baseline[2:4])
+        baseline[3] = max(baseline[3], new_end)
+        if len(baseline) > 6:
+            baseline[7] = max(baseline[7], new_end)
+
+    batch = {'time': baseline, 'actions': previous['actions'] if pairs else []}
     attempted = []
     hard_cuts = 0
     try:
         for row, original in pending:
             action = row['action']
-            attempted.append((action, original))
-            _, count = _scale_blender_action(action, 2., pivot=origin, is_camera=row['is_camera'])
+            action_props = {key: action[key] for key in _ACTION_PROPS if key in action}
+            attempted.append((action, original, action_props))
+            _, count = _scale_blender_action(action, 2., pivot=origin, is_camera=row['is_camera'],
+                                             camera_slots=row['camera_slots'] - row['role_slots'])
             hard_cuts += count
             token = uuid.uuid4().hex
             action[ACTION_TOKEN] = token
             batch['actions'].append({'token': token, 'original': original, 'scaled': digest(_snapshot(action))})
-        end = _actions_max_frame([row['action'] for row in items], end)
-        _set_motion_time(scene, [60, 1., time[2], end, math.floor(target_frame), target_frame % 1])
-        scene[BATCH] = _encode_batch(batch)
-        scene[RANGE_FLAG] = True
+
+        end = estimate_scaled_frame_end(baseline[2], baseline[3], 2.)
+        all_scaled_actions = [act for act, _ in pairs] + [row['action'] for row in items]
+        if pairs:
+            end = max(end, time[3])
+            current, subframe = time[4:6]
+        else:
+            target_frame = origin + (baseline[4] + baseline[5] - origin) * 2
+            current, subframe = math.floor(target_frame), target_frame % 1
+        end = _actions_max_frame(all_scaled_actions, end)
+        target_time = [60, 1., baseline[2], end, current, subframe]
+        if len(time) > 6:
+            cache_start, cache_end = baseline[6:] or baseline[2:4]
+            target_time.extend(round(origin + (frame - origin) * 2) for frame in (cache_start, cache_end))
+        need_time_fix = (time[0] != 60 or not math.isclose(time[1], 1., abs_tol=1e-6)
+                         or time[2:] != target_time[2:])
+        if not pairs or need_time_fix:
+            _set_motion_time(scene, target_time)
+        if not pairs or items or pruned:
+            scene[BATCH] = _encode_batch(batch)
+            if not pairs:
+                scene[RANGE_FLAG] = True
     except Exception:
-        for action, original in reversed(attempted):
+        for action, original, action_props in reversed(attempted):
             _write_snapshot(action, original)
-            _forget(action)
-        for key in (BATCH, RANGE_FLAG):
-            if key in scene:
-                del scene[key]
+            _write_props(action, _ACTION_PROPS, action_props)
         _set_motion_time(scene, time)
+        _write_props(scene, _SCENE_PROPS, scene_props)
         raise
-    return {'status': 'scaled_to_60fps', 'scaled_actions': len(items), 'skipped_already_scaled': 0,
-            'hard_cuts_protected': hard_cuts, 'fps': 60, 'frame_end': end, 'physics_rebuild_required': physics}
+
+    if pairs and not items and not need_time_fix:
+        return {'status': 'already_scaled_60fps', 'scaled_actions': 0, 'skipped_already_scaled': len(pairs),
+                'hard_cuts_protected': 0, 'fps': 60, 'frame_end': int(scene.frame_end),
+                'physics_rebuild_required': physics}
+    result = {'status': 'scaled_to_60fps', 'scaled_actions': len(items), 'skipped_already_scaled': len(pairs),
+              'hard_cuts_protected': hard_cuts, 'fps': int(scene.render.fps),
+              'frame_end': int(scene.frame_end), 'physics_rebuild_required': physics}
+    if pairs:
+        result['timebase_repaired'] = bool(need_time_fix and not items)
+    return result
+
+
+def _source_motion_batch(scene):
+    if not _is_render_scene(scene):
+        return None, None
+    actions = [row['action'] for row in _scene_actions(scene, include_camera=True)
+               if row['action'].get(SCALED_FLAG) or row['action'].get(ACTION_TOKEN)]
+    tokens = {action.get(ACTION_TOKEN) for action in actions}
+    if not tokens or not all(tokens):
+        return None, None
+
+    matches = []
+    for source in getattr(getattr(bpy, 'data', None), 'scenes', ()):
+        if _id_key(source) == _id_key(scene) or _is_render_scene(source) or not source.get(BATCH):
+            continue
+        batch = _decode_batch(source[BATCH])
+        if tokens <= {entry['token'] for entry in batch['actions']}:
+            matches.append((source, batch))
+    if len(matches) > 1:
+        raise RuntimeError('已倍帧动作匹配多个源场景批次，请从可信工程恢复')
+    return matches[0] if matches else (None, None)
 
 
 def restore_scene_to_30fps(context, *, include_camera=True):
     """Restore the participants recorded at conversion, regardless of UI selection."""
     clear_inspect_cache()
     scene = context.scene
-    if not scene.get(BATCH):
-        if scene.get(RANGE_FLAG):
-            raise RuntimeError('旧版本的倍帧记录缺少批次清单，请使用旧版还原或打开原档')
-        return {'status': 'no_motion_batch', 'restored_actions': 0, 'fps': scene.render.fps,
-                'frame_end': scene.frame_end}
-    batch = _decode_batch(scene[BATCH])
-    pairs = _batch_actions(scene, batch, allow_prune=True)
-    time = _motion_time(scene)
+    source = None
+    if scene.get(BATCH):
+        batch = _decode_batch(scene[BATCH])
+    else:
+        source, batch = _source_motion_batch(scene)
+        if batch is None:
+            if scene.get(RANGE_FLAG):
+                raise RuntimeError('旧版本的倍帧记录缺少批次清单，请使用旧版还原或打开原档')
+            return {'status': 'no_motion_batch', 'restored_actions': 0, 'fps': scene.render.fps,
+                    'frame_end': scene.frame_end}
+
+    pairs = _batch_actions(scene, batch, allow_prune=True, source=source)
+    scenes = (scene,) if source is None else (source, scene)
+    scene_states = [(owner, _motion_time(owner), {key: owner[key] for key in _SCENE_PROPS if key in owner})
+                    for owner in scenes]
     attempted = []
     try:
         for action, original in pairs:
-            attempted.append((action, _snapshot(action)))
+            props = {key: action[key] for key in _ACTION_PROPS if key in action}
+            attempted.append((action, _snapshot(action), props))
             _write_snapshot(action, original)
-        _set_motion_time(scene, batch['time'])
+        for owner in scenes:
+            _set_motion_time(owner, batch['time'])
+        for action, _ in pairs:
+            _write_props(action, _ACTION_PROPS, {})
+        for owner in scenes:
+            if BATCH in owner:
+                del owner[BATCH]
+            if RANGE_FLAG in owner:
+                del owner[RANGE_FLAG]
     except Exception:
-        for action, scaled in reversed(attempted):
+        for action, scaled, props in reversed(attempted):
             _write_snapshot(action, scaled)
-        _set_motion_time(scene, time)
+            _write_props(action, _ACTION_PROPS, props)
+        for owner, time, props in scene_states:
+            _set_motion_time(owner, time)
+            _write_props(owner, _SCENE_PROPS, props)
         raise
-    for action, _ in pairs:
-        _forget(action)
-    del scene[BATCH], scene[RANGE_FLAG]
-    if int(scene.render.fps) < 60 and scene.get('zzz_render_preset') == 'DANCE_60FPS':
-        scene['zzz_render_preset'] = 'STILL_HD'
-        if hasattr(scene, 'zzz_toon') and hasattr(scene.zzz_toon, 'render_preset'):
-            try:
-                scene.zzz_toon.render_preset = 'STILL_HD'
-            except Exception:
-                pass
+
+    for owner in scenes:
+        if int(owner.render.fps) < 60 and owner.get('zzz_render_preset') == 'DANCE_60FPS':
+            owner['zzz_render_preset'] = 'STILL_HD'
+            if hasattr(owner, 'zzz_toon') and hasattr(owner.zzz_toon, 'render_preset'):
+                ui_hooks.set_populating(True)
+                try:
+                    owner.zzz_toon.render_preset = 'STILL_HD'
+                except Exception:
+                    pass
+                finally:
+                    ui_hooks.set_populating(False)
     return {'status': 'restored_to_30fps', 'restored_actions': len(pairs),
             'fps': scene.render.fps, 'frame_end': scene.frame_end}
 

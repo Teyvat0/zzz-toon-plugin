@@ -28,6 +28,9 @@ def build(owner, sun, head_center, head_forward, head_right):
     tree = bpy.data.node_groups.new(NAME, 'GeometryNodeTree')
     tree['zzz_owner'] = owner
     tree['zzz_role'] = 'light_head'
+    if sun is not None:
+        tree['zzz_main_light'] = sun
+        tree['zzz_default_light'] = sun
     tree.interface.new_socket(name='Geometry', in_out='INPUT', socket_type='NodeSocketGeometry')
     tree.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     N, L = tree.nodes, tree.links

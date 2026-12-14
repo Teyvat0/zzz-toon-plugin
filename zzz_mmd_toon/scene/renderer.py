@@ -298,6 +298,103 @@ def group_initial_member(scene, owner, cols, controls, keep):
     return private, container
 
 
+def ensure_member_container(scene, root, owner, cols, keep):
+    """Backfill member container & collection zzz_owner on legacy scenes without altering zzz_run."""
+    if scene is None or root is None or not owner:
+        return None
+    parent = scene.collection
+    col_list = [col for col in (cols or {}).values() if col is not None]
+    for col in col_list:
+        if col.get('zzz_owner') != owner:
+            col['zzz_owner'] = owner
+
+    container = root.get('zzz_member_collection')
+    try:
+        if container is not None and parent.children.get(container.name) != container:
+            container = None
+    except ReferenceError:
+        container = None
+    if container is None:
+        for col in parent.children:
+            if col.get('zzz_owner') == owner and col.get('zzz_collection_role') == 'member':
+                container = col
+                break
+
+    if container is None:
+        shared = {keep.get('Camera'), keep.get('Sun')} if isinstance(keep, dict) else set()
+        shared.discard(None)
+        controls = None
+        head_center = keep.get('HeadCenter') if isinstance(keep, dict) else None
+        if head_center is not None:
+            for col in getattr(head_center, 'users_collection', ()):
+                if col != parent and col in list(parent.children_recursive):
+                    controls = col
+                    break
+        container = bpy.data.collections.new('ZZZ_角色_' + owner[:8])
+        container['zzz_owner'], container['zzz_collection_role'] = owner, 'member'
+        parent.children.link(container)
+        if controls is not None and controls != container:
+            private = bpy.data.collections.new('ZZZ_角色控制_' + owner[:8])
+            private['zzz_owner'], private['zzz_collection_role'] = owner, 'controls'
+            container.children.link(private)
+            for obj in list(controls.objects):
+                if obj not in shared:
+                    if obj.name not in private.objects:
+                        private.objects.link(obj)
+                    controls.objects.unlink(obj)
+
+        # Collect legacy collections belonging to this member (explicit cols + owner-tagged + root's own physics/archive)
+        related = []
+        seen = set()
+
+        def _add_related(col):
+            if col is None or col in (parent, container, controls):
+                return
+            if col.get('zzz_stage_collection') or col.name == 'ZZZ_舞台环境':
+                return
+            ptr = col.as_pointer()
+            if ptr not in seen:
+                seen.add(ptr)
+                related.append(col)
+
+        for col in col_list:
+            _add_related(col)
+        for col in list(parent.children):
+            if col.get('zzz_owner') == owner and col.get('zzz_collection_role') in {'physics', 'archive', 'unproven_overlay'}:
+                _add_related(col)
+            elif col.get('zzz_owner') is None and col.name.startswith('ZZZ_MMD') and root.name in col.objects:
+                col['zzz_owner'] = owner
+                _add_related(col)
+
+        for col in related:
+            if col.get('zzz_owner') != owner:
+                col['zzz_owner'] = owner
+            if col.name not in container.children:
+                container.children.link(col)
+            if parent.children.get(col.name) == col:
+                parent.children.unlink(col)
+
+    for sub in container.children_recursive:
+        if sub.get('zzz_owner') is None:
+            sub['zzz_owner'] = owner
+
+    root['zzz_member_collection'] = container
+    eye_vl = scene.view_layers.get('Eye')
+    if eye_vl is not None:
+        eye_branch = eye_vl.layer_collection.children.get(container.name)
+        if eye_branch is not None:
+            col_main = cols.get('Collection') if isinstance(cols, dict) else None
+            col_hair = cols.get('Hair') if isinstance(cols, dict) else None
+            if col_main is not None and col_main.name in eye_branch.children:
+                eye_branch.children[col_main.name].holdout = True
+            if col_hair is not None and col_hair.name in eye_branch.children:
+                eye_branch.children[col_hair.name].exclude = True
+            for item in eye_branch.children:
+                if item.collection.get('zzz_collection_role') == 'unproven_overlay':
+                    item.exclude = True
+    return container
+
+
 def head_frame(context, arm, keep, controls, owner, *, face_parts=None):
     head = head_bone(arm)
     context.view_layer.update()

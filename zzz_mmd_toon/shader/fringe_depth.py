@@ -165,6 +165,17 @@ def refresh(scene, depsgraph, *, member=None):
     default_sun = scene.objects.get(data['sun'])
     run = json.loads(holder.get('zzz_run', '{}'))
     light_tree = bpy.data.node_groups.get(run.get('groups', {}).get('LightHead', ''))
+    if center_obj is None and light_tree is not None:
+        for node in light_tree.nodes:
+            if node.bl_idname == 'GeometryNodeStoreNamedAttribute' and node.inputs['Name'].default_value == 'HeadCenter':
+                val_in = node.inputs.get('Value')
+                if val_in and val_in.is_linked:
+                    src = val_in.links[0].from_node
+                    if src.bl_idname == 'GeometryNodeObjectInfo':
+                        cand = src.inputs['Object'].default_value
+                        if cand is not None and cand.name in scene.objects:
+                            center_obj = cand
+                            break
     sun = queries.current_face_light(light_tree, default_sun) if light_tree is not None else queries._valid_sun(default_sun)
     if (image is None or image.get('zzz_owner') != owner or not image.get('zzz_dynamic_fringe_depth')
             or center_obj is None or center_obj.type != 'EMPTY' or center_obj.get('zzz_owner') != owner

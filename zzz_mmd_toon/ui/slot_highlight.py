@@ -92,8 +92,17 @@ def _refresh(context):
     from gpu_extras.batch import batch_for_shader
     depsgraph = context.evaluated_depsgraph_get()
     evaluated = [(ob, ob.evaluated_get(depsgraph)) for ob in meshes]
-    key = (mat.as_pointer(), tuple(
-        (ob.as_pointer(), ob.data.as_pointer(), len(ob.data.polygons), len(ev.data.vertices))
+    scene = context.scene
+    frame_sig = (getattr(scene, 'frame_current', 0), round(float(getattr(scene, 'frame_subframe', 0.0)), 4))
+    key = (mat.as_pointer(), frame_sig, tuple(
+        (
+            ob.as_pointer(),
+            ob.data.as_pointer(),
+            len(ob.data.polygons),
+            len(ev.data.vertices),
+            tuple(round(float(v), 5) for row in ev.matrix_world for v in row),
+            tuple(round(float(v), 5) for corner in ev.bound_box for v in corner),
+        )
         for ob, ev in evaluated))
     if _cache['key'] != key:
         entries = [(ob, slot_edges(ob.data, mat)) for ob in meshes]

@@ -144,4 +144,10 @@ def restore(path):
     path = Path(bpy.path.abspath(path)).resolve()
     if not path.is_file() or path.suffix.lower() != '.blend':
         raise RuntimeError('文件回退点不存在')
-    return bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=True, use_scripts=False)
+    invalid_marker = path.with_suffix(path.suffix + '.INVALID_SAVE.json')
+    if invalid_marker.is_file():
+        raise RuntimeError('该回退点已被标记为保存校验失败（.INVALID_SAVE.json），拒绝打开损坏工程')
+    result = bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=True, use_scripts=False)
+    if result != {'FINISHED'}:
+        raise RuntimeError('打开回退点被取消或未完成')
+    return result

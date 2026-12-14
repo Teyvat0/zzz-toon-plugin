@@ -183,6 +183,15 @@ def build_physics(context, rig, root, arm, parts, *, verify_integrity=True):
     world = scene.rigidbody_world
     if not world:
         raise RuntimeError('渲染场景的刚体世界不存在，请先完成配置')
+    tag = (root.get('zzz_owner') or scene.get('zzz_owner') or 'mmd')[:8]
+    if world.collection is None:
+        rbcol = bpy.data.collections.new('ZZZ_Bullet刚体_' + tag)
+        scene.collection.children.link(rbcol)
+        world.collection = rbcol
+    if world.constraints is None:
+        jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + tag)
+        scene.collection.children.link(jtcol)
+        world.constraints = jtcol
     for ob in rigids:
         if ob.name not in world.collection.objects:
             world.collection.objects.link(ob)

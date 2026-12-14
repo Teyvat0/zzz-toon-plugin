@@ -40,7 +40,7 @@ class ZZZ_OT_clear_stage(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.scene)
+        return bool(context.scene and context.scene.get('zzz_owner'))
 
     def execute(self, context):
         settings = context.scene.zzz_toon

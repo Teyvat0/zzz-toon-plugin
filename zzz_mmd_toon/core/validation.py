@@ -469,7 +469,7 @@ def _validate_editable_value(name, spec, value):
     raise RuntimeError(f'不支持的白名单热调参数类型: {name} ({kind})')
 
 
-def graph_state(tree, seen=None, *, _contents=None):
+def graph_state(tree, seen=None, *, _contents=None, _normalize_scene=True):
     seen = set() if seen is None else seen
     cache = {} if _contents is None else _contents
     key = tree.as_pointer()
@@ -477,16 +477,16 @@ def graph_state(tree, seen=None, *, _contents=None):
         return {'shared': tree.name}
     seen.add(key)
     if key not in cache:
-        cache[key] = _graph_contents(tree)
+        cache[key] = _graph_contents(tree, normalize_scene=_normalize_scene)
     state, children = cache[key]
     # Sharing markers depend on traversal from this root. Only the local RNA
     # reads are cached, so the serialized contract remains identical.
-    nodes = [dict(row, tree=graph_state(children[row['name']], seen, _contents=cache))
+    nodes = [dict(row, tree=graph_state(children[row['name']], seen, _contents=cache, _normalize_scene=_normalize_scene))
              if row['name'] in children else row for row in state['nodes']]
     return dict(state, nodes=nodes)
 
 
-def _graph_contents(tree):
+def _graph_contents(tree, *, normalize_scene=True):
     nodes, children = [], {}
     sidxs = _socket_index_map(tree)
     is_light_head = (
@@ -504,6 +504,9 @@ def _graph_contents(tree):
     def _target_id(target):
         if is_light_head and target.data_path in {'color.r', 'color.g', 'color.b', 'energy'} and target.id is not None:
             return '<live_main_light>'
+        if (normalize_scene and getattr(target, 'id_type', '') == 'SCENE'
+                and str(getattr(target, 'data_path', '')).startswith('zzz_toon.') and target.id is not None):
+            return '<live_scene>'
         return target.id.name if target.id else None
     driver_state = [(f.data_path, f.array_index, f.driver.type, f.driver.expression,
                      [(v.name, v.type, [(_target_id(t), t.data_path) for t in v.targets])
@@ -593,19 +596,19 @@ def material_targets(root):
                       for d in m.data]) for m in root.mmd_root.material_morphs]
 
 
-def _graph_cached(tree, cache, contents):
+def _graph_cached(tree, cache, contents, *, normalize_scene=True):
     """同一棵树在一次校验里只摘要一次（P2），结果与逐次调用 graph_state 完全一致。"""
     if tree is None:
         return None
     key = tree.as_pointer()
     hit = cache.get(key)
     if hit is None:
-        hit = graph_state(tree, _contents=contents)
+        hit = graph_state(tree, _contents=contents, _normalize_scene=normalize_scene)
         cache[key] = hit
     return hit
 
 
-def shader_state_data(parts):
+def shader_state_data(parts, *, normalize_scene=True):
     """Authored renderer contract; native Morph INSTANCE inputs remain live."""
     rows = []
     graph_cache, graph_contents = {}, {}
@@ -651,7 +654,7 @@ def shader_state_data(parts):
                 raise RuntimeError('原生材质 Morph 桥组身份被替换: ' + mat.name)
             if native.mute:
                 raise RuntimeError('原生材质 Morph 桥组被静音: ' + mat.name)
-            rows.append((slot, mat.name, 'native_bridge_structure', _graph_cached(native.node_tree, graph_cache, graph_contents)))
+            rows.append((slot, mat.name, 'native_bridge_structure', _graph_cached(native.node_tree, graph_cache, graph_contents, normalize_scene=normalize_scene)))
             tint_control = eye_shadow_tint_input(mat)
             if tint_control is not None and not all(math.isfinite(float(x)) and 0. <= float(x) <= 1. for x in tint_control.default_value):
                 raise RuntimeError('目影透射颜色必须是有限的0..1 RGB(A): ' + mat.name)
@@ -679,7 +682,7 @@ def shader_state_data(parts):
                 props = {p:getattr(n,p) for p in ('operation','blend_type','use_clamp','convert_from','convert_to',
                          'vector_type','mute','domain','transform_space','is_active_output','attribute_name') if hasattr(n,p)}
                 authored.append((n.name, n.bl_idname, props, defaults,
-                                 _graph_cached(n.node_tree, graph_cache, graph_contents) if getattr(n,'node_tree',None) else None))
+                                 _graph_cached(n.node_tree, graph_cache, graph_contents, normalize_scene=normalize_scene) if getattr(n,'node_tree',None) else None))
             rows.append((slot, mat.name, 'live_morph_wrapper', surface_blend_mode(mat), mat.use_backface_culling,
                          authored, sorted((l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
                                            l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
@@ -691,12 +694,20 @@ def shader_state_data(parts):
                     for item in mod.node_group.interface.items_tree:
                         if getattr(item, 'in_out', '') == 'INPUT' and item.name in mod_editable and gn_mod_has_input(mod, item.identifier):
                             _validate_editable_value(item.name, mod_editable[item.name], gn_mod_get_input(mod, item.identifier))
-                rows.append((slot, 'GN', _graph_cached(mod.node_group, graph_cache, graph_contents), mod.show_viewport, mod.show_render))
+                rows.append((slot, 'GN', _graph_cached(mod.node_group, graph_cache, graph_contents, normalize_scene=normalize_scene), mod.show_viewport, mod.show_render))
     return rows
 
 
-def shader_state(parts):
-    return digest(shader_state_data(parts))
+def shader_state(parts, *, normalize_scene=True):
+    return digest(shader_state_data(parts, normalize_scene=normalize_scene))
+
+
+def shader_state_matches(parts, expected):
+    if not expected:
+        return False
+    if shader_state(parts, normalize_scene=True) == expected:
+        return True
+    return shader_state(parts, normalize_scene=False) == expected
 
 
 def _check_render_compositor(scene, compositor):
@@ -734,7 +745,7 @@ def configured_graph_matches(scene, *, authored=False):
         for member, run in zip(members, runs):
             meshes = slot_parts(scene, member.owner)
             layer_name = run.get('eye_layer', 'Eye')
-            if scene.view_layers.get(layer_name) is None or shader_state(meshes) != member.root.get('zzz_member_shader', run.get('shader')):
+            if scene.view_layers.get(layer_name) is None or not shader_state_matches(meshes, member.root.get('zzz_member_shader', run.get('shader'))):
                 return False
             if authored:
                 from .dependencies import verify_retained_images

@@ -149,6 +149,24 @@ def action_fcurves(action):
     return curves
 
 
+def action_fcurve_groups(action):
+    """Group F-Curves by the slot handle used by AnimData."""
+    if action is None:
+        return []
+    direct = getattr(action, 'fcurves', None)
+    if direct is not None:
+        return [(None, list(direct))]
+    groups = {}
+    for layer in getattr(action, 'layers', ()) or ():
+        for strip in getattr(layer, 'strips', ()) or ():
+            for bag in getattr(strip, 'channelbags', ()) or ():
+                handle = getattr(bag, 'slot_handle', None)
+                if handle is None:
+                    handle = getattr(getattr(bag, 'slot', None), 'handle', None)
+                groups.setdefault(handle, []).extend(getattr(bag, 'fcurves', ()) or ())
+    return list(groups.items())
+
+
 def render_output_settings(render):
     # Explicitly restore media_type and file_format before dependent fields
     # (color_mode/depth/ffmpeg codec), avoiding Blender 5.x RNA order fragility.

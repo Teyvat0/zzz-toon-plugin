@@ -27,11 +27,17 @@ FRAMINGS = {
 _ORBITS = {}
 
 
-def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 0.), bounds=None, member=None):
+def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 0.), bounds=None, member=None, owners=None):
     from mathutils import Quaternion, Vector
 
     if bounds is None:
-        minimum, maximum, xy, _, height = stage.character_bounds(scene, scene.get('zzz_owner'))
+        target_owners = (
+            set(owners) if owners is not None
+            else ({member.owner} if member is not None else None)
+        )
+        minimum, maximum, xy, _, height = stage.character_bounds(
+            scene, scene.get('zzz_owner'), owners=target_owners
+        )
     else:
         minimum, maximum = bounds
         xy = ((minimum.x + maximum.x) / 2, (minimum.y + maximum.y) / 2)
@@ -74,20 +80,51 @@ def framing(scene, kind, azimuth=0., elevation=0., magnification=1., shift=(0., 
     return center, direction, span
 
 
+def _selected_members(context, scene):
+    roots = set()
+    selected_owners = set()
+    for selected in getattr(context, 'selected_objects', ()) or ():
+        owner_tag = selected.get('zzz_owner')
+        if owner_tag:
+            selected_owners.add(owner_tag)
+        cur = selected
+        while cur is not None and getattr(cur, 'mmd_type', None) != 'ROOT':
+            cur = cur.parent
+        if cur is not None:
+            roots.add(cur)
+    return [member for member in characters.list_characters(scene)
+            if not member.error and (member.root in roots or member.owner in selected_owners)]
+
+
 def set_view(context, kind, azimuth, elevation, zoom, shift=(0., 0.)):
     scene = context.scene
     region = getattr(getattr(context, 'space_data', None), 'region_3d', None)
     if region is None:
         raise RuntimeError('当前视口不支持交互展示（请退出四视图或在 3D 视口中重试）')
     member = None
+    target_owners = None
     settings = getattr(scene, 'zzz_toon', None)
     scope = getattr(settings, 'showcase_scope', 'ALL') if settings is not None else 'ALL'
-    if characters.REGISTRY in scene and scope in {'ACTIVE', 'SELECTED'}:
-        try:
-            member = characters.resolve_character(scene, scene.get(characters.ACTIVE))
-        except (ValueError, RuntimeError, ReferenceError):
-            member = None
-    center, direction, span = framing(scene, kind, azimuth, elevation, zoom, shift, member=member)
+    if characters.REGISTRY in scene:
+        if scope == 'ACTIVE':
+            try:
+                member = characters.resolve_character(scene, scene.get(characters.ACTIVE))
+                target_owners = {member.owner}
+            except (ValueError, RuntimeError, ReferenceError):
+                member = None
+        elif scope == 'SELECTED':
+            picked = _selected_members(context, scene)
+            if picked:
+                target_owners = {m.owner for m in picked}
+                if len(picked) == 1:
+                    member = picked[0]
+            else:
+                try:
+                    member = characters.resolve_character(scene, scene.get(characters.ACTIVE))
+                    target_owners = {member.owner}
+                except (ValueError, RuntimeError, ReferenceError):
+                    member = None
+    center, direction, span = framing(scene, kind, azimuth, elevation, zoom, shift, member=member, owners=target_owners)
     region.view_rotation = (-direction).to_track_quat('-Z', 'Y')
     region.view_location = center
     region.view_distance = span * 1.25
@@ -240,19 +277,7 @@ def render_views(context, folder, kind, views, *, video=False, scope='ALL'):
     if scope == 'ACTIVE':
         member_ids = [scene.get(characters.ACTIVE)] if characters.REGISTRY in scene else None
     elif scope == 'SELECTED':
-        roots = set()
-        selected_owners = set()
-        for selected in context.selected_objects:
-            owner_tag = selected.get('zzz_owner')
-            if owner_tag:
-                selected_owners.add(owner_tag)
-            cur = selected
-            while cur is not None and getattr(cur, 'mmd_type', None) != 'ROOT':
-                cur = cur.parent
-            if cur is not None:
-                roots.add(cur)
-        member_ids = [member.char_id for member in characters.list_characters(scene)
-                      if member.root in roots or member.owner in selected_owners]
+        member_ids = [member.char_id for member in _selected_members(context, scene)]
         if not member_ids:
             raise RuntimeError('请先选中要纳入构图的角色')
     elif scope != 'ALL':
@@ -264,10 +289,17 @@ def render_views(context, folder, kind, views, *, video=False, scope='ALL'):
     elapsed = []
     statistics = []
     renderer.sync_eye_layer(scene)
+    main_layer = scene.view_layers.get('ViewLayer')
     with render_camera(scene) as camera:
-        poses = render_poses(context, camera, kind, views, member_ids=member_ids)
-        folder.mkdir(parents=True, exist_ok=False)
-        fringe_depth.update(scene, context.evaluated_depsgraph_get())
+        if main_layer is not None:
+            with context.temp_override(scene=scene, view_layer=main_layer):
+                poses = render_poses(context, camera, kind, views, member_ids=member_ids)
+                folder.mkdir(parents=True, exist_ok=False)
+                fringe_depth.update(scene, context.evaluated_depsgraph_get())
+        else:
+            poses = render_poses(context, camera, kind, views, member_ids=member_ids)
+            folder.mkdir(parents=True, exist_ok=False)
+            fringe_depth.update(scene, context.evaluated_depsgraph_get())
         for index, (location, rotation) in enumerate(poses):
             camera.location = location
             camera.rotation_euler = rotation
@@ -278,8 +310,13 @@ def render_views(context, folder, kind, views, *, video=False, scope='ALL'):
                 raise RuntimeError(f'展示渲染中断，第 {index + 1} 帧')
             elapsed.append(perf_counter() - started)
             if index == 0 or views <= 8:
-                context.view_layer.update()
-                regions = render_metrics.projected_regions(scene, camera, context.evaluated_depsgraph_get())
+                if main_layer is not None:
+                    with context.temp_override(scene=scene, view_layer=main_layer):
+                        context.view_layer.update()
+                        regions = render_metrics.projected_regions(scene, camera, context.evaluated_depsgraph_get())
+                else:
+                    context.view_layer.update()
+                    regions = render_metrics.projected_regions(scene, camera, context.evaluated_depsgraph_get())
                 statistics.append(render_metrics.inspect(scene.render.filepath, regions))
     metadata = {'frame': scene.frame_current, 'fps': scene.render.fps / scene.render.fps_base,
                 'framing': kind, 'scope': scope, 'views': views, 'times_seconds': elapsed,

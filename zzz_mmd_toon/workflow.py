@@ -15,7 +15,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import compositor_post, renderer, renderer_rim, stage, stage_presets
 from .shader import hair_shadow, materials, outline_geometry, viewport_preview
 
-VERSION = '0.9.0'
+VERSION = '0.9.1'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -345,12 +345,76 @@ def _mapping_digest(rows):
     return validation.digest([_row_dict(r) for r in sorted(rows, key=lambda x: x['slot'])])
 
 
-def _dependencies(data):
+def _dependencies(data, *, scene=None):
+    owner = data.get('owner')
+
+    def _resolve_group(key, name):
+        ng = bpy.data.node_groups.get(name)
+        if ng is not None and (not owner or ng.get('zzz_owner') in (None, owner)):
+            return ng
+        if owner:
+            for cand in bpy.data.node_groups:
+                if cand.get('zzz_owner') != owner:
+                    continue
+                if key == 'LightHead' and cand.get('zzz_role') == 'light_head':
+                    return cand
+                if key == 'Outline' and cand.get('zzz_toon_role') == 'ZZZ_Toon_Outline':
+                    return cand
+                if key == 'ToonCore' and cand.bl_idname == 'ShaderNodeTree' and cand.get('zzz_toon_role') == 'ZZZ_Toon_Core':
+                    return cand
+        return bpy.data.node_groups[name]
+
+    def _resolve_object(key, name, groups_map):
+        ob = bpy.data.objects.get(name)
+        if ob is not None:
+            if key == 'Camera' and ob.type == 'CAMERA':
+                return ob
+            if key == 'Sun' and ob.type == 'LIGHT':
+                return ob
+            if key not in {'Camera', 'Sun'} and (not owner or ob.get('zzz_owner') in (None, owner)):
+                return ob
+        if key == 'Camera':
+            if scene is not None and getattr(scene, 'camera', None) is not None and scene.camera.type == 'CAMERA':
+                return scene.camera
+        if key == 'Sun':
+            lh = groups_map.get('LightHead')
+            if lh is not None:
+                cand = lh.get('zzz_default_light') or lh.get('zzz_main_light')
+                if cand is not None and getattr(cand, 'type', None) == 'LIGHT':
+                    return cand
+        if owner and key in {'HeadCenter', 'HeadForward', 'HeadRight'}:
+            lh = groups_map.get('LightHead')
+            if lh is not None:
+                for node in lh.nodes:
+                    if node.bl_idname == 'GeometryNodeStoreNamedAttribute' and node.inputs['Name'].default_value == key:
+                        val_in = node.inputs.get('Value')
+                        if val_in and val_in.is_linked:
+                            src = val_in.links[0].from_node
+                            if src.bl_idname == 'GeometryNodeObjectInfo' and src.inputs['Object'].default_value is not None:
+                                return src.inputs['Object'].default_value
+        return bpy.data.objects[name]
+
+    def _resolve_collection(key, name):
+        col = bpy.data.collections.get(name)
+        if col is not None and (not owner or col.get('zzz_owner') in (None, owner)):
+            return col
+        if owner:
+            role_map = {'Collection': 'body', 'Eye': 'eye', 'Hair': 'hair'}
+            want = role_map.get(key)
+            for cand in bpy.data.collections:
+                if cand.get('zzz_owner') == owner and (
+                        (want and cand.get('zzz_collection_role') == want)
+                        or (cand.name.split('.')[0] == key)
+                ):
+                    return cand
+        return bpy.data.collections[name]
+
     try:
-        return ({k:bpy.data.node_groups[v] for k,v in data['groups'].items()},
-                {k:bpy.data.objects[v] for k,v in data['keep'].items()},
-                {k:bpy.data.collections[v] for k,v in data['collections'].items()})
-    except (KeyError,ReferenceError) as exc:
+        groups_map = {k: _resolve_group(k, v) for k, v in data['groups'].items()}
+        keep_map = {k: _resolve_object(k, v, groups_map) for k, v in data['keep'].items()}
+        col_map = {k: _resolve_collection(k, v) for k, v in data['collections'].items()}
+        return groups_map, keep_map, col_map
+    except (KeyError, ReferenceError) as exc:
         raise RuntimeError('已配置的必需渲染依赖丢失，请文件回退: '+str(exc)) from exc
 
 
@@ -408,6 +472,12 @@ def sync_member_ui(scene, member):
             ]
             if overlay_cols:
                 settings.show_unproven_overlays = not any(col.hide_render for col in overlay_cols)
+        if hasattr(settings, 'skin_smooth') and hasattr(settings, 'skin_smooth_strength'):
+            from .shader import skin_smooth_gn
+            skin_state = skin_smooth_gn.read_scene_state(scene)
+            if skin_state is not None:
+                settings.skin_smooth = bool(skin_state['enabled'])
+                settings.skin_smooth_strength = float(skin_state['strength'])
     finally:
         ui_hooks.set_populating(False)
 
@@ -511,12 +581,12 @@ def _validate_member(context, root, data):
     if arm is None:
         raise RuntimeError('角色骨架缺失，请使用原回退点')
     context.view_layer.update()
-    if validation.skeleton(arm) != data['skeleton'] or validation.mesh_state(parts) != data['mesh'] or validation.shader_state(parts) != root.get('zzz_member_shader', data['shader']):
+    if validation.skeleton(arm) != data['skeleton'] or validation.mesh_state(parts) != data['mesh'] or not validation.shader_state_matches(parts, root.get('zzz_member_shader', data['shader'])):
         raise RuntimeError('原骨 rest/网格/渲染挂接被外部修改，拒绝静默重建；请文件回退')
     if validation.digest(validation.material_targets(root)) != data['material_targets']:
         raise RuntimeError('原生材质Morph目标引用或材质ID被修改，请文件回退')
     dependencies.verify_retained_images(data.get('retained_images',[]))
-    groups,keep,cols = _dependencies(data)
+    groups,keep,cols = _dependencies(data, scene=scene)
     validation.scene_gate(scene, parts, groups, keep, cols, root, arm,
                           scene.get('zzz_compositor_digest') or data['compositor'],
                           eye_layer=data.get('eye_layer', 'Eye'))
@@ -543,8 +613,11 @@ def upgrade_character_scene(context, destination):
     checkpoint = transaction.checkpoint(backup, label='before_registry_upgrade')
     saved_root_id = member.root.get('zzz_char_id')
     saved_cp = scene.get('zzz_checkpoint')
+    _, keep, cols = _dependencies(run)
     try:
+        renderer.ensure_member_container(scene, member.root, member.owner, cols, keep)
         characters.commit_members(scene, members)
+        renderer.sync_eye_layer(scene)
         _set_checkpoint(context, member.root, checkpoint['path'], scene=scene)
         artifact = _save_new(destination)
     except Exception:
@@ -625,10 +698,23 @@ def _render(scene, output, samples, resolution, *, aspect_ratio=None):
     return str(target)
 
 
-def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=None):
+def _render_checked(scene, root, output, samples, resolution, *, aspect_ratio=None, context=None):
     try:
-        if characters.REGISTRY in scene and not validation.configured_graph_matches(scene, authored=True):
-            raise RuntimeError('场景共享配置或参与角色校验失败')
+        if characters.REGISTRY in scene:
+            if not validation.configured_graph_matches(scene, authored=True):
+                raise RuntimeError('场景共享配置或参与角色校验失败')
+            ctx = context if context is not None else bpy.context
+            members = characters.list_characters(scene)
+            if not members or any(member.error for member in members):
+                raise RuntimeError('场景共享配置或参与角色校验失败')
+            main_layer = scene.view_layers.get('ViewLayer')
+            if main_layer is not None:
+                with ctx.temp_override(scene=scene, view_layer=main_layer):
+                    for member in members:
+                        _validate_member(ctx, member.root, json.loads(member.root['zzz_run']))
+            else:
+                for member in members:
+                    _validate_member(ctx, member.root, json.loads(member.root['zzz_run']))
         image=_render(scene,output,samples,resolution,aspect_ratio=aspect_ratio);_phase(scene,root,'rendered');return image
     except Exception as exc:
         _phase(scene,root,'render_failed')
@@ -810,9 +896,12 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         if preset_key in {'PREVIEW', 'DANCE_60FPS'}:
             samples = context.scene.eevee.taa_render_samples
             resolution = None
-        image=_render_checked(context.scene,root,data['output'],samples,resolution,aspect_ratio=aspect_ratio) if render else None
+        image=_render_checked(context.scene,root,data['output'],samples,resolution,aspect_ratio=aspect_ratio,context=context) if render else None
         return {'status':'already_configured_noop','owner':data['owner'],'output':data['output'],'image':image,'checkpoint':{'path':root.get('zzz_checkpoint','')}}
     if root.get('zzz_phase'):raise RuntimeError('此前配置未完成，请使用完整文件回退点')
+    if (not joining or context.scene != target_scene) and (
+            context.scene.get('zzz_motion_batch_v1') or context.scene.get('zzz_range_scaled')):
+        raise RuntimeError('当前源场景存在未还原的 60fps 倍帧批次，请先在源场景「还原 30fps」后再配置/加入渲染场景')
     try:
         _progress(context,3,'扫描材质与资源')
         plan=scan(context,resource_dir,mode=mode,use_shared_mapping=use_shared_mapping)
@@ -977,6 +1066,10 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                 raise RuntimeError('渲染挂接意外改变原骨架/网格/UV/权重/形态键，请文件回退')
             if compositor_post.is_comp_v5():
                 if joining:
+                    for existing_member in members:
+                        existing_run = json.loads(existing_member.root['zzz_run'])
+                        _, existing_keep, existing_cols = _dependencies(existing_run)
+                        renderer.ensure_member_container(scene, existing_member.root, existing_member.owner, existing_cols, existing_keep)
                     original = members[0]
                     original_run = json.loads(original.root['zzz_run'])
                     if original_run['version'] != VERSION and not original.root.get('zzz_member_shader'):
@@ -1141,7 +1234,7 @@ def remove_character(context, char_id, output_dir=''):
         if one.error:
             raise RuntimeError(one.error)
         _validate_member(context, one.root, json.loads(one.root['zzz_run']))
-    layer = scene.view_layers.get(data.get('eye_layer'))
+    layer = scene.view_layers.get(data.get('eye_layer') or 'Eye')
     if layer is None:
         raise RuntimeError('角色专属眼层缺失')
     _, output = transaction.new_run(output_dir)
@@ -1172,14 +1265,18 @@ def remove_character(context, char_id, output_dir=''):
                 del scene['zzz_look_profiles']
         member.root['zzz_member_detached_from'] = scene[characters.SCENE_ID]
         member.root['zzz_detached_revision'] = member.revision
-        _set_checkpoint(context, member.root, cp['path'], scene=scene)
         active = scene.get(characters.ACTIVE)
         characters.commit_members(scene, others, active=active if active != char_id else None)
         renderer.sync_eye_layer(scene)
+        new_active_id = scene.get(characters.ACTIVE)
+        new_active = characters.resolve_character(scene, new_active_id) if new_active_id else others[0]
         render_layer = scene.view_layers.get('ViewLayer')
         with context.temp_override(scene=scene, view_layer=render_layer):
             for other in others:
                 _validate_member(context, other.root, json.loads(other.root['zzz_run']))
+            mmd_adapter.select_root(context, new_active.root)
+        sync_member_ui(scene, new_active)
+        _set_checkpoint(context, member.root, cp['path'], scene=scene)
         report = {'status': 'member_removed', 'output': str(output), 'char_id': char_id,
                   'checkpoint': cp, 'artifact': _save_new(output / '仿ZZZ渲染_移出角色.blend')}
         transaction.write_json(output / '移出角色报告.json', report)
@@ -1213,11 +1310,23 @@ def rejoin_character(context, scene, root, output_dir=''):
     _, output = transaction.new_run(output_dir)
     cp = transaction.checkpoint(output / '00_恢复成员前回退.blend', label='before_member_rejoin')
     previous_scene = context.scene
+    prev_active = scene.get(characters.ACTIVE)
+    prev_comp_digest = scene.get('zzz_compositor_digest')
+    prev_detached_from = root.get('zzz_member_detached_from')
+    prev_scene_cp = scene.get('zzz_checkpoint')
+    prev_root_cp = root.get('zzz_checkpoint')
     render_layer = scene.view_layers.get('ViewLayer')
     if render_layer is None:
         raise RuntimeError('目标渲染场景缺少主视图层 ViewLayer')
+    linked_container = False
+    added_world_links = []
+    created_eye_layer = None
+    bound_eye = False
+    moved_scene_keys = []
+    committed = False
     try:
         scene.collection.children.link(container)
+        linked_container = True
         if context.window:
             context.window.scene = scene
             context.window.view_layer = render_layer
@@ -1238,8 +1347,12 @@ def rejoin_character(context, scene, root, output_dir=''):
                     for obj in items:
                         if obj.name not in collection.objects:
                             collection.objects.link(obj)
-            eye_layer = renderer.member_eye_layer(scene, cols, container, data['eye_layer'])
+                            added_world_links.append((collection, obj))
+            eye_layer_name = data.get('eye_layer') or 'Eye'
+            eye_layer = renderer.member_eye_layer(scene, cols, container, eye_layer_name)
+            created_eye_layer = eye_layer
             node = renderer_rim.bind_member_eye(scene, owner, eye_layer, previous_owner=current[-1].owner)
+            bound_eye = True
             editable = validation.editable_inputs_spec(node.node_tree)
             for name, value in eye_values.items():
                 validation._validate_editable_value(name, editable[name], value)
@@ -1250,11 +1363,15 @@ def rejoin_character(context, scene, root, output_dir=''):
                     if key in root:
                         scene[key] = root[key]
                         del root[key]
+                        moved_scene_keys.append(key)
+            # Validate rejoined member and existing members BEFORE committing registry
+            _validate_member(context, root, data)
+            for person in current:
+                _validate_member(context, person.root, json.loads(person.root['zzz_run']))
             new_member = characters.Character(root['zzz_char_id'], root, owner, root.get('zzz_detached_revision', 1))
             characters.commit_members(scene, (*current, new_member), active=new_member.char_id)
+            committed = True
             renderer.sync_eye_layer(scene)
-            for person in (*current, new_member):
-                _validate_member(context, person.root, json.loads(person.root['zzz_run']))
             del root['zzz_member_detached_from']
             _set_checkpoint(context, root, cp['path'], scene=scene)
             sync_member_ui(scene, new_member)
@@ -1264,6 +1381,42 @@ def rejoin_character(context, scene, root, output_dir=''):
         transaction.write_json(output / '恢复角色报告.json', report)
         return report
     except Exception as exc:
+        try:
+            if committed:
+                characters.commit_members(scene, current, active=prev_active)
+            if prev_detached_from is not None and 'zzz_member_detached_from' not in root:
+                root['zzz_member_detached_from'] = prev_detached_from
+            for key in moved_scene_keys:
+                if key in scene:
+                    root[key] = scene[key]
+                    del scene[key]
+            if bound_eye and created_eye_layer is not None:
+                renderer_rim.unbind_member_eye(scene, owner, created_eye_layer)
+            elif created_eye_layer is not None and scene.view_layers.get(created_eye_layer.name) == created_eye_layer:
+                scene.view_layers.remove(created_eye_layer)
+            if prev_comp_digest is None:
+                if 'zzz_compositor_digest' in scene:
+                    del scene['zzz_compositor_digest']
+            else:
+                scene['zzz_compositor_digest'] = prev_comp_digest
+            for collection, obj in reversed(added_world_links):
+                try:
+                    if obj.name in collection.objects:
+                        collection.objects.unlink(obj)
+                except ReferenceError:
+                    pass
+            if linked_container and scene.collection.children.get(container.name) == container:
+                container.use_fake_user = True
+                scene.collection.children.unlink(container)
+            if prev_scene_cp is not None:
+                scene['zzz_checkpoint'] = prev_scene_cp
+                if hasattr(scene, 'zzz_toon'):
+                    scene.zzz_toon.checkpoint_path = prev_scene_cp
+            if prev_root_cp is not None:
+                root['zzz_checkpoint'] = prev_root_cp
+            renderer.sync_eye_layer(scene)
+        except Exception:
+            pass
         if context.window and previous_scene != scene:
             context.window.scene = previous_scene
         _safe_write_json(output / '恢复角色失败.json', {'error': str(exc), 'checkpoint': cp})
@@ -1324,17 +1477,31 @@ def build_scene_physics(context, output_dir=''):
     if world is None or world.point_cache.is_baked:
         raise RuntimeError('目标缺少刚体世界或已有烘焙，请在可信副本中处理后重试')
     ready = []
+    built_members = []
+    skipped_no_physics = []
     for member in members:
         run = json.loads(member.root['zzz_run'])
         _, parts, rig, arm = _preflight_member_physics(scene, member.root, run)
         if member.root.get('zzz_physics_phase') in {'building', 'failed'}:
             raise RuntimeError(f'{member.label} 物理此前未完成，请使用 02 回退点')
-        if not member.root.mmd_root.is_built:
-            if not list(rig.rigidBodies()) or not list(rig.joints()):
-                raise RuntimeError(f'{member.label} 没有完整的原生刚体和关节')
+        if member.root.mmd_root.is_built:
+            built_members.append((member, rig, arm))
+        elif list(rig.rigidBodies()) and list(rig.joints()):
             ready.append((member, parts, rig, arm))
+        else:
+            skipped_no_physics.append(member)
     if not ready:
-        return {'status': 'already_built_noop', 'members': len(members)}
+        if not built_members:
+            raise RuntimeError('当前场景没有包含原生刚体与关节的角色；渲染仍可用，但插件不会凭空生成物理')
+        if not world.enabled:
+            raise RuntimeError('刚体世界当前未启用，请打开最新 02 回退点重新构建全场物理')
+        for member, rig, arm in built_members:
+            mmd_adapter.validate_physics(context, rig, member.root, arm)
+        return {
+            'status': 'already_built_noop',
+            'members': len(built_members),
+            'skipped_no_physics': [m.label for m in skipped_no_physics],
+        }
     if world.enabled:
         raise RuntimeError('当前已有物理在全场生效，请从未构建的完整副本执行本次操作')
     _, output = transaction.new_run(output_dir)
@@ -1362,22 +1529,25 @@ def build_scene_physics(context, output_dir=''):
             results.append({'char_id': member.char_id, **result})
         world.enabled = True
         _progress(context, 80, '校验骨架、网格与物理完整性')
+        physics_member_ids = {m.char_id for m, *_ in (*built_members, *ready)}
         for member in members:
             _, _, rig, arm = _validate_member(context, member.root, json.loads(member.root['zzz_run']))
-            mmd_adapter.validate_physics(context, rig, member.root, arm)
-        for member in members:
+            if member.char_id in physics_member_ids:
+                mmd_adapter.validate_physics(context, rig, member.root, arm)
+        for member, *_ in ready:
             member.root['zzz_physics_phase'] = 'built_saved'
         from .mmd import motion_60fps
         motion_60fps.clear_inspect_cache()
         _progress(context, 92, '保存含全场物理的工程')
         report = {'status': 'scene_physics_built', 'output': str(output), 'checkpoint': cp,
-                  'members': results, 'artifact': _save_new(output / '仿ZZZ渲染_全场物理.blend')}
+                  'members': results, 'skipped_no_physics': [m.label for m in skipped_no_physics],
+                  'artifact': _save_new(output / '仿ZZZ渲染_全场物理.blend')}
         transaction.write_json(output / '全场物理报告.json', report)
         return report
     except Exception as exc:
         world.enabled = False
         for member, *_ in ready:
-            if member.root.get('zzz_physics_phase') == 'building':
+            if member.root.get('zzz_physics_phase') in {'building', 'built_saved'}:
                 member.root['zzz_physics_phase'] = 'failed'
         _safe_write_json(output / '全场物理失败.json', {'error': str(exc), 'checkpoint': cp, 'members': results})
         raise RuntimeError(f'{exc}\n全场物理回退文件: {cp["path"]}') from exc

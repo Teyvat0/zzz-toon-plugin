@@ -280,7 +280,19 @@ def start_check(*, manual=False, timeout=REQUEST_TIMEOUT, fetcher=_fetch_json):
         )
 
     def _worker():
-        result = check_latest(local, timeout=timeout, fetcher=fetcher)
+        try:
+            result = check_latest(local, timeout=timeout, fetcher=fetcher)
+        except Exception as exc:
+            local_text = format_version(local)
+            result = {
+                'status': 'error',
+                'current': local_text,
+                'latest': '',
+                'url': RELEASES_URL,
+                'source': '',
+                'message': f'检查更新失败（{type(exc).__name__}: {exc}）',
+            }
+        should_redraw = False
         with _lock:
             if gen != _generation:
                 return
@@ -294,11 +306,16 @@ def start_check(*, manual=False, timeout=REQUEST_TIMEOUT, fetcher=_fetch_json):
             )
             if manual:
                 _state['dismissed'] = False
-        try:
-            import bpy
-            bpy.app.timers.register(_tag_redraw, first_interval=0.0)
-        except Exception:
-            pass
+            should_redraw = True
+        if should_redraw:
+            try:
+                import bpy
+                with _lock:
+                    if gen != _generation:
+                        return
+                    bpy.app.timers.register(_tag_redraw, first_interval=0.0)
+            except Exception:
+                pass
 
     thread = threading.Thread(target=_worker, name='zzz-update-check', daemon=True)
     thread.start()

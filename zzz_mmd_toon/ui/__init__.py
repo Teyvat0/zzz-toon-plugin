@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UI 子包聚合入口：统一注册 Blender 类并挂接 workflow 回调。"""
+import threading
 import bpy
 from bpy.props import PointerProperty
 from .. import workflow
@@ -90,7 +91,15 @@ def _clear_caches_on_load(_unused=None):
 
 
 def _refresh_fringe_in_main_layer(scene, depsgraph=None):
-    if scene is None:
+    if scene is None or not fringe_depth.has_config(scene):
+        return
+    # 禁止在非主线程（如 GUI 后台渲染线程触发的 render_pre）中调用
+    # bpy.context.temp_override 或 bpy.context.evaluated_depsgraph_get：
+    # temp_override 会无锁修改全局 bContext->data.py_context，与主线程 WM_main
+    # 并发访问时会导致 python313.dll (BPY_context_member_get) 访问冲突闪退。
+    if threading.current_thread() is not threading.main_thread():
+        if depsgraph is not None:
+            fringe_depth.update(scene, depsgraph)
         return
     main_layer = scene.view_layers.get('ViewLayer')
     if main_layer is not None:

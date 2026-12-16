@@ -1,6 +1,6 @@
 # ZZZ-style rendering for MMD
 
-[简体中文](../README.md) · English　|　v0.9.1　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+[简体中文](../README.md) · English　|　v0.9.2　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 Render PMX models in the style of *Zenless Zone Zero*. The Blender add-on sets up toon materials, outlines, lighting and compositing. You can start with the textures that came with your model.
 

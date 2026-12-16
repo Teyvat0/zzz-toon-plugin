@@ -1,6 +1,6 @@
 # 仿 ZZZ 渲染 · MMD
 
-简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.1**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.2**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 在 Blender 里把 PMX 模型渲染成《绝区零》风格。插件自动配置材质、描边、灯光和后期，无需手动连节点或下载 `.blend` 模板。
 

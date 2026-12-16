@@ -232,7 +232,31 @@ def refresh(scene, depsgraph, *, member=None):
         _refreshing.discard(key)
 
 
+def has_config(scene):
+    """快速判断场景或其注册角色是否包含动态光栅刘海配置，避免无配置场景触碰依赖图。"""
+    if scene is None:
+        return False
+    if scene.get(CONFIG):
+        return True
+    from ..core.characters import REGISTRY, list_characters
+    if REGISTRY not in scene:
+        return False
+    try:
+        return any(not m.error and m.root.get(CONFIG) for m in list_characters(scene))
+    except (ValueError, RuntimeError, ReferenceError):
+        return False
+
+
 def update(scene, depsgraph=None):
+    if scene is None or not has_config(scene):
+        return
+    if depsgraph is not None:
+        view_layers = getattr(scene, 'view_layers', None)
+        has_main = view_layers is not None and view_layers.get('ViewLayer') is not None
+        dg_vl = getattr(depsgraph, 'view_layer', None)
+        dg_vl_name = getattr(dg_vl, 'name', None)
+        if has_main and dg_vl_name and dg_vl_name != 'ViewLayer':
+            return
     from ..core.characters import REGISTRY, list_characters
 
     if REGISTRY in scene:

@@ -24,6 +24,7 @@ _ALLOWED_URL_PREFIX = f'https://github.com/{REPO}/releases'
 _lock = threading.Lock()
 _generation = 0
 _timer_fn = None
+_poll_timer_fn = None
 _state = {
     'status': 'idle',  # idle | checking | up_to_date | update_available | offline | error
     'current': '',
@@ -292,7 +293,6 @@ def start_check(*, manual=False, timeout=REQUEST_TIMEOUT, fetcher=_fetch_json):
                 'source': '',
                 'message': f'检查更新失败（{type(exc).__name__}: {exc}）',
             }
-        should_redraw = False
         with _lock:
             if gen != _generation:
                 return
@@ -306,20 +306,58 @@ def start_check(*, manual=False, timeout=REQUEST_TIMEOUT, fetcher=_fetch_json):
             )
             if manual:
                 _state['dismissed'] = False
-            should_redraw = True
-        if should_redraw:
-            try:
-                import bpy
-                with _lock:
-                    if gen != _generation:
-                        return
-                    bpy.app.timers.register(_tag_redraw, first_interval=0.0)
-            except Exception:
-                pass
 
+    _schedule_poll_redraw(gen)
     thread = threading.Thread(target=_worker, name='zzz-update-check', daemon=True)
     thread.start()
     return True
+
+
+def _schedule_poll_redraw(gen):
+    """仅在主线程注册短命轮询定时器，避免后台线程直接调用 bpy.app.timers。"""
+    global _poll_timer_fn
+    if threading.current_thread() is not threading.main_thread():
+        return
+    try:
+        import bpy
+    except ImportError:
+        return
+    timers = getattr(getattr(bpy, 'app', None), 'timers', None)
+    if timers is None or getattr(bpy.app, 'background', False):
+        return
+
+    with _lock:
+        previous = _poll_timer_fn
+
+        def _poll():
+            global _poll_timer_fn
+            with _lock:
+                if gen != _generation:
+                    if _poll_timer_fn is _poll:
+                        _poll_timer_fn = None
+                    return None
+                done = _state['status'] != 'checking'
+                if done and _poll_timer_fn is _poll:
+                    _poll_timer_fn = None
+            if done:
+                _tag_redraw()
+                return None
+            return 0.25
+
+        _poll_timer_fn = _poll
+
+    if previous is not None:
+        try:
+            if timers.is_registered(previous):
+                timers.unregister(previous)
+        except Exception:
+            pass
+    try:
+        timers.register(_poll, first_interval=0.25)
+    except Exception:
+        with _lock:
+            if _poll_timer_fn is _poll:
+                _poll_timer_fn = None
 
 
 def schedule_startup_check():
@@ -359,11 +397,13 @@ def schedule_startup_check():
 
 def reset():
     """Cancel pending timer and invalidate in-flight workers on unregister."""
-    global _generation, _timer_fn
+    global _generation, _timer_fn, _poll_timer_fn
     with _lock:
         _generation += 1
         pending = _timer_fn
+        pending_poll = _poll_timer_fn
         _timer_fn = None
+        _poll_timer_fn = None
         _state.update(
             status='idle',
             current='',
@@ -373,10 +413,11 @@ def reset():
             message='',
             dismissed=False,
         )
-    if pending is not None:
-        try:
-            import bpy
-            if bpy.app.timers.is_registered(pending):
-                bpy.app.timers.unregister(pending)
-        except Exception:
-            pass
+    for fn in (pending, pending_poll):
+        if fn is not None:
+            try:
+                import bpy
+                if bpy.app.timers.is_registered(fn):
+                    bpy.app.timers.unregister(fn)
+            except Exception:
+                pass

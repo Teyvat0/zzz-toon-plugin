@@ -161,6 +161,8 @@ class ZZZ_PT_panel(bpy.types.Panel):
                         row.operator('zzz_toon.remove_member', text='', icon='X').char_id = member.char_id
             if len(members) > 1:
                 members_box.operator('zzz_toon.scene_physics', icon='PHYSICS')
+            elif members:
+                members_box.operator('zzz_toon.fast_build_physics', text='一键极速构建物理', icon='PHYSICS')
             detached = _detached_roots(context.scene, members)
             if detached:
                 members_box.separator(factor=.3)

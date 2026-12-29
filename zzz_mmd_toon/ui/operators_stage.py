@@ -5,6 +5,7 @@ from bpy.props import FloatProperty, StringProperty
 from ..core.ui_hooks import _POPULATING
 from ..mmd import motion_60fps
 from ..scene import lighting, stage, stage_presets
+from ..shader import outline_geometry
 from . import live_tune
 
 class ZZZ_OT_apply_stage(bpy.types.Operator):
@@ -208,6 +209,73 @@ class ZZZ_OT_restore_30fps(bpy.types.Operator):
                 return {'FINISHED'}
             self.report({'INFO'}, '已还原 %d 个动作至 %dfps（帧上限 %d）' % (
                 res['restored_actions'], res['fps'], res['frame_end']))
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_isolate_scene_lights(bpy.types.Operator):
+    bl_idname = 'zzz_toon.isolate_scene_lights'
+    bl_label = '隔离外部场景'
+    bl_description = '使用 Light Linking 排除外部灯光防角色过曝，并在 Eye 眼透视图层排除外部场景集合避免双倍渲染'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        try:
+            res = lighting.isolate_scene_lights(context.scene)
+            msg = '已隔离 %d 盏外部灯光（保护 %d 个角色部件）' % (
+                res['isolated'], res['character_meshes'])
+            if res.get('eye_excluded'):
+                msg += '，并在眼透视图层排除 %d 个外部集合' % res['eye_excluded']
+            self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_restore_scene_lights(bpy.types.Operator):
+    bl_idname = 'zzz_toon.restore_scene_lights'
+    bl_label = '恢复外部场景'
+    bl_description = '撤销插件添加的外部灯光排除关联与眼透视图层集合排除'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        try:
+            res = lighting.restore_scene_lights(context.scene)
+            msg = '已恢复 %d 盏外部灯光关联' % res['restored']
+            if res.get('eye_restored'):
+                msg += '，并恢复 %d 个眼透外部集合' % res['eye_restored']
+            self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_sync_outline_camera(bpy.types.Operator):
+    bl_idname = 'zzz_toon.sync_outline_camera'
+    bl_label = '同步当前相机到描边'
+    bl_description = '将当前活动相机同步到全部仿ZZZ描边几何节点，重绑场景驱动器并修复异常全 1 深度偏移'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and context.scene.camera)
+
+    def execute(self, context):
+        try:
+            res = outline_geometry.sync_scene_camera(context.scene)
+            msg = '已同步相机 %s 至 %d 个描边部件' % (res['camera'], res['synced_objects'])
+            if res.get('zoffset_fixed'):
+                msg += '（修正 %d 个异常深度偏移）' % res['zoffset_fixed']
+            self.report({'INFO'}, msg)
             return {'FINISHED'}
         except Exception as exc:
             self.report({'ERROR'}, str(exc))

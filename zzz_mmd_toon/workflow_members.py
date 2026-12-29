@@ -279,7 +279,7 @@ def rejoin_character(context, scene, root, output_dir=''):
         raise RuntimeError(f'{exc}\n完整回退文件: {cp["path"]}') from exc
 
 
-def build_physics(context, output_dir=None):
+def build_physics(context, output_dir=None, *, non_collision_distance_scale=1.5):
     scene = context.scene
     members = characters.list_characters(scene)
     if len(members) > 1:
@@ -300,7 +300,7 @@ def build_physics(context, output_dir=None):
     except Exception:_set_checkpoint(context,root,previous);raise
     report={'checkpoint':cp,'output':str(output)}
     try:
-        root['zzz_physics_phase']='building';report.update(mmd_adapter.build_physics(context,rig,root,arm,parts))
+        root['zzz_physics_phase']='building';report.update(mmd_adapter.build_physics(context,rig,root,arm,parts,non_collision_distance_scale=non_collision_distance_scale))
         report['validation']=mmd_adapter.validate_physics(context,rig,root,arm);root['zzz_physics_phase']='built_saved'
         report['artifact']=_save_new(target);transaction.write_json(output/'原生物理构建报告.json',report);return report
     except Exception as exc:
@@ -323,7 +323,7 @@ def _preflight_member_physics(scene, root, data):
     return data, parts, rig, arm
 
 
-def build_scene_physics(context, output_dir=''):
+def build_scene_physics(context, output_dir='', *, non_collision_distance_scale=1.5):
     """Explicit all-member native physics operation with one full rollback point."""
     scene = context.scene
     members = characters.list_characters(scene)
@@ -380,7 +380,8 @@ def build_scene_physics(context, output_dir=''):
             root = member.root
             root['zzz_checkpoint'] = cp['path']
             root['zzz_physics_phase'] = 'building'
-            result = mmd_adapter.build_physics(context, rig, root, arm, parts, verify_integrity=False)
+            result = mmd_adapter.build_physics(context, rig, root, arm, parts, verify_integrity=False,
+                                               non_collision_distance_scale=non_collision_distance_scale)
             world.enabled = False
             results.append({'char_id': member.char_id, **result})
         world.enabled = True

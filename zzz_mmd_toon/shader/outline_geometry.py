@@ -362,3 +362,100 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     return {'source_mesh_unchanged': True, 'source_material_slots_unchanged': True,
             'shell_attribute': SHELL_ATTRIBUTE, 'slots': emitted,
             'limit': 'width is a fixed fraction of the frame (camera distance and focal length compensated); hull welded at 1e-5'}
+
+
+def sync_scene_camera(scene):
+    """将当前活动相机同步到场景内所有仿ZZZ描边几何节点，并重绑场景驱动器、纠偏异常全 1 ZOffsetMask。"""
+    import numpy as np
+
+    if scene is None or getattr(scene, 'camera', None) is None:
+        raise ValueError('当前场景没有活动相机，请先选择或创建一台相机')
+    cam = scene.camera
+    has_active_node = hasattr(bpy.types, 'GeometryNodeInputActiveCamera')
+    synced = 0
+    drivers_rebound = 0
+    zoffset_fixed = 0
+
+    for ob in scene.objects:
+        if getattr(ob, 'type', None) != 'MESH':
+            continue
+        outline_mods = [
+            mod for mod in getattr(ob, 'modifiers', ())
+            if getattr(mod, 'type', None) == 'NODES'
+            and getattr(mod, 'node_group', None) is not None
+            and (
+                bool(mod.node_group.get('zzz_outline_policy'))
+                or '仿ZZZ渲染_逐面描边' in getattr(mod, 'name', '')
+            )
+        ]
+        if not outline_mods:
+            continue
+
+        mod_names = set()
+        for mod in outline_mods:
+            mod_names.add(mod.name)
+            tree = mod.node_group
+            nodes, links = tree.nodes, tree.links
+            cam_nodes = [
+                n for n in nodes
+                if n.bl_idname == 'GeometryNodeObjectInfo'
+                and (
+                    n.label == '读取当前相机变换'
+                    or (not n.label and any(l.to_node.bl_idname in ('ShaderNodeVectorMath', 'FunctionNodeRotateVector')
+                                            for o in n.outputs for l in o.links))
+                )
+            ]
+            for cn in cam_nodes:
+                sock = cn.inputs.get('Object')
+                if sock is None:
+                    continue
+                if has_active_node:
+                    already = any(l.from_node.bl_idname == 'GeometryNodeInputActiveCamera' for l in sock.links)
+                    if not already:
+                        active_node = next((n for n in nodes if n.bl_idname == 'GeometryNodeInputActiveCamera'), None)
+                        if active_node is None:
+                            active_node = nodes.new('GeometryNodeInputActiveCamera')
+                            active_node.location = (float(cn.location.x) - 220.0, float(cn.location.y))
+                        for link in list(sock.links):
+                            links.remove(link)
+                        links.new(active_node.outputs['Active Camera'], sock)
+                else:
+                    for link in list(sock.links):
+                        links.remove(link)
+                    sock.default_value = cam
+            tree.update_tag()
+
+        anim = getattr(ob, 'animation_data', None)
+        for fcurve in (anim.drivers if anim else ()):
+            dp = getattr(fcurve, 'data_path', '')
+            if not any(f'modifiers["{nm}"]' in dp for nm in mod_names):
+                continue
+            changed = False
+            for var in fcurve.driver.variables:
+                for target in var.targets:
+                    if target.id_type == 'SCENE' and target.id != scene:
+                        target.id = scene
+                        changed = True
+            if changed:
+                drivers_rebound += 1
+
+        # 纠偏全 1 退化 ZOffsetMask（未归零的默认全白顶点色 G 通道会把整套描边向后推没）
+        mesh = getattr(ob, 'data', None)
+        z_attr = mesh.attributes.get(FBX_OUTLINE_ZOFFSET_MASK_ATTR) if mesh and getattr(mesh, 'attributes', None) else None
+        if z_attr is not None and z_attr.data_type == 'FLOAT' and len(z_attr.data) > 0:
+            buf = np.empty(len(z_attr.data), dtype=np.float32)
+            z_attr.data.foreach_get('value', buf)
+            if np.isfinite(buf).all() and float(buf.min()) > 0.95:
+                z_attr.data.foreach_set('value', np.zeros(len(buf), dtype=np.float32))
+                mesh.update()
+                zoffset_fixed += 1
+
+        ob.update_tag()
+        synced += 1
+
+    return {
+        'camera': cam.name,
+        'synced_objects': synced,
+        'drivers_rebound': drivers_rebound,
+        'zoffset_fixed': zoffset_fixed,
+    }

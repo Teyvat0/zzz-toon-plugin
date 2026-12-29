@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import bpy
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, FloatProperty, StringProperty
 from .. import workflow
 from ..core import characters, transaction, update_check
 from ..core.queries import scene_compositor_tree
@@ -236,12 +236,55 @@ class ZZZ_OT_scene_physics(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            report = workflow.build_scene_physics(context, context.scene.zzz_toon.output_dir)
+            report = workflow.build_scene_physics(
+                context,
+                context.scene.zzz_toon.output_dir,
+                non_collision_distance_scale=context.scene.zzz_toon.physics_ncc_scale,
+            )
             skipped = report.get('skipped_no_physics') or []
             base = '全场角色物理已就绪' if report['status'] == 'scene_physics_built' else '全场物理已构建'
             if skipped:
                 base += '（已跳过无刚体/关节角色：' + '、'.join(skipped) + '）'
             self.report({'INFO'}, base)
+            return {'FINISHED'}
+        except (RuntimeError, ValueError, OSError, ReferenceError, KeyError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_set_ncc_scale(bpy.types.Operator):
+    bl_idname = 'zzz_toon.set_ncc_scale'
+    bl_label = '切换非碰撞距离倍率'
+    bl_description = '切换 MMD 刚体非碰撞约束检测距离倍率（0.8 流畅 / 1.5 完整）'
+
+    scale: FloatProperty(default=1.5, min=0.3, max=2.0)
+
+    def execute(self, context):
+        context.scene.zzz_toon.physics_ncc_scale = float(self.scale)
+        return {'FINISHED'}
+
+
+class ZZZ_OT_fast_build_physics(bpy.types.Operator):
+    bl_idname = 'zzz_toon.fast_build_physics'
+    bl_label = '一键极速构建物理'
+    bl_description = '自动隔离无关场景集合并批量生成非碰撞约束，大幅提速 MMD 刚体构建（单人/多人通用）'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        try:
+            scale = float(context.scene.zzz_toon.physics_ncc_scale)
+            res = mmd_adapter.fast_build_physics(context, non_collision_distance_scale=scale)
+            from ..mmd import motion_60fps
+            motion_60fps.clear_inspect_cache()
+            if res['status'] == 'already_built_noop':
+                msg = '物理已构建：%d 位角色 · %d 刚体 / %d 关节' % (res['roles'], res['rigids'], res['joints'])
+            else:
+                msg = '物理已就绪：%d 位角色 · %d 刚体 / %d 关节（倍率 %.2f，耗时 %.1fs），可直接烘焙缓存' % (
+                    res['roles'], res['rigids'], res['joints'], res['ncc_scale'], res['elapsed_sec'])
+            self.report({'INFO'}, msg)
             return {'FINISHED'}
         except (RuntimeError, ValueError, OSError, ReferenceError, KeyError) as exc:
             self.report({'ERROR'}, str(exc))

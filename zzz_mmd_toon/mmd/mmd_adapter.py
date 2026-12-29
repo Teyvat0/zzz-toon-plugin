@@ -2,8 +2,9 @@
 """原生 MMD Tools 数据访问适配层：不自行导入 PMX，不重绑骨架或篡改权重。"""
 from contextlib import contextmanager
 import json
+import time
 import bpy
-from ..core import validation
+from ..core import characters, validation
 from ..core.queries import head_bone
 from .mesh_ops import native
 from .native_split import separate
@@ -118,10 +119,86 @@ def validate_physics(context, rig, root, arm):
             'bone_tracks': len(expected), 'baked': bool(world.point_cache.is_baked)}
 
 
+def collect_unrelated_layer_collections(root_lc, needed_collections):
+    """递归收集自身及后代均不在 needed_collections 中且未排除的 LayerCollection 分支。"""
+    needed = set(needed_collections or ())
+
+    def _has_needed(lc):
+        if lc.collection in needed:
+            return True
+        return any(_has_needed(child) for child in lc.children)
+
+    excluded = []
+
+    def _walk(lc):
+        for child in lc.children:
+            if not _has_needed(child):
+                if not child.exclude:
+                    excluded.append(child)
+            else:
+                _walk(child)
+
+    _walk(root_lc)
+    return excluded
+
+
 @contextmanager
-def _isolate_rig_build_view(context, scene, owner):
-    """Temporarily exclude mesh/stage/other-member collections during mmd_tools.build_rig
-    so Blender does not re-evaluate heavy Geometry Nodes outlines on every internal operator."""
+def _fast_mmd_ncc_context(scene):
+    """临时用纯数据 API 批量生成 MMD Tools 的非碰撞约束，消除 O(N^2) hide_set 与 duplicate 依赖图重建。"""
+    import importlib
+    mmd_mod, _ = native()
+    model_mod = importlib.import_module(mmd_mod.__name__ + '.core.model')
+    model_cls = model_mod.Model
+    attr_name = '_Model__createNonCollisionConstraint'
+    orig = getattr(model_cls, attr_name, None)
+    if orig is None:
+        yield
+        return
+
+    def _fast_create_ncc(self, nonCollisionJointTable):
+        total_len = len(nonCollisionJointTable)
+        if total_len < 1:
+            return
+        ncc_obj = model_mod.createObject(name='ncc', object_data=None)
+        ncc_obj.location = [0, 0, 0]
+        setattr(ncc_obj, model_mod.Props.empty_display_type, 'ARROWS')
+        setattr(ncc_obj, model_mod.Props.empty_display_size,
+                0.5 * getattr(self.rootObject(), model_mod.Props.empty_display_size))
+        ncc_obj.mmd_type = 'NON_COLLISION_CONSTRAINT'
+        ncc_obj.hide_render = True
+        ncc_obj.parent = self.temporaryGroupObject()
+
+        bpy.ops.rigidbody.constraint_add(type='GENERIC')
+        ncc_obj.rigid_body_constraint.disable_collisions = True
+        ncc_obj.hide_viewport = True
+        ncc_obj.hide_select = True
+
+        rbw = getattr(scene, 'rigidbody_world', None)
+        rbw_cc = rbw.constraints if rbw is not None else None
+        # copy() 会自动将带 rigid_body_constraint 的新物体纳入约束集合，避免重复 link 报错
+        link_cols = [col for col in ncc_obj.users_collection if col != rbw_cc]
+        first_a, first_b = nonCollisionJointTable[0]
+        ncc_obj.rigid_body_constraint.object1 = first_a
+        ncc_obj.rigid_body_constraint.object2 = first_b
+        for obj1, obj2 in nonCollisionJointTable[1:]:
+            c = ncc_obj.copy()
+            rbc = c.rigid_body_constraint
+            rbc.object1 = obj1
+            rbc.object2 = obj2
+            for col in link_cols:
+                col.objects.link(c)
+
+    setattr(model_cls, attr_name, _fast_create_ncc)
+    try:
+        yield
+    finally:
+        setattr(model_cls, attr_name, orig)
+
+
+@contextmanager
+def _isolate_rig_build_view(context, scene, owner, *, rig=None, root=None):
+    """Temporarily exclude unrelated scene/mesh collections and viewport compositor
+    during mmd_tools.build_rig so Blender does not re-evaluate heavy outlines or rooms."""
     vl = getattr(context, 'view_layer', None)
     if vl is None or scene is None:
         yield
@@ -138,18 +215,52 @@ def _isolate_rig_build_view(context, scene, owner):
         return any(_contains_lc(c, target) for c in ancestor.children)
 
     saved_lc = []
-    for lc in _iter_lc(vl.layer_collection):
-        col = lc.collection
-        role = col.get('zzz_collection_role')
-        col_owner = col.get('zzz_owner')
-        if (
-            role in {'Collection', 'Eye', 'Hair', 'archive', 'unproven_overlay'}
-            or (role == 'member' and col_owner and owner and col_owner != owner)
-            or col.get('zzz_stage_collection')
-            or col.name == 'ZZZ_舞台环境'
-        ):
-            if not lc.exclude:
-                saved_lc.append(lc)
+    if rig is not None and root is not None:
+        needed_objs = {root}
+        arm = rig.armature()
+        if arm is not None:
+            needed_objs.add(arm)
+        if hasattr(rig, 'hasRigidGroupObject') and rig.hasRigidGroupObject():
+            needed_objs.add(rig.rigidGroupObject())
+        if hasattr(rig, 'hasJointGroupObject') and rig.hasJointGroupObject():
+            needed_objs.add(rig.jointGroupObject())
+        if hasattr(rig, 'hasTemporaryGroupObject') and rig.hasTemporaryGroupObject():
+            needed_objs.add(rig.temporaryGroupObject())
+        needed_objs.update(rig.rigidBodies())
+        needed_objs.update(rig.joints())
+        needed_cols = {c for o in needed_objs for c in getattr(o, 'users_collection', ())}
+        rbw = getattr(scene, 'rigidbody_world', None)
+        if rbw is not None:
+            if rbw.collection is not None:
+                needed_cols.add(rbw.collection)
+            if rbw.constraints is not None:
+                needed_cols.add(rbw.constraints)
+        saved_lc = collect_unrelated_layer_collections(vl.layer_collection, needed_cols)
+    else:
+        for lc in _iter_lc(vl.layer_collection):
+            col = lc.collection
+            role = col.get('zzz_collection_role')
+            col_owner = col.get('zzz_owner')
+            if (
+                role in {'Collection', 'Eye', 'Hair', 'archive', 'unproven_overlay'}
+                or (role == 'member' and col_owner and owner and col_owner != owner)
+                or col.get('zzz_stage_collection')
+                or col.name == 'ZZZ_舞台环境'
+            ):
+                if not lc.exclude:
+                    saved_lc.append(lc)
+
+    # 临时关闭所有 3D 视口实时合成器，避免构建期间反复触发合成求值
+    saved_comp = []
+    for scr in getattr(bpy.data, 'screens', ()):
+        for area in getattr(scr, 'areas', ()):
+            if getattr(area, 'type', '') != 'VIEW_3D':
+                continue
+            for space in getattr(area, 'spaces', ()):
+                if getattr(space, 'type', '') == 'VIEW_3D' and hasattr(space.shading, 'use_compositor'):
+                    prev = space.shading.use_compositor
+                    if prev != 'DISABLED':
+                        saved_comp.append((space.shading, prev))
 
     prev_active_lc = getattr(vl, 'active_layer_collection', None)
     switched_active = False
@@ -157,6 +268,8 @@ def _isolate_rig_build_view(context, scene, owner):
         vl.active_layer_collection = vl.layer_collection
         switched_active = True
     try:
+        for shading, _ in saved_comp:
+            shading.use_compositor = 'DISABLED'
         for lc in saved_lc:
             lc.exclude = True
         yield
@@ -166,6 +279,11 @@ def _isolate_rig_build_view(context, scene, owner):
                 lc.exclude = False
             except ReferenceError:
                 pass
+        for shading, prev in saved_comp:
+            try:
+                shading.use_compositor = prev
+            except ReferenceError:
+                pass
         if switched_active and prev_active_lc is not None:
             try:
                 vl.active_layer_collection = prev_active_lc
@@ -173,7 +291,7 @@ def _isolate_rig_build_view(context, scene, owner):
                 pass
 
 
-def build_physics(context, rig, root, arm, parts, *, verify_integrity=True):
+def build_physics(context, rig, root, arm, parts, *, verify_integrity=True, non_collision_distance_scale=1.5):
     scene = context.scene
     rigids, joints = list(rig.rigidBodies()), list(rig.joints())
     if not rigids or not joints:
@@ -192,11 +310,13 @@ def build_physics(context, rig, root, arm, parts, *, verify_integrity=True):
         jtcol = bpy.data.collections.new('ZZZ_Bullet约束_' + tag)
         scene.collection.children.link(jtcol)
         world.constraints = jtcol
+    existing_rb = set(world.collection.objects)
     for ob in rigids:
-        if ob.name not in world.collection.objects:
+        if ob not in existing_rb:
             world.collection.objects.link(ob)
+    existing_jt = set(world.constraints.objects)
     for ob in joints:
-        if ob.name not in world.constraints.objects:
+        if ob not in existing_jt:
             world.constraints.objects.link(ob)
     if verify_integrity:
         bones, geometry, shaders = validation.skeleton(arm), validation.mesh_state(parts), validation.shader_state(parts)
@@ -206,25 +326,110 @@ def build_physics(context, rig, root, arm, parts, *, verify_integrity=True):
             owner = json.loads(root['zzz_run']).get('owner')
         except (ValueError, TypeError):
             owner = None
-    with _isolate_rig_build_view(context, scene, owner):
+    scale = max(0.3, min(2.0, float(non_collision_distance_scale)))
+    with _isolate_rig_build_view(context, scene, owner, rig=rig, root=root), _fast_mmd_ncc_context(scene):
         select_root(context, root)
-        result = bpy.ops.mmd_tools.build_rig(non_collision_distance_scale=1.5, collision_margin=1e-6)
+        result = bpy.ops.mmd_tools.build_rig(non_collision_distance_scale=scale, collision_margin=1e-6)
     if result != {'FINISHED'} or not root.mmd_root.is_built:
         raise RuntimeError('原生 MMD Tools 物理构建失败')
-    for ob in rig.temporaryObjects():
-        if ob.rigid_body_constraint and ob.name not in world.constraints.objects:
+    existing_jt = set(world.constraints.objects)
+    temp_objs = list(rig.temporaryObjects())
+    for ob in temp_objs:
+        if ob.rigid_body_constraint and ob not in existing_jt:
             world.constraints.objects.link(ob)
-            ob.hide_render = True
-            ob.hide_set(True)
+        ob.hide_render = True
+        ob.hide_viewport = True
     # Native Model.build may set Armature.show_viewport=True, but must not alter
     # its render/target contract, geometry or authored renderer data.
     if verify_integrity:
         if bones != validation.skeleton(arm) or geometry != validation.mesh_state(parts) or shaders != validation.shader_state(parts):
             raise RuntimeError('物理构建意外改变原骨 rest/父级、网格数据或着色器，请文件回退')
     world.enabled = True
-    if not all(o.name in world.collection.all_objects for o in rigids) or not all(o.name in world.constraints.all_objects for o in joints):
+    rb_all = set(world.collection.all_objects)
+    jt_all = set(world.constraints.all_objects)
+    if not all(o in rb_all for o in rigids) or not all(o in jt_all for o in joints):
         raise RuntimeError('刚体或关节不在 Bullet 世界中')
     return {'status': 'built', 'rigids': len(rigids), 'joints': len(joints),
             'bone_tracks': sum('mmd_tools_rigid_track' in b.constraints for b in arm.pose.bones),
-            'temporary_helpers': len(list(rig.temporaryObjects())), 'baked': world.point_cache.is_baked,
+            'temporary_helpers': len(temp_objs), 'baked': world.point_cache.is_baked,
+            'ncc_scale': scale,
             'limits': 'native build only; no collision-free/arbitrary dance guarantee; play sequentially from cache start'}
+
+
+def fast_build_physics(context, *, non_collision_distance_scale=1.5):
+    """面向单人/多人的极速物理构建入口（隔离外部集合 + 批量 API 生成约束）。"""
+    scene = context.scene
+    t0 = time.perf_counter()
+    scale = max(0.3, min(2.0, float(non_collision_distance_scale)))
+    targets = []
+    if characters.REGISTRY in scene:
+        for member in characters.list_characters(scene):
+            if member.error:
+                continue
+            _, model_cls = native()
+            rig = model_cls(member.root)
+            arm = rig.armature()
+            if arm is None:
+                continue
+            targets.append((member.root, rig, arm))
+    if not targets:
+        _, rig, root, arm, _ = selected(context)
+        targets.append((root, rig, arm))
+
+    world = scene.rigidbody_world
+    if world is None:
+        bpy.ops.rigidbody.world_add()
+        world = scene.rigidbody_world
+    if world is None:
+        raise RuntimeError('无法创建刚体世界')
+    if world.point_cache.is_baked:
+        raise RuntimeError('物理缓存已烘焙，请先在刚体世界清理缓存后再构建')
+
+    pending = [(root, rig, arm) for root, rig, arm in targets
+               if not root.mmd_root.is_built and list(rig.rigidBodies()) and list(rig.joints())]
+    if not pending:
+        already = [(root, rig, arm) for root, rig, arm in targets if root.mmd_root.is_built]
+        if already:
+            return {
+                'status': 'already_built_noop',
+                'roles': len(already),
+                'rigids': sum(len(list(r.rigidBodies())) for _, r, _ in already),
+                'joints': sum(len(list(r.joints())) for _, r, _ in already),
+                'temporary_helpers': sum(len(list(r.temporaryObjects())) for _, r, _ in already),
+                'elapsed_sec': round(time.perf_counter() - t0, 2),
+                'ncc_scale': scale,
+            }
+        raise RuntimeError('目标角色不包含原生刚体与关节，请确认导入 PMX 时勾选了 Physics')
+
+    prev_enabled = bool(world.enabled)
+    world.enabled = False
+    total_rigids = 0
+    total_joints = 0
+    total_helpers = 0
+    try:
+        for root, rig, arm in pending:
+            res = build_physics(
+                context, rig, root, arm, [],
+                verify_integrity=False,
+                non_collision_distance_scale=scale,
+            )
+            world.enabled = False
+            total_rigids += int(res.get('rigids', 0))
+            total_joints += int(res.get('joints', 0))
+            total_helpers += int(res.get('temporary_helpers', 0))
+        world.enabled = True
+        for root, rig, arm in pending:
+            validate_physics(context, rig, root, arm)
+    except Exception:
+        world.enabled = prev_enabled
+        raise
+
+    return {
+        'status': 'built',
+        'roles': len(pending),
+        'rigids': total_rigids,
+        'joints': total_joints,
+        'temporary_helpers': total_helpers,
+        'elapsed_sec': round(time.perf_counter() - t0, 2),
+        'ncc_scale': scale,
+    }

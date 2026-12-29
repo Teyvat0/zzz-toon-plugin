@@ -95,6 +95,83 @@ def _build_welded_smooth_normals(ref_ob):
     me.normals_split_custom_set(loop_normals)
 
 
+def _project_normals_to_local_frame(v_co, lv, ls, lt, f_nrm, ref_nrm):
+    """纯 NumPy 向量化：把参考平滑法线编码到每面右手正交标架 (e1, e2, nf) 坐标。"""
+    v_co = np.asarray(v_co, dtype=np.float32)
+    lv = np.asarray(lv, dtype=np.int32)
+    ls = np.asarray(ls, dtype=np.int32)
+    lt = np.asarray(lt, dtype=np.int32)
+    f_nrm = np.asarray(f_nrm, dtype=np.float32)
+    ref_nrm = np.asarray(ref_nrm, dtype=np.float32)
+
+    n_l = len(ref_nrm)
+    n_p = len(ls)
+    local_coords = np.zeros((n_l, 3), dtype=np.float32)
+    local_coords[:, 2] = 1.0  # 默认退化兜底：沿面法线 (0, 0, 1)
+    if n_l == 0 or n_p == 0:
+        return local_coords
+
+    has_tri = lt >= 3
+    safe_ls = np.where(has_tri, ls, 0)
+    safe_ls1 = np.where(has_tri, ls + 1, 0)
+    p0 = v_co[lv[safe_ls]]
+    p1 = v_co[lv[safe_ls1]]
+    e1_raw = p1 - p0
+    e1_len = np.linalg.norm(e1_raw, axis=1)
+    nf_len = np.linalg.norm(f_nrm, axis=1)
+
+    valid_f = has_tri & (e1_len >= 1e-7) & (nf_len >= 1e-7) & np.isfinite(e1_len) & np.isfinite(nf_len)
+    safe_e1_len = np.where(valid_f, e1_len, 1.0)[:, None]
+    safe_nf_len = np.where(valid_f, nf_len, 1.0)[:, None]
+    e1_unit = e1_raw / safe_e1_len
+    nf_unit = f_nrm / safe_nf_len
+
+    # 与 GN 一致：正交化 e2 = normalize(cross(nf, e1))，再修正 e1 = cross(e2, nf) 确保严格右手正交基
+    e2_raw = np.cross(nf_unit, e1_unit)
+    e2_len = np.linalg.norm(e2_raw, axis=1)
+    valid_f &= (e2_len >= 1e-7) & np.isfinite(e2_len)
+    safe_e2_len = np.where(valid_f, e2_len, 1.0)[:, None]
+    e2_unit = e2_raw / safe_e2_len
+    e1_ortho = np.cross(e2_unit, nf_unit)
+
+    is_contig = (
+        ls[0] == 0
+        and int(lt.sum()) == n_l
+        and (n_p == 1 or bool(np.array_equal(ls[1:], ls[:-1] + lt[:-1])))
+    )
+    if is_contig:
+        e1_l = np.repeat(e1_ortho, lt, axis=0)
+        e2_l = np.repeat(e2_unit, lt, axis=0)
+        nf_l = np.repeat(nf_unit, lt, axis=0)
+        valid_l = np.repeat(valid_f, lt, axis=0)
+    else:
+        poly_of_loop = np.full(n_l, -1, dtype=np.int32)
+        for pi in range(n_p):
+            s = int(ls[pi])
+            t = int(lt[pi])
+            if t > 0:
+                poly_of_loop[s:s + t] = pi
+        safe_pi = np.maximum(poly_of_loop, 0)
+        in_range = poly_of_loop >= 0
+        e1_l = e1_ortho[safe_pi]
+        e2_l = e2_unit[safe_pi]
+        nf_l = nf_unit[safe_pi]
+        valid_l = in_range & valid_f[safe_pi]
+
+    r_len = np.linalg.norm(ref_nrm, axis=1)
+    valid_l &= (r_len > 1e-6) & np.isfinite(r_len)
+    safe_r_len = np.where(valid_l, r_len, 1.0)[:, None]
+    unit = ref_nrm / safe_r_len
+
+    c1 = np.einsum('ij,ij->i', unit, e1_l)
+    c2 = np.einsum('ij,ij->i', unit, e2_l)
+    c3 = np.einsum('ij,ij->i', unit, nf_l)
+    local_coords[valid_l, 0] = c1[valid_l]
+    local_coords[valid_l, 1] = c2[valid_l]
+    local_coords[valid_l, 2] = c3[valid_l]
+    return local_coords
+
+
 def _encode_smooth_normals_to_local_frame(pmx_ob, ref_ob):
     """将参考网格的平滑法线投射到 PMX，并编码为每面局部正交标架坐标存入 CORNER 属性。"""
     me = pmx_ob.data
@@ -148,44 +225,7 @@ def _encode_smooth_normals_to_local_frame(pmx_ob, ref_ob):
     me.polygons.foreach_get('normal', f_nrm)
     f_nrm = f_nrm.reshape(n_p, 3)
 
-    local_coords = np.zeros((n_l, 3), dtype=np.float32)
-    local_coords[:, 2] = 1.0  # 默认退化兜底：沿面法线 (0, 0, 1)
-
-    for pi in range(n_p):
-        start = int(ls[pi])
-        tot = int(lt[pi])
-        if tot < 3:
-            continue
-        p0 = v_co[lv[start]]
-        p1 = v_co[lv[start + 1]]
-        e1 = p1 - p0
-        e1_len = float(np.linalg.norm(e1))
-        nf = f_nrm[pi]
-        nf_len = float(np.linalg.norm(nf))
-        if e1_len < 1e-7 or nf_len < 1e-7:
-            continue
-        e1 = e1 / e1_len
-        nf = nf / nf_len
-        # 与 GN 一致：正交化 e2 = normalize(cross(nf, e1))，再修正 e1 = cross(e2, nf) 确保严格右手正交基
-        e2 = np.cross(nf, e1)
-        e2_len = float(np.linalg.norm(e2))
-        if e2_len < 1e-7:
-            continue
-        e2 = e2 / e2_len
-        e1 = np.cross(e2, nf)
-
-        seg = ref_nrm[start : start + tot]
-        norms = np.linalg.norm(seg, axis=1, keepdims=True)
-        valid = (norms[:, 0] > 1e-6) & np.isfinite(norms[:, 0])
-        if not np.any(valid):
-            continue
-        unit = np.where(valid[:, None], seg / np.where(norms > 1e-6, norms, 1.0), nf[None, :])
-        c1 = unit @ e1
-        c2 = unit @ e2
-        c3 = unit @ nf
-        local_coords[start : start + tot, 0] = c1
-        local_coords[start : start + tot, 1] = c2
-        local_coords[start : start + tot, 2] = c3
+    local_coords = _project_normals_to_local_frame(v_co, lv, ls, lt, f_nrm, ref_nrm)
 
     attr = me.attributes.get(ATTR_SMOOTH_LOCAL)
     if attr is not None:
@@ -193,6 +233,19 @@ def _encode_smooth_normals_to_local_frame(pmx_ob, ref_ob):
     attr = me.attributes.new(name=ATTR_SMOOTH_LOCAL, type='FLOAT_VECTOR', domain='CORNER')
     attr.data.foreach_set('vector', local_coords.reshape(-1))
     return True
+
+
+def _decode_outline_vertex_colors(rgba):
+    """解码绝区零参考 FBX 顶点色：R=0.5→1.0× 描边粗细，G=0.5 中性基准→深度偏移（全 1 常量归零）。"""
+    arr = np.asarray(rgba, dtype=np.float32)
+    r = np.clip(arr[:, 0], 0.0, 1.0)
+    g = np.clip(arr[:, 1], 0.0, 1.0)
+    width_mask = np.clip(r * 2.0, 0.0, 2.0).astype(np.float32)
+    if len(g) > 0 and np.isfinite(g).all() and float(g.min()) > 0.95:
+        zoff_mask = np.zeros(len(g), dtype=np.float32)
+    else:
+        zoff_mask = np.clip((g - 0.5) * 2.0, 0.0, 1.0).astype(np.float32)
+    return width_mask, zoff_mask
 
 
 def _transfer_vertex_colors(pmx_ob, ref_ob):
@@ -262,10 +315,9 @@ def _transfer_vertex_colors(pmx_ob, ref_ob):
         if tmp_me.users == 0:
             bpy.data.meshes.remove(tmp_me)
 
-    # 提取 R→逐顶点描边粗细（绝区零/米家约定 0.5=1.0×，映射 2*R 限幅 [0, 2]）、G→深度偏移因子 (0..1)
+    # 提取 R→逐顶点描边粗细（绝区零/米家约定 0.5=1.0×，映射 2*R 限幅 [0, 2]）、G→深度偏移因子（0.5 中性归零，全 1 常量归零）
     if src_domain == 'POINT':
-        width_mask = np.clip(rgba[:, 0] * 2.0, 0.0, 2.0).astype(np.float32)
-        zoff_mask = np.clip(rgba[:, 1], 0.0, 1.0).astype(np.float32)
+        width_mask, zoff_mask = _decode_outline_vertex_colors(rgba)
     else:
         lv = np.empty(n_l, dtype=np.int32)
         me.loops.foreach_get('vertex_index', lv)
@@ -273,11 +325,10 @@ def _transfer_vertex_colors(pmx_ob, ref_ob):
         safe_counts = np.where(counts > 0, counts, 1.0)
         r_sum = np.bincount(lv, weights=np.clip(rgba[:, 0], 0.0, 1.0), minlength=n_v).astype(np.float32)
         g_sum = np.bincount(lv, weights=np.clip(rgba[:, 1], 0.0, 1.0), minlength=n_v).astype(np.float32)
-
-        width_mask = np.clip((r_sum / safe_counts) * 2.0, 0.0, 2.0)
-        zoff_mask = np.clip(g_sum / safe_counts, 0.0, 1.0)
-        width_mask = np.where(counts > 0, width_mask, 1.0)
-        zoff_mask = np.where(counts > 0, zoff_mask, 0.0)
+        mean_rg = np.column_stack([r_sum / safe_counts, g_sum / safe_counts])
+        width_mask, zoff_mask = _decode_outline_vertex_colors(mean_rg)
+        width_mask = np.where(counts > 0, width_mask, 1.0).astype(np.float32)
+        zoff_mask = np.where(counts > 0, zoff_mask, 0.0).astype(np.float32)
 
     for attr_name, vals in ((ATTR_WIDTH_MASK, width_mask), (ATTR_ZOFFSET_MASK, zoff_mask)):
         old = me.attributes.get(attr_name)
@@ -289,57 +340,87 @@ def _transfer_vertex_colors(pmx_ob, ref_ob):
 
 
 def _transfer_extra_uvs(pmx_ob, ref_ob):
-    """若参考 FBX 含第 2/3 套 UV（索引 1/2），空间投射为 ZZZ_RefUV2 / ZZZ_RefUV3。"""
-    ref_uvs = list(getattr(ref_ob.data, 'uv_layers', ()))
+    """把参考 FBX 的第 2/3 套 UV 打包进临时 FLOAT_COLOR 属性，经单次 COLOR_CORNER 投射为 ZZZ_RefUV2 / ZZZ_RefUV3。
+
+    规避 Blender 5.3 DATA_TRANSFER 对 {'UV'} 的多 UV 岛慢匹配（会阻塞主线程数十秒以上）。
+    """
+    ref_me = ref_ob.data
+    ref_uvs = list(getattr(ref_me, 'uv_layers', ()))
     if len(ref_uvs) < 2:
         return []
     me = pmx_ob.data
     n_l = len(me.loops)
-    if n_l == 0:
+    ref_n_l = len(ref_me.loops)
+    if n_l == 0 or ref_n_l == 0:
         return []
 
-    transferred = []
-    targets = []
-    if len(ref_uvs) >= 2:
-        targets.append((ref_uvs[1].name, REF_UV2_NAME))
-    if len(ref_uvs) >= 3:
-        targets.append((ref_uvs[2].name, REF_UV3_NAME))
+    has_uv3 = len(ref_uvs) >= 3
+    pack = np.zeros((ref_n_l, 4), dtype=np.float32)
+    uv2_buf = np.empty(ref_n_l * 2, dtype=np.float32)
+    ref_uvs[1].data.foreach_get('uv', uv2_buf)
+    pack[:, 0:2] = uv2_buf.reshape(ref_n_l, 2)
+    if has_uv3:
+        uv3_buf = np.empty(ref_n_l * 2, dtype=np.float32)
+        ref_uvs[2].data.foreach_get('uv', uv3_buf)
+        pack[:, 2:4] = uv3_buf.reshape(ref_n_l, 2)
 
-    for src_uv_name, dst_uv_name in targets:
-        tmp_me = me.copy()
-        tmp_ob = bpy.data.objects.new('_ZZZ_FBX_UVProbe', tmp_me)
-        tmp_ob.matrix_world = pmx_ob.matrix_world.copy()
-        bpy.context.collection.objects.link(tmp_ob)
+    pack_name = '_ZZZ_UVPack'
+    old_ref_attr = ref_me.color_attributes.get(pack_name)
+    if old_ref_attr is not None:
+        ref_me.color_attributes.remove(old_ref_attr)
+    ref_attr = ref_me.color_attributes.new(name=pack_name, type='FLOAT_COLOR', domain='CORNER')
+    ref_attr.data.foreach_set('color', pack.reshape(-1))
+
+    tmp_me = me.copy()
+    tmp_ob = bpy.data.objects.new('_ZZZ_FBX_UVPackProbe', tmp_me)
+    tmp_ob.matrix_world = pmx_ob.matrix_world.copy()
+    bpy.context.collection.objects.link(tmp_ob)
+    rgba = None
+    try:
+        old_dst_attr = tmp_me.color_attributes.get(pack_name)
+        if old_dst_attr is not None:
+            tmp_me.color_attributes.remove(old_dst_attr)
+        tmp_me.color_attributes.new(name=pack_name, type='FLOAT_COLOR', domain='CORNER')
+
+        mod = tmp_ob.modifiers.new('_ZZZ_DT_UVPACK', 'DATA_TRANSFER')
+        mod.object = ref_ob
+        mod.use_loop_data = True
+        mod.data_types_loops = {'COLOR_CORNER'}
+        mod.loop_mapping = 'POLYINTERP_NEAREST'
+        mod.layers_vcol_loop_select_src = 'ALL'
+        mod.layers_vcol_loop_select_dst = 'NAME'
+
+        deps = bpy.context.evaluated_depsgraph_get()
+        eval_ob = tmp_ob.evaluated_get(deps)
+        eval_me = eval_ob.to_mesh()
         try:
-            if src_uv_name not in tmp_me.uv_layers:
-                tmp_me.uv_layers.new(name=src_uv_name)
-            mod = tmp_ob.modifiers.new('_ZZZ_DT_UV', 'DATA_TRANSFER')
-            mod.object = ref_ob
-            mod.use_loop_data = True
-            mod.data_types_loops = {'UV'}
-            mod.loop_mapping = 'POLYINTERP_NEAREST'
-            mod.layers_uv_select_src = 'ALL'
-            mod.layers_uv_select_dst = 'NAME'
-
-            deps = bpy.context.evaluated_depsgraph_get()
-            eval_ob = tmp_ob.evaluated_get(deps)
-            eval_me = eval_ob.to_mesh()
-            try:
-                ev_uv = eval_me.uv_layers.get(src_uv_name)
-                if ev_uv is None or len(ev_uv.data) != n_l:
-                    continue
-                uv_buf = np.empty(n_l * 2, dtype=np.float32)
-                ev_uv.data.foreach_get('uv', uv_buf)
-            finally:
-                eval_ob.to_mesh_clear()
+            ev_attr = eval_me.color_attributes.get(pack_name)
+            if ev_attr is not None and len(ev_attr.data) == n_l:
+                out_buf = np.empty(n_l * 4, dtype=np.float32)
+                ev_attr.data.foreach_get('color', out_buf)
+                rgba = out_buf.reshape(n_l, 4)
         finally:
-            bpy.data.objects.remove(tmp_ob, do_unlink=True)
-            if tmp_me.users == 0:
-                bpy.data.meshes.remove(tmp_me)
+            eval_ob.to_mesh_clear()
+    finally:
+        bpy.data.objects.remove(tmp_ob, do_unlink=True)
+        if tmp_me.users == 0:
+            bpy.data.meshes.remove(tmp_me)
+        stale_ref = ref_me.color_attributes.get(pack_name)
+        if stale_ref is not None:
+            ref_me.color_attributes.remove(stale_ref)
 
-        real_uv = me.uv_layers.get(dst_uv_name) or me.uv_layers.new(name=dst_uv_name)
-        real_uv.data.foreach_set('uv', uv_buf)
-        transferred.append(dst_uv_name)
+    if rgba is None:
+        return []
+    transferred = []
+    uv2_out = np.ascontiguousarray(rgba[:, 0:2], dtype=np.float32).reshape(-1)
+    real_uv2 = me.uv_layers.get(REF_UV2_NAME) or me.uv_layers.new(name=REF_UV2_NAME)
+    real_uv2.data.foreach_set('uv', uv2_out)
+    transferred.append(REF_UV2_NAME)
+    if has_uv3:
+        uv3_out = np.ascontiguousarray(rgba[:, 2:4], dtype=np.float32).reshape(-1)
+        real_uv3 = me.uv_layers.get(REF_UV3_NAME) or me.uv_layers.new(name=REF_UV3_NAME)
+        real_uv3.data.foreach_set('uv', uv3_out)
+        transferred.append(REF_UV3_NAME)
     return transferred
 
 

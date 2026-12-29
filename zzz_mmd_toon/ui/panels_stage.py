@@ -56,6 +56,7 @@ class ZZZ_PT_stage(bpy.types.Panel):
             if settings.dof_enabled:
                 row_dof.prop(settings, 'dof_fstop', text='F')
             box.prop(settings, 'vmd_camera_yield')
+            box.operator('zzz_toon.sync_outline_camera', text='同步当前相机到描边', icon='VIEW_CAMERA')
         else:
             _wrapped(box, context, '可先选好画幅比例（默认 16:9 横屏）；配置后可一键切全身/半身/特写及头部景深。', 'INFO', limit=3)
 
@@ -67,6 +68,20 @@ class ZZZ_PT_stage(bpy.types.Panel):
             col_sun = box.column(align=True)
             col_sun.prop(settings, 'sun_azimuth', slider=True)
             col_sun.prop(settings, 'sun_elevation', slider=True)
+            light_info = lighting.inspect_scene_lights(scene)
+            box.separator(factor=0.3)
+            if light_info['external_total'] > 0 or light_info['eye_external_total'] > 0:
+                if light_info['external_total'] > 0:
+                    box.label(text='外部灯光: %d 盏（已隔离 %d）' % (
+                        light_info['external_total'], light_info['isolated']), icon='OUTLINER_OB_LIGHT')
+                if light_info['eye_external_total'] > 0:
+                    box.label(text='眼透排除外部集合: %d / %d' % (
+                        light_info['eye_external_excluded'], light_info['eye_external_total']), icon='RENDERLAYERS')
+                row_ll = box.row(align=True)
+                row_ll.operator('zzz_toon.isolate_scene_lights', text='隔离外部场景', icon='HIDE_ON')
+                row_ll.operator('zzz_toon.restore_scene_lights', text='恢复', icon='HIDE_OFF')
+            else:
+                box.label(text='场景无外部杂灯', icon='CHECKMARK')
 
         # 4. 渲染与性能
         box = layout.box()
@@ -136,3 +151,18 @@ class ZZZ_PT_motion_60fps(bpy.types.Panel):
             warn = layout.box()
             warn.alert = True
             _wrapped(warn, context, '检测到已构建 MMD 物理：倍帧后请前往 MMD Tools 先点 Clean Physics，再在 60fps 下重新 Build 并烘焙缓存！', 'ERROR', limit=4)
+
+        pbox = layout.box()
+        pbox.label(text='极速物理构建（替代 MMD Tools Build）', icon='PHYSICS')
+        prow = pbox.row(align=True)
+        prow.prop(settings, 'physics_ncc_scale', text='倍率')
+        prow.operator('zzz_toon.set_ncc_scale', text='0.8流畅',
+                      depress=(abs(settings.physics_ncc_scale - 0.8) < 0.05)).scale = 0.8
+        prow.operator('zzz_toon.set_ncc_scale', text='1.5完整',
+                      depress=(abs(settings.physics_ncc_scale - 1.5) < 0.05)).scale = 1.5
+        rb_count = sum(1 for o in context.scene.objects if getattr(o, 'mmd_type', '') == 'RIGID_BODY')
+        if rb_count > 400 and settings.physics_ncc_scale > 1.0:
+            _wrapped(pbox, context, f'检测到 {rb_count} 个刚体，建议切「0.8流畅」倍率加速构建与烘焙。', 'INFO', limit=3)
+        pbtn = pbox.row(align=True)
+        pbtn.scale_y = 1.25
+        pbtn.operator('zzz_toon.fast_build_physics', text='一键极速构建物理', icon='PHYSICS')

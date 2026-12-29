@@ -426,6 +426,15 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
         name='同步倍帧相机动作（含 1 帧硬切保护）', default=True,
         description='30->60fps 时一并处理绑定到相机/父级空物体的 VMD 动作，并保护 1 帧瞬间切镜不产生中间飞镜',
     )
+    physics_ncc_scale: FloatProperty(
+        name='非碰撞距离倍率',
+        default=1.5,
+        min=0.3,
+        max=2.0,
+        step=10,
+        precision=2,
+        description='MMD 刚体非碰撞约束检测距离倍率：普通模型建议 1.5（完整），超过 400 个刚体的超重模型建议 0.8（流畅构建与烘焙）',
+    )
 
 
 def populate(settings, plan):

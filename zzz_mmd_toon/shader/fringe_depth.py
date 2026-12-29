@@ -332,8 +332,9 @@ def update(scene, depsgraph=None, *, preview=False):
 
 
 def update_preview(scene, depsgraph=None):
-    """视口/时间轴预览回调：封顶光栅分辨率以加速多人舞蹈播放，F12 仍走全分辨率。"""
-    update(scene, depsgraph, preview=True)
+    """视口/时间轴预览回调：封顶光栅分辨率以加速多人舞蹈播放，渲染依赖图自动走全分辨率。"""
+    is_render = getattr(depsgraph, 'mode', None) == 'RENDER'
+    update(scene, depsgraph, preview=not is_render)
 
 
 def _update_one(scene, depsgraph, *, member=None, preview=False):

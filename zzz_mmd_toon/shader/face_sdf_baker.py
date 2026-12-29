@@ -59,6 +59,7 @@ class FaceGeometry:
     head_up: tuple[float, float, float] | None = None
     eye_points_world: np.ndarray | None = None
     mouth_points_world: np.ndarray | None = None
+    uv_layer_name: str = ''
 
 
 @dataclass
@@ -71,6 +72,7 @@ class AlignedFace:
     face_normals_local: np.ndarray # (T, 3) float64
     eye_points_proj: np.ndarray | None = None
     mouth_points_proj: np.ndarray | None = None
+    uv_transform: dict | None = None
 
 
 def clear_cache() -> None:
@@ -95,8 +97,24 @@ def _make_point(x: float, y: float, mode: str = 'AUTO', left=None, right=None) -
     }
 
 
+def _hash_aux_points(h, tag: bytes, pts: np.ndarray | None) -> None:
+    if pts is None:
+        h.update(tag + b'0')
+        return
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) == 0:
+        h.update(tag + b'0')
+        return
+    q = np.round(arr, 4).astype(np.float32)
+    order = np.lexsort((q[:, 2], q[:, 1], q[:, 0]))
+    q = np.ascontiguousarray(q[order])
+    h.update(tag + b'1')
+    h.update(q.shape[0].to_bytes(4, 'little', signed=False))
+    h.update(q.tobytes())
+
+
 def _geometry_digest(geom: FaceGeometry, resolution: int, smoothing: float | None, padding: int | None) -> tuple:
-    """对脸部顶点、拓扑与 UV 生成轻量稳定摘要，用作内存缓存键。"""
+    """对脸部顶点、拓扑、UV 及眼口辅助点生成轻量稳定摘要，用作内存缓存键。"""
     h = hashlib.blake2b(digest_size=16)
     v = np.ascontiguousarray(np.round(geom.verts_world, 4), dtype=np.float32)
     t = np.ascontiguousarray(geom.triangles, dtype=np.int32)
@@ -110,6 +128,8 @@ def _geometry_digest(geom: FaceGeometry, resolution: int, smoothing: float | Non
         h.update(np.round(np.asarray(geom.head_forward, dtype=np.float32), 3).tobytes())
     if geom.head_up is not None:
         h.update(np.round(np.asarray(geom.head_up, dtype=np.float32), 3).tobytes())
+    _hash_aux_points(h, b'E', geom.eye_points_world)
+    _hash_aux_points(h, b'M', geom.mouth_points_world)
     return (
         h.hexdigest(),
         int(resolution),
@@ -195,22 +215,15 @@ def extract_face_geometry_from_meshes(
 
     inferred_fwd = head_forward
     inferred_up = head_up
+    chosen_uv_name = ''
 
     for ob in objects:
+        if ob is None:
+            continue
         if getattr(ob, 'type', 'MESH') != 'MESH':
             continue
         mesh = getattr(ob, 'data', None)
         if mesh is None or not getattr(mesh, 'polygons', None):
-            continue
-        uv_layers = getattr(mesh, 'uv_layers', None)
-        if not uv_layers:
-            continue
-        uv_layer = uv_layers.get(uv_layer_name) if (uv_layer_name and hasattr(uv_layers, 'get')) else None
-        if uv_layer is None:
-            uv_layer = getattr(uv_layers, 'active', None)
-        if uv_layer is None and len(uv_layers) > 0:
-            uv_layer = uv_layers[0]
-        if uv_layer is None:
             continue
 
         mats = list(getattr(mesh, 'materials', ()) or ())
@@ -221,24 +234,10 @@ def extract_face_geometry_from_meshes(
                     continue
                 if m is face_material or (hasattr(m, 'as_pointer') and m.as_pointer() in ptrs):
                     wanted_slots.add(idx)
-            if not wanted_slots:
-                continue
         else:
             wanted_slots = None
 
-        if inferred_up is None:
-            f_hint, u_hint = _infer_armature_head_axes(ob)
-            if inferred_fwd is None and f_hint is not None:
-                inferred_fwd = f_hint
-            if u_hint is not None:
-                inferred_up = u_hint
-
-        mw = getattr(ob, 'matrix_world', None)
-        rot_m = mw.to_3x3() if mw is not None and hasattr(mw, 'to_3x3') else None
-        uv_data = uv_layer.data
-        mesh_verts = mesh.vertices
-
-        # 仅收集当前物体的辅助眼部/口腔材质槽 3D 顶点，用于闭眼/闭嘴地标精确定位
+        # 独立收集当前物体的辅助眼部/口腔材质槽 3D 顶点（分材质拆分后眼/口常位于无脸槽物体上）
         eye_slots = set()
         mouth_slots = set()
         for si, m in enumerate(mats):
@@ -250,9 +249,45 @@ def extract_face_geometry_from_meshes(
             elif any(k in low for k in _MOUTH_AUX_KW) and not any(k in low for k in _MOUTH_AUX_EXCLUDE):
                 mouth_slots.add(si)
 
-        v_map: dict[int, int] = {}
+        has_face = wanted_slots is None or bool(wanted_slots)
+        if not has_face and not eye_slots and not mouth_slots:
+            continue
+
+        mw = getattr(ob, 'matrix_world', None)
+        rot_m = mw.to_3x3() if mw is not None and hasattr(mw, 'to_3x3') else None
+        mesh_verts = mesh.vertices
+
         eye_vi: set[int] = set()
         mouth_vi: set[int] = set()
+
+        uv_data = None
+        if has_face:
+            uv_layers = getattr(mesh, 'uv_layers', None)
+            if uv_layers:
+                uv_layer = uv_layers.get(uv_layer_name) if (uv_layer_name and hasattr(uv_layers, 'get')) else None
+                if uv_layer is None:
+                    # 优先选用渲染活动层，避免编辑 UV 与最终渲染 UV 不一致导致遮罩错位
+                    try:
+                        uv_layer = next((u for u in uv_layers if getattr(u, 'active_render', False)), None)
+                    except TypeError:
+                        uv_layer = None
+                if uv_layer is None:
+                    uv_layer = getattr(uv_layers, 'active', None)
+                if uv_layer is None and len(uv_layers) > 0:
+                    uv_layer = uv_layers[0]
+                if uv_layer is not None:
+                    uv_data = uv_layer.data
+                    if not chosen_uv_name:
+                        chosen_uv_name = str(getattr(uv_layer, 'name', '') or '')
+
+        if uv_data is not None and inferred_up is None:
+            f_hint, u_hint = _infer_armature_head_axes(ob)
+            if inferred_fwd is None and f_hint is not None:
+                inferred_fwd = f_hint
+            if u_hint is not None:
+                inferred_up = u_hint
+
+        v_map: dict[int, int] = {}
 
         for poly in mesh.polygons:
             mi = getattr(poly, 'material_index', 0)
@@ -261,6 +296,8 @@ def extract_face_geometry_from_meshes(
                     eye_vi.update(poly.vertices)
                 elif mi in mouth_slots:
                     mouth_vi.update(poly.vertices)
+                continue
+            if uv_data is None:
                 continue
             v_idxs = list(poly.vertices)
             l_idxs = list(poly.loop_indices)
@@ -316,28 +353,49 @@ def extract_face_geometry_from_meshes(
         head_up=inferred_up,
         eye_points_world=np.asarray(eye_pts, dtype=np.float64) if len(eye_pts) >= 6 else None,
         mouth_points_world=np.asarray(mouth_pts, dtype=np.float64) if len(mouth_pts) >= 6 else None,
+        uv_layer_name=chosen_uv_name,
     )
 
 
-def _normalize_uvs_in_memory(uvs: np.ndarray) -> np.ndarray | None:
-    """在内存副本中将 UDIM 整数偏移归一到 [0, 1]，不修改源网格 UV；无有效 UV 跨度返回 None。"""
+def _normalize_uvs_with_transform(uvs: np.ndarray) -> tuple[np.ndarray, dict] | tuple[None, None]:
+    """在内存副本中将 UDIM 整数偏移归一到 [0, 1] 并返回精确采样变换；不修改源网格 UV。"""
     out = np.asarray(uvs, dtype=np.float64).copy()
     if out.ndim != 3 or out.shape[1:] != (3, 2) or len(out) == 0:
-        return None
+        return None, None
     if not np.isfinite(out).all():
-        return None
+        return None, None
     u_min, u_max = float(out[..., 0].min()), float(out[..., 0].max())
     v_min, v_max = float(out[..., 1].min()), float(out[..., 1].max())
     if (u_max - u_min) < 1e-4 or (v_max - v_min) < 1e-4:
-        return None
+        return None, None
+    offset_u = 0.0
+    offset_v = 0.0
+    wrap_u = False
+    wrap_v = False
     if u_min < -0.01 or u_max > 1.01:
-        out[..., 0] -= float(math.floor(u_min))
+        offset_u = float(math.floor(u_min))
+        out[..., 0] -= offset_u
     if v_min < -0.01 or v_max > 1.01:
-        out[..., 1] -= float(math.floor(v_min))
+        offset_v = float(math.floor(v_min))
+        out[..., 1] -= offset_v
     if float(out[..., 0].min()) < -0.01 or float(out[..., 0].max()) > 1.01:
         out[..., 0] = np.mod(out[..., 0], 1.0)
+        wrap_u = True
     if float(out[..., 1].min()) < -0.01 or float(out[..., 1].max()) > 1.01:
         out[..., 1] = np.mod(out[..., 1], 1.0)
+        wrap_v = True
+    transform = {
+        'offset_u': offset_u,
+        'offset_v': offset_v,
+        'wrap_u': wrap_u,
+        'wrap_v': wrap_v,
+    }
+    return out, transform
+
+
+def _normalize_uvs_in_memory(uvs: np.ndarray) -> np.ndarray | None:
+    """兼容旧调用：仅返回归一到 [0, 1] 的 UV 数组。"""
+    out, _ = _normalize_uvs_with_transform(uvs)
     return out
 
 
@@ -356,7 +414,7 @@ def align_face_geometry(geom: FaceGeometry) -> AlignedFace | None:
     if int(tris.min()) < 0 or int(tris.max()) >= len(verts):
         return None
 
-    uvs = _normalize_uvs_in_memory(geom.uvs)
+    uvs, uv_transform = _normalize_uvs_with_transform(geom.uvs)
     if uvs is None or len(uvs) != len(tris):
         return None
 
@@ -475,6 +533,7 @@ def align_face_geometry(geom: FaceGeometry) -> AlignedFace | None:
         face_normals_local=fn_local,
         eye_points_proj=_proj_aux(geom.eye_points_world),
         mouth_points_proj=_proj_aux(geom.mouth_points_world),
+        uv_transform=uv_transform,
     )
 
 
@@ -1526,6 +1585,8 @@ def bake_face_sdf_from_geometry(
         arr_cached, meta_cached = _BAKE_CACHE[cache_key]
         _BAKE_CACHE.move_to_end(cache_key)
         meta_out = dict(meta_cached)
+        # 像素只依赖坐标，材质绑定的 UV 层名则属于本次网格。
+        meta_out['uv_layer_name'] = str(geom.uv_layer_name or '')
         meta_out['cache_hit'] = True
         meta_out['elapsed_ms'] = round((time.perf_counter() - t0) * 1000.0, 2)
         return arr_cached, meta_out
@@ -1573,6 +1634,8 @@ def bake_face_sdf_from_geometry(
         'alignment': aligned.alignment,
         'landmarks': landmarks,
         'sweep_meta': sweep_meta,
+        'uv_transform': dict(aligned.uv_transform or {'offset_u': 0.0, 'offset_v': 0.0, 'wrap_u': False, 'wrap_v': False}),
+        'uv_layer_name': str(geom.uv_layer_name or ''),
     }
     if use_cache:
         _BAKE_CACHE[cache_key] = (rgba, meta)

@@ -485,6 +485,11 @@ class FaceSdfBakerCoreTests(unittest.TestCase):
         self.assertFalse(res1[1]['cache_hit'])
         self.assertTrue(res2[1]['cache_hit'])
         self.assertTrue(np.array_equal(res1[0], res2[0]))
+        # 同一套坐标改名时，缓存的像素仍可复用，材质必须绑定当前层名。
+        geom.uv_layer_name = 'FaceUV.002'
+        _, meta = face_sdf_baker.bake_face_sdf_from_geometry(geom, resolution=256, use_cache=True)
+        self.assertTrue(meta['cache_hit'])
+        self.assertEqual(meta['uv_layer_name'], 'FaceUV.002')
 
     def test_degenerate_meshes_safe_fallback_none(self):
         """验证退化网格（点数过少/共线/常量 UV/含 NaN/None）均安全返回 None。"""

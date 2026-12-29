@@ -31,13 +31,18 @@ def current():
 
 def rules(old, new):
     o, n = '.'.join(map(str, old)), '.'.join(map(str, new))
-    ot, nt = '(%d, %d, %d)' % old, '(%d, %d, %d)' % new
-    t = 'tests/blender/blender_zip_install.py'
+    from build_release import manifest_version
+    ot, nt = str(old), str(new)
     return [
-        ('zzz_mmd_toon/__init__.py', r"'version': \(%d, %d, %d\)," % old, "'version': %s," % nt, 1),
-        ('zzz_mmd_toon/blender_manifest.toml', r'^version = "%s"' % re.escape(o), 'version = "%s"' % n, 1),
+        ('zzz_mmd_toon/__init__.py', r"'version': %s," % re.escape(ot), "'version': %s," % nt, 1),
+        ('zzz_mmd_toon/blender_manifest.toml', r'^version = "%s"' % re.escape(manifest_version(old)),
+         'version = "%s"' % manifest_version(new), 1),
         ('zzz_mmd_toon/workflow.py', r"^VERSION = '%s'" % re.escape(o), "VERSION = '%s'" % n, 1),
+        ('zzz_mmd_toon/workflow_helpers.py', r"^VERSION = '%s'" % re.escape(o), "VERSION = '%s'" % n, 1),
+        ('zzz_mmd_toon/core/characters.py', r"^(_RUN_VERSIONS = frozenset\(\{.*'%s')\}\)" % re.escape(o),
+         r"\1, '%s'})" % n, 1),
         ('README.md', r'当前版本 \*\*%s\*\*' % re.escape(o), '当前版本 **%s**' % n, 1),
+        ('docs/README.en.md', r'　v%s　' % re.escape(o), '　v%s　' % n, 1),
         ('docs/CONTRACT.md', r'\A# v%s ' % re.escape(o), '# v%s ' % n, 1),
         # docs/快速开始.md 没有版本行，跳过（曾因缺这一行让 bump 整体失败）
         ('tests/unit/test_v08_npr53_backend.py', r"bl_info\['version'\], %s\)" % re.escape(ot),
@@ -45,8 +50,6 @@ def rules(old, new):
         ('tests/unit/test_v08_npr53_backend.py', r"self\.assertEqual\(wf_ver, '%s'\)" % re.escape(o),
          "self.assertEqual(wf_ver, '%s')" % n, 1),
         ('zzz_mmd_toon/README.md', r'\A# 仿ZZZ渲染 · MMD %s' % re.escape(o), '# 仿ZZZ渲染 · MMD %s' % n, 1),
-        (t, r'installed addon %s must' % re.escape(o), 'installed addon %s must' % n, 1),
-        (t, r"== workflow\.VERSION == '%s'" % re.escape(o), "== workflow.VERSION == '%s'" % n, 1),
     ]
 
 
@@ -58,8 +61,8 @@ def read(rel):
 def bump(version):
     new = tuple(int(x) for x in version.split('.'))
     old = current()
-    if len(new) != 3 or new <= old:
-        raise SystemExit('new version must be X.Y.Z and greater than current %s' % '.'.join(map(str, old)))
+    if len(new) not in (3, 4) or min(new) < 0 or new <= old or (len(new) == 4 and not new[-1]):
+        raise SystemExit('new version must be X.Y.Z or X.Y.Z.N and greater than current %s' % '.'.join(map(str, old)))
     texts = {}
     for rel, pattern, repl, count in rules(old, new):
         text = texts.get(rel) or read(rel)

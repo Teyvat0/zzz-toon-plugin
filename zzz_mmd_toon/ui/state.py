@@ -34,8 +34,8 @@ PRESET_ITEMS = [(x, label, '') for x, label in (
     ('weapon', '武器（高对比金属）'), ('hair', '头发（发丝高光）'),
     ('emissive', '自发光（Bloom）'), ('fx', '特效 / 粒子（加色/透明）'))]
 FACE_SHADE_ITEMS = [
-    ('AUTO', '自动（绝区零对称 UV 优先数学 SDF）', '若脸部 UV 以 0.5 中轴对称则自动生成自适应 SDF；否则用 3D 椭球平滑法线'),
-    ('SDF_AUTO', '强制自适应数学 SDF', '基于当前模型鼻尖/UV 锚点生成 512×512 纯数学 Face SDF'),
+    ('AUTO', '自动（3D 脸部 SDF 烘焙优先）', '有效脸部几何优先烘焙 16-bit 双通道 3D SDF；几何退化时，对称 UV 回退纯数学 SDF，否则用 3D 椭球平滑法线'),
+    ('SDF_AUTO', '强制自动脸部 SDF', '优先烘焙 16-bit 双通道 3D SDF，无有效几何时回退 512×512 纯数学 UV 锚点 SDF'),
     ('ELLIPSOID_3D', '3D 头部椭球平滑法线', 'UV 无关平滑脸部阴影，适配原神/星铁/鸣潮/非对称 UV 模型'),
     ('CUSTOM_SDF', '自定义外部 SDF 贴图', '手动指定 FaceLightmap（Non-Color）贴图文件'),
 ]
@@ -251,18 +251,19 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     bloom_mode: EnumProperty(
         name='Bloom 模式',
         items=[
-            ('1', '游戏 4 层宽核（推荐）', '低阈值四级递进宽核柔光（接近绝区零实机空气泛光）'),
-            ('0', '经典 3 级金字塔', '紧凑三级光晕，保留旧版观感'),
+            ('1', '游戏 4 层宽核（推荐）', '低阈值四级递进宽核柔光（接近绝区零实机空气泛光）', '', 1),
+            ('0', '经典 3 级金字塔', '紧凑三级光晕，保留旧版观感', '', 0),
         ],
+        default='1',
         get=live_tune._get_bloom_mode, set=live_tune._set_bloom_mode,
         description='选择游戏实机风格的 4 层宽核泛光或经典 3 级紧凑光晕',
     )
-    bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=0.55,
+    bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=0.58,
                                    get=live_tune._get_bloom_threshold, set=live_tune._set_bloom_threshold,
-                                   description='触发 Bloom 泛光的最低线性亮度门槛：0.55 让白衣/发丝/边缘光自然泛光，调高(如 1.0)只对自发光生效')
-    bloom_intensity: FloatProperty(name='Bloom 强度', min=0.0, max=3.0, soft_max=1.5, default=0.55,
+                                   description='触发 Bloom 泛光的最低线性亮度门槛：默认 0.58 让白衣/发丝/边缘光自然泛光，调高(如 1.0)只对自发光生效')
+    bloom_intensity: FloatProperty(name='Bloom 强度', min=0.0, max=3.0, soft_max=1.5, default=0.72,
                                    get=live_tune._get_bloom_intensity, set=live_tune._set_bloom_intensity,
-                                   description='Bloom 光晕叠加浓度：0=无光晕，默认 0.55 通透柔和，建议范围 0.30~1.00')
+                                   description='Bloom 光晕叠加浓度：0=无光晕，默认 0.72 通透柔和，建议范围 0.30~1.00')
     bloom_radius: FloatProperty(name='光晕扩散半径', min=0.25, max=2.5, soft_min=0.5, soft_max=1.8, default=1.0,
                                 get=live_tune._get_bloom_radius, set=live_tune._set_bloom_radius,
                                 description='按画面高度归一化统一缩放 Bloom 各级光晕半径（1080p 与 4K 比例一致）')

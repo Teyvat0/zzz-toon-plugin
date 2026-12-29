@@ -15,7 +15,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import compositor_post, renderer, renderer_rim, stage, stage_presets
 from .shader import fringe_depth, hair_shadow, materials, outline_geometry, viewport_preview
 
-VERSION = '0.9.4'
+VERSION = '0.9.4.1'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -484,7 +484,7 @@ def _save_new(path):
 
 def _existing(context, root, resource_dir, outline_scale, *, mode=None):
     data = json.loads(root['zzz_run'])
-    if (data.get('version') not in {VERSION, '0.8.40', '0.8.39', '0.8.29'} or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
+    if (data.get('version') not in (characters.SUPPORTED_RUN_VERSIONS | {VERSION}) or data.get('mesh_guard_schema') != validation.MESH_GUARD_SCHEMA
             or data.get('render_policy') != game_bridge.RENDER_POLICY):
         raise RuntimeError('这是旧版配置或旧守卫格式；请在原文件回退点/原PMX上使用新版，不能转换或重设旧基线')
     existing_mode = data.get('mode', 'GAME_JSON')
@@ -640,6 +640,8 @@ def _inherit_source_vmd_camera_and_range(source_scene, target_scene):
     if source_scene is None or target_scene is None or source_scene == target_scene:
         return None
     linked_cam = None
+    candidates = []
+    active_cam = getattr(source_scene, 'camera', None)
     for ob in source_scene.objects:
         if getattr(ob, 'mmd_type', None) != 'CAMERA':
             continue
@@ -653,12 +655,19 @@ def _inherit_source_vmd_camera_and_range(source_scene, target_scene):
         while cur is not None and cur not in chain:
             chain.append(cur)
             cur = cur.parent
+        candidates.append((cam_child, chain))
+    if candidates:
+        chosen = None
+        if active_cam is not None:
+            chosen = next((item for item in candidates if active_cam in item[1]), None)
+        if chosen is None:
+            chosen = candidates[0]
+        cam_child, chain = chosen
         for item in reversed(chain):
             if item.name not in target_scene.objects:
                 target_scene.collection.objects.link(item)
         target_scene.camera = cam_child
         linked_cam = cam_child.name
-        break
     if linked_cam is not None or (
         (source_scene.frame_start != 1 or source_scene.frame_end != 250)
         and any(_has_id_animation(o) for o in source_scene.objects)

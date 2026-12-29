@@ -160,12 +160,19 @@ class TestAuditFixes090(unittest.TestCase):
                 self.rigidbody_world = None
 
         source_scene = FakeScene()
+        source_scene.name = 'SourceScene'
+        unrelated_scene = FakeScene()
+        unrelated_scene.name = 'UnrelatedScene'
         render_scene = FakeScene()
+        render_scene.name = 'RenderScene'
         render_scene['zzz_run'] = json.dumps({'owner': 'a' * 32})
+        render_scene['zzz_source_scenes'] = json.dumps(['SourceScene'])
         other_render_scene = FakeScene()
+        other_render_scene.name = 'OtherRenderScene'
         other_render_scene['zzz_run'] = json.dumps({'owner': 'b' * 32})
 
         self.assertFalse(motion_60fps._is_conflicting_scene(render_scene, source_scene))
+        self.assertTrue(motion_60fps._is_conflicting_scene(render_scene, unrelated_scene))
         self.assertTrue(motion_60fps._is_conflicting_scene(render_scene, other_render_scene))
         self.assertTrue(motion_60fps._is_conflicting_scene(source_scene, FakeScene()))
 

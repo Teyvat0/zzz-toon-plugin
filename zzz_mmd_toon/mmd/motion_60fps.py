@@ -462,9 +462,49 @@ def _is_render_scene(scene):
     return bool(scene.get('zzz_run') or characters.REGISTRY in scene)
 
 
+def _scene_source_names(scene):
+    names = set()
+    raw = scene.get('zzz_source_scenes')
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                names.update(str(item) for item in parsed if item)
+        except (ValueError, TypeError):
+            pass
+    for obj in getattr(scene, 'objects', ()) or ():
+        src = obj.get('zzz_source_scene') if hasattr(obj, 'get') else None
+        if isinstance(src, str) and src:
+            names.add(src)
+    return names
+
+
+def _scene_checkpoints(scene):
+    cps = set()
+    cp = scene.get('zzz_checkpoint')
+    if isinstance(cp, str) and cp:
+        cps.add(cp)
+    for obj in getattr(scene, 'objects', ()) or ():
+        ocp = obj.get('zzz_checkpoint') if hasattr(obj, 'get') else None
+        if isinstance(ocp, str) and ocp:
+            cps.add(ocp)
+    return cps
+
+
 def _is_conflicting_scene(scene, other):
-    """A configured render scene may share the rig with its native source scene."""
-    return not (_is_render_scene(scene) and not (_is_render_scene(other) or other.get(BATCH)))
+    """A configured render scene may share the rig only with its confirmed native source scene."""
+    if not _is_render_scene(scene) or _is_render_scene(other) or other.get(BATCH):
+        return True
+    names = _scene_source_names(scene)
+    if names:
+        return getattr(other, 'name', '') not in names
+    # 旧档只接受唯一匹配的原生场景，关联副本也会继承准备状态和回退点。
+    other_cp = other.get('zzz_checkpoint')
+    if not isinstance(other_cp, str) or not other_cp or other_cp not in _scene_checkpoints(scene):
+        return True
+    return any(_id_key(candidate) != _id_key(other) and not _is_render_scene(candidate)
+               and candidate.get('zzz_checkpoint') == other_cp
+               for candidate in getattr(getattr(bpy, 'data', None), 'scenes', ()))
 
 
 _ACTION_PROPS = (ACTION_TOKEN, SCALED_FLAG, PIVOT_PROP, HARDCUT_PROP)
@@ -546,7 +586,20 @@ def scale_scene_to_60fps(context, *, include_camera=True, pivot=None):
     items = _scene_actions(scene, include_camera)
     if pairs:
         items = [row for row in items if not row['action'].get(SCALED_FLAG) and not row['action'].get(ACTION_TOKEN)]
-    else:
+    if previous is not None:
+        if items:
+            # 已有倍帧批次时，新增动作必须仍处于标准 30fps 或既有 60fps 时基下
+            if baseline[0] != 30 or not math.isclose(baseline[1], 1., abs_tol=1e-6):
+                raise RuntimeError(
+                    '既有倍帧批次基准不是标准 30fps（%s fps / fps_base=%.4g），无法继续增量倍帧'
+                    % (baseline[0], float(baseline[1]))
+                )
+            if time[0] not in (30, 60) or not math.isclose(time[1], 1., abs_tol=1e-6):
+                raise RuntimeError(
+                    '增量倍帧只接受标准 30fps 或既有 60fps 时基（当前为 %s fps / fps_base=%.4g）；请先改回 30fps 或 60fps 后再倍帧'
+                    % (time[0], float(time[1]))
+                )
+    if not pairs:
         preset_only = previous is None and baseline[0] == 60 and scene.get('zzz_render_preset') == 'DANCE_60FPS'
         if preset_only:
             baseline[0] = 30

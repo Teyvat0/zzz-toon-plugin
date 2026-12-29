@@ -155,7 +155,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
             second_uv = ''
             if special == 'CLOTH_BACK':
                 mesh_parts = [ob for ob in parts.values() if ob.get('zzz_source_slot') == row['slot']]
-                second_uv, uv_reason = special_surfaces.resolve_backface_uv(mesh_parts, row['slot'])
+                second_uv, uv_reason = special_surfaces.resolve_backface_uv(mesh_parts, row['slot'], material=source)
                 if not second_uv:
                     info.setdefault('limits', []).append(f'织物背面 UV 回退主 UV（{uv_reason}）')
             if special == 'GLASS' and (not is_transparent(row) or info.get('additive')):

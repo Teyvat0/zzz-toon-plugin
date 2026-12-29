@@ -766,6 +766,7 @@ def build_material(
             sdf_img = None
             sdf_is_dual = False
             sdf_baked_dual = False
+            baked_meta = None
             if req_mode == 'CUSTOM_SDF' and not custom_sdf_path:
                 raise ValueError('已选择「自定义外部 SDF」但未指定贴图路径，请先选择 SDF 贴图文件或切换为自动模式')
             if use_custom and custom_sdf_path:
@@ -829,7 +830,47 @@ def build_material(
                 n_sdf.image = sdf_img
                 n_sdf.extension = 'EXTEND'
                 n_sdf.location = (-1050, 120)
-                tree.links.new(uv.outputs['UV'], n_sdf.inputs['Vector'])
+                if sdf_baked_dual:
+                    uv_tf = (baked_meta or {}).get('uv_transform') or {}
+                    baked_uv_layer = str((baked_meta or {}).get('uv_layer_name') or '')
+                    sdf_uv = tree.nodes.new('ShaderNodeUVMap')
+                    sdf_uv.name = 'PMX_FaceSDF_UV'
+                    sdf_uv.uv_map = baked_uv_layer
+                    sdf_uv.location = (-1600, 120)
+                    sdf_vec = sdf_uv.outputs['UV']
+                    du = float(uv_tf.get('offset_u', 0.0) or 0.0)
+                    dv = float(uv_tf.get('offset_v', 0.0) or 0.0)
+                    if abs(du) > 1e-6 or abs(dv) > 1e-6:
+                        shift = tree.nodes.new('ShaderNodeVectorMath')
+                        shift.name = 'PMX_FaceSDF_UVShift'
+                        shift.operation = 'SUBTRACT'
+                        shift.location = (-1420, 120)
+                        shift.inputs[1].default_value = (du, dv, 0.0)
+                        tree.links.new(sdf_vec, shift.inputs[0])
+                        sdf_vec = shift.outputs['Vector']
+                    wrap_u = bool(uv_tf.get('wrap_u', False))
+                    wrap_v = bool(uv_tf.get('wrap_v', False))
+                    if wrap_u or wrap_v:
+                        sep = tree.nodes.new('ShaderNodeSeparateXYZ')
+                        sep.name = 'PMX_FaceSDF_UVSep'
+                        sep.location = (-1290, 120)
+                        tree.links.new(sdf_vec, sep.inputs['Vector'])
+                        cmb = tree.nodes.new('ShaderNodeCombineXYZ')
+                        cmb.name = 'PMX_FaceSDF_UVWrap'
+                        cmb.location = (-1160, 120)
+                        for axis, need_wrap in (('X', wrap_u), ('Y', wrap_v)):
+                            if need_wrap:
+                                fr = tree.nodes.new('ShaderNodeMath')
+                                fr.operation = 'FRACT'
+                                fr.location = (-1220, 180 if axis == 'X' else 60)
+                                tree.links.new(sep.outputs[axis], fr.inputs[0])
+                                tree.links.new(fr.outputs['Value'], cmb.inputs[axis])
+                            else:
+                                tree.links.new(sep.outputs[axis], cmb.inputs[axis])
+                        sdf_vec = cmb.outputs['Vector']
+                    tree.links.new(sdf_vec, n_sdf.inputs['Vector'])
+                else:
+                    tree.links.new(uv.outputs['UV'], n_sdf.inputs['Vector'])
 
                 if sdf_is_dual:
                     # 双通道 16-bit SDF：单次采样原 UV，R->Face SDF, G->Face SDF Mirror, A->Face Mask

@@ -18,7 +18,7 @@ MIRROR_PACKAGES_API = f'https://data.jsdelivr.com/v1/packages/gh/{REPO}'
 REQUEST_TIMEOUT = 4.0
 STARTUP_DELAY = 1.5
 
-_SEMVER_RE = re.compile(r'^[vV]?(\d+)\.(\d+)\.(\d+)$')
+_SEMVER_RE = re.compile(r'^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$')
 _ALLOWED_URL_PREFIX = f'https://github.com/{REPO}/releases'
 
 _lock = threading.Lock()
@@ -37,13 +37,13 @@ _state = {
 
 
 def parse_stable_version(text):
-    """Parse a stable 'vX.Y.Z' or 'X.Y.Z' tag; ignore prerelease tags."""
+    """接受三段正式版本和四段热修版本，忽略预发布标签。"""
     if not isinstance(text, str):
         return None
     match = _SEMVER_RE.fullmatch(text.strip())
     if not match:
         return None
-    return tuple(int(part) for part in match.groups())
+    return tuple(int(part) for part in match.groups() if part is not None)
 
 
 def format_version(version):
@@ -84,7 +84,11 @@ def _manifest_version():
         data = tomllib.loads(manifest.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    _MANIFEST_VER_CACHE = parse_stable_version(data.get('version'))
+    # Blender 扩展清单只允许三段主版本，第四段用 +N 表示。
+    version = data.get('version')
+    if isinstance(version, str):
+        version = re.sub(r'\+(\d+)$', r'.\1', version)
+    _MANIFEST_VER_CACHE = parse_stable_version(version)
     return _MANIFEST_VER_CACHE
 
 
@@ -92,7 +96,7 @@ def current_version():
     pkg = _addon_package()
     info = getattr(sys.modules.get(pkg), 'bl_info', None) or {}
     version = info.get('version')
-    if isinstance(version, (tuple, list)) and len(version) == 3:
+    if isinstance(version, (tuple, list)) and len(version) in (3, 4):
         return tuple(int(x) for x in version)
     manifest_ver = _manifest_version()
     if manifest_ver is not None:

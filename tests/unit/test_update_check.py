@@ -33,6 +33,17 @@ class TestUpdateCheck(unittest.TestCase):
             'https://github.com/Teyvat0/zzz-toon-plugin/releases/latest',
         )
 
+    def test_hotfix_version(self):
+        def fetch(*_args):
+            return {'tag_name': 'v0.9.4.1'}
+
+        self.assertEqual(update_check.parse_stable_version('v0.9.4.1'), (0, 9, 4, 1))
+        self.assertIsNone(update_check.parse_stable_version('v0.9.4.1-rc1'))
+        self.assertEqual(update_check.check_latest((0, 9, 4), fetcher=fetch)['status'], 'update_available')
+        self.assertEqual(update_check.check_latest((0, 9, 4, 1), fetcher=fetch)['status'], 'up_to_date')
+        self.assertEqual(update_check.check_latest((0, 9, 5), fetcher=fetch)['status'], 'up_to_date')
+        self.assertEqual(update_check.current_version(), update_check._manifest_version())
+
     def test_github_primary_update_available_without_calling_mirror(self):
         called = []
 

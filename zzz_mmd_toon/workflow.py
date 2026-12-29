@@ -59,7 +59,7 @@ from .workflow_members import (
     upgrade_character_scene,
 )
 
-VERSION = '0.9.4'
+VERSION = '0.9.4.1'
 
 
 def scan(context, resource_dir='', *, mode='GAME_JSON', force=False, use_shared_mapping=True):
@@ -394,6 +394,18 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                 data['member_collection'] = container.name
                 root['zzz_member_collection'] = container
             root['zzz_run'] = json.dumps(data, ensure_ascii=False)
+            if source_scene is not None and source_scene != scene:
+                root['zzz_source_scene'] = source_scene.name
+                try:
+                    raw_sources = scene.get('zzz_source_scenes')
+                    known_sources = json.loads(raw_sources) if isinstance(raw_sources, str) else []
+                    if not isinstance(known_sources, list):
+                        known_sources = []
+                except (ValueError, TypeError):
+                    known_sources = []
+                if source_scene.name not in known_sources:
+                    known_sources.append(source_scene.name)
+                scene['zzz_source_scenes'] = json.dumps(known_sources, ensure_ascii=False)
             if joining:
                 scene['zzz_compositor_digest'] = data['compositor']
                 _set_checkpoint(context, root, cp['path'], scene=scene)

@@ -400,15 +400,16 @@ def _set_lut_contrast(self, value):
 def _get_bloom_mode(self):
     node = _comp_node(_owner_scene(self), 'ZZZ_MultiBloom')
     if node is None or 'Mode' not in node.inputs:
-        return '1'
-    return '1' if float(node.inputs['Mode'].default_value) > 0.5 else '0'
+        return 1
+    return 1 if float(node.inputs['Mode'].default_value) > 0.5 else 0
 
 
 def _set_bloom_mode(self, value):
     scene = _owner_scene(self)
     node = _comp_node(scene, 'ZZZ_MultiBloom')
     if node is not None and 'Mode' in node.inputs:
-        node.inputs['Mode'].default_value = 1.0 if str(value) == '1' else 0.0
+        is_game = int(value) == 1 if isinstance(value, (int, float)) else str(value) == '1'
+        node.inputs['Mode'].default_value = 1.0 if is_game else 0.0
         _tag_compositor(scene)
 
 

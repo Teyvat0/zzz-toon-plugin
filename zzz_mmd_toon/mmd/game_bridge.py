@@ -51,10 +51,16 @@ def _copy_graph(material, owner, *, destination=None, prefix=''):
             continue
         clone = tree.nodes.new(node.bl_idname)
         clone.name, clone.label, clone.location = prefix + node.name, node.label, node.location
-        for prop in ('operation', 'blend_type', 'aov_name', 'attribute_name', 'attribute_type', 'uv_map',
-                     'interpolation', 'extension', 'projection', 'data_type', 'use_clamp', 'mute'):
-            if hasattr(node, prop):
-                setattr(clone, prop, getattr(node, prop))
+        for prop in ('data_type', 'voronoi_dimensions', 'noise_dimensions', 'feature', 'distance',
+                     'noise_type', 'operation', 'blend_type', 'interpolation_type', 'factor_mode',
+                     'vector_type', 'clamp', 'clamp_factor', 'clamp_result', 'use_clamp', 'normalize',
+                     'aov_name', 'attribute_name', 'attribute_type', 'uv_map',
+                     'interpolation', 'extension', 'projection', 'mute'):
+            if hasattr(node, prop) and hasattr(clone, prop):
+                try:
+                    setattr(clone, prop, getattr(node, prop))
+                except (AttributeError, TypeError, ValueError):
+                    pass
         if node.type == 'GROUP':
             clone.node_tree = node.node_tree
         if getattr(node, 'image', None):

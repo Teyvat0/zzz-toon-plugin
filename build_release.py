@@ -27,6 +27,14 @@ def _source_version():
     raise RuntimeError('bl_info missing in zzz_mmd_toon/__init__.py')
 
 
+def manifest_version(version):
+    """Blender 清单要求 SemVer，第四段热修号使用数字构建标识。"""
+    if len(version) not in (3, 4):
+        raise ValueError('Expected X.Y.Z or X.Y.Z.N')
+    base = '.'.join(map(str, version[:3]))
+    return base if len(version) == 3 else f'{base}+{version[3]}'
+
+
 VERSION = _source_version()
 MODULES = (
     '__init__',
@@ -126,7 +134,7 @@ BUILTIN_ASSETS = (
     'assets/matcap/Eff_MatCap_091.png',
     'assets/matcap/Eff_Matcap_047.png',
     'assets/matcap/Eff_MatCap_027.png',
-    'assets/matcap/Eff_MatCap_092.png',
+    'assets/matcap/Eff_Matcap_092.png',
     'assets/matcap/Eff_Matcap_Evelyn_WhiskeyGlass_1.png',
     'assets/matcap/Eff_Matcap_Socks.png',
     'assets/matcap/Eff_MatCap_025.png',
@@ -279,11 +287,12 @@ def checked_sources():
         return values[0]
 
     version_str = '.'.join(map(str, VERSION))
-    if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or assignment(trees['workflow'], 'VERSION') != version_str:
+    if assignment(trees['__init__'], 'bl_info')['version'] != VERSION or any(
+            assignment(trees[module], 'VERSION') != version_str for module in ('workflow', 'workflow_helpers')):
         raise RuntimeError('Release version disagrees with runtime')
     import tomllib
     manifest_data = tomllib.loads((SOURCE / 'blender_manifest.toml').read_text(encoding='utf-8'))
-    if manifest_data.get('version') != version_str:
+    if manifest_data.get('version') != manifest_version(VERSION):
         raise RuntimeError('blender_manifest.toml version disagrees with bl_info: ' + str(manifest_data.get('version')))
     policy = assignment(trees['core/constants'], 'RENDER_POLICY')
     if policy != 'mmd-npr53.v1':

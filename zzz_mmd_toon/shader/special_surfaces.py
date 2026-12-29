@@ -5,8 +5,29 @@ from .toon_lib import G
 from ..core.constants import SPECIAL_SURFACE_OPTIONS as OPTIONS
 
 
-def _validate_uv_array(uv, uv0=None):
-    """校验单槽 UV 数组是否为有效的 [0, 1] 纹理坐标（排除 NaN、全 0/角落退化、法线编码和主 UV 重复）。"""
+def _polygon_uv_areas(arr, poly_sizes):
+    import numpy as np
+
+    areas = []
+    pos = 0
+    for count in poly_sizes:
+        if count < 3 or pos + count > len(arr):
+            pos += max(0, count)
+            continue
+        poly = arr[pos:pos + count]
+        pos += count
+        p0 = poly[0]
+        total = 0.0
+        for k in range(1, count - 1):
+            e1 = poly[k] - p0
+            e2 = poly[k + 1] - p0
+            total += 0.5 * abs(float(e1[0] * e2[1] - e1[1] * e2[0]))
+        areas.append(total)
+    return areas
+
+
+def _validate_uv_array(uv, uv0=None, poly_sizes=None):
+    """校验单槽 UV 数组是否为有效的 [0, 1] 纹理坐标（排除 NaN、零面积/单点折叠、法线编码和主 UV 重复）。"""
     import numpy as np
 
     if uv is None or len(uv) == 0:
@@ -17,12 +38,22 @@ def _validate_uv_array(uv, uv0=None):
     in01 = float(((arr >= -0.02) & (arr <= 1.02)).all(axis=1).mean())
     if in01 < 0.98:
         return False, 'out-of-range'
-    at_corner = float((
-        ((np.abs(arr[:, 0]) < 1e-3) | (np.abs(arr[:, 0] - 1.0) < 1e-3))
-        & ((np.abs(arr[:, 1]) < 1e-3) | (np.abs(arr[:, 1] - 1.0) < 1e-3))
-    ).mean())
-    if at_corner > 0.15:
-        return False, 'corner-degenerate'
+    span = np.ptp(arr, axis=0)
+    if float(span[0]) < 1e-4 or float(span[1]) < 1e-4:
+        at_corner = float((
+            ((np.abs(arr[:, 0]) < 1e-3) | (np.abs(arr[:, 0] - 1.0) < 1e-3))
+            & ((np.abs(arr[:, 1]) < 1e-3) | (np.abs(arr[:, 1] - 1.0) < 1e-3))
+        ).mean())
+        return False, ('corner-degenerate' if at_corner > 0.85 else 'zero-area')
+    if poly_sizes:
+        areas = _polygon_uv_areas(arr, poly_sizes)
+        if not areas:
+            return False, 'empty'
+        valid_ratio = sum(1 for a in areas if a > 1e-7) / float(len(areas))
+        if sum(areas) < 1e-5 or valid_ratio < 0.5:
+            return False, 'zero-area'
+    elif float(span[0]) * float(span[1]) < 1e-5:
+        return False, 'zero-area'
     if uv0 is not None:
         base = np.asarray(uv0, dtype=np.float32).reshape(-1, 2)
         if base.shape == arr.shape and np.allclose(arr, base, atol=1e-4, rtol=0.0):
@@ -30,21 +61,53 @@ def _validate_uv_array(uv, uv0=None):
     return True, 'ok'
 
 
-def _extract_slot_uv(mesh, slot_idx, layer_name):
+def _resolve_local_slot_indices(mesh, slot_idx, material=None):
+    """解析材质在当前网格（含按材质拆分后的单槽分部）中的真实局部槽索引。"""
+    mats = list(getattr(mesh, 'materials', ()) or ())
+    if material is not None and mats:
+        mat_ptr = material.as_pointer() if hasattr(material, 'as_pointer') else None
+        matched = {
+            idx for idx, m in enumerate(mats)
+            if m is not None and (m is material or (mat_ptr is not None and hasattr(m, 'as_pointer') and m.as_pointer() == mat_ptr))
+        }
+        if matched:
+            return matched
+    if getattr(mesh, 'polygons', None):
+        used = {int(p.material_index) for p in mesh.polygons}
+        if int(slot_idx) in used:
+            return {int(slot_idx)}
+        if len(used) == 1 and len(mats) == 1:
+            return used
+    return {int(slot_idx)}
+
+
+def _extract_slot_uv_with_polys(mesh, slot_indices, layer_name):
     import numpy as np
 
     ul = mesh.uv_layers.get(layer_name)
     if ul is None or len(mesh.loops) == 0 or len(mesh.polygons) == 0:
-        return None
-    loop_ids = [li for p in mesh.polygons if p.material_index == slot_idx for li in p.loop_indices]
+        return None, None
+    targets = {slot_indices} if isinstance(slot_indices, int) else set(slot_indices)
+    loop_ids = []
+    poly_sizes = []
+    for p in mesh.polygons:
+        if p.material_index in targets:
+            ids = list(p.loop_indices)
+            loop_ids.extend(ids)
+            poly_sizes.append(len(ids))
     if not loop_ids:
-        return None
+        return None, None
     buf = np.empty(len(mesh.loops) * 2, dtype=np.float32)
     ul.data.foreach_get('uv', buf)
-    return buf.reshape(-1, 2)[np.asarray(loop_ids, dtype=np.int32)]
+    return buf.reshape(-1, 2)[np.asarray(loop_ids, dtype=np.int32)], poly_sizes
 
 
-def resolve_backface_uv(mesh_parts, slot_idx):
+def _extract_slot_uv(mesh, slot_idx, layer_name):
+    uv, _ = _extract_slot_uv_with_polys(mesh, slot_idx, layer_name)
+    return uv
+
+
+def resolve_backface_uv(mesh_parts, slot_idx, *, material=None):
     """逐槽统计校验织物背面 UV 层名（防采样空 UV / AddUV / 法线编码变成灰白脏块）。
 
     返回 `(layer_name, reason)`；验证失败时返回 `('', reason)` 供调用方安全回退主 UV。
@@ -56,33 +119,34 @@ def resolve_backface_uv(mesh_parts, slot_idx):
         mesh = ob.data
         if len(mesh.uv_layers) < 2:
             return '', '织物背面第二 UV 缺失'
+        local_slots = _resolve_local_slot_indices(mesh, slot_idx, material=material)
         uv0_name = mesh.uv_layers[0].name
         if 'UV0' in mesh.uv_layers:
             uv0_name = 'UV0'
-        uv0 = _extract_slot_uv(mesh, slot_idx, uv0_name)
+        uv0, _ = _extract_slot_uv_with_polys(mesh, local_slots, uv0_name)
         if uv0 is None:
             return '', '无法提取主 UV 数据'
 
         declared = str(mesh.get('zzz_texcoord3_uv', 'UV3') or 'UV3')
         found = ''
         if declared in mesh.uv_layers and declared != uv0_name:
-            cand = _extract_slot_uv(mesh, slot_idx, declared)
-            ok, _ = _validate_uv_array(cand, uv0)
+            cand, poly_sizes = _extract_slot_uv_with_polys(mesh, local_slots, declared)
+            ok, _ = _validate_uv_array(cand, uv0, poly_sizes=poly_sizes)
             if ok:
                 found = declared
         if not found and 'UV1' in mesh.uv_layers and 'UV2' in mesh.uv_layers and uv0_name not in ('UV1', 'UV2'):
-            uv1 = _extract_slot_uv(mesh, slot_idx, 'UV1')
-            uv2 = _extract_slot_uv(mesh, slot_idx, 'UV2')
-            ok1, _ = _validate_uv_array(uv1, uv0)
-            ok2, _ = _validate_uv_array(uv2, None)
+            uv1, ps1 = _extract_slot_uv_with_polys(mesh, local_slots, 'UV1')
+            uv2, ps2 = _extract_slot_uv_with_polys(mesh, local_slots, 'UV2')
+            ok1, _ = _validate_uv_array(uv1, uv0, poly_sizes=ps1)
+            ok2, _ = _validate_uv_array(uv2, None, poly_sizes=ps2)
             if ok1 and ok2:
                 found = 'UV1'
         if not found:
             for ul in mesh.uv_layers:
                 if ul.name == uv0_name:
                     continue
-                cand = _extract_slot_uv(mesh, slot_idx, ul.name)
-                ok, _ = _validate_uv_array(cand, uv0)
+                cand, poly_sizes = _extract_slot_uv_with_polys(mesh, local_slots, ul.name)
+                ok, _ = _validate_uv_array(cand, uv0, poly_sizes=poly_sizes)
                 if ok:
                     found = ul.name
                     break

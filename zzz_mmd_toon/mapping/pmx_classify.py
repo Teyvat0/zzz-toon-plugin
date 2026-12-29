@@ -193,10 +193,13 @@ def classify_slot_name(
     ):
         return 'weapon'
 
-    # 9d. 丝袜 / 长筒袜 / 连裤袜
+    # 9d. 丝袜 / 长筒袜 / 连裤袜（排除带金属/扣/链/环/钉等硬饰品的袜饰槽位，落回 body 按金属度渲染）
     if (
-        any_sub(('丝袜', '黑丝', '白丝', '渔网袜', '长筒袜', '连裤袜', '过膝袜', '短袜', '袜', 'タイツ', 'ストッキング', 'ニーソ', 'stocking', 'tights', 'pantyhose', 'fishnet', 'thighhigh', 'kneesock'))
-        or _has_word(t, ('sock', 'socks'))
+        not any_sub(('金属', '扣', '链', '环', '钉', 'metal', 'buckle', 'chain', 'ring'))
+        and (
+            any_sub(('丝袜', '黑丝', '白丝', '渔网袜', '长筒袜', '连裤袜', '过膝袜', '短袜', '袜', 'タイツ', 'ストッキング', 'ニーソ', 'stocking', 'tights', 'pantyhose', 'fishnet', 'thighhigh', 'kneesock'))
+            or _has_word(t, ('sock', 'socks'))
+        )
     ):
         return 'stocking'
 

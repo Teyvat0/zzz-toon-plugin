@@ -397,8 +397,23 @@ def _set_lut_contrast(self, value):
     _set_comp_float(self, 'ZZZ_ToneLUT', 'Contrast', value, 0.5, 2.0)
 
 
+def _get_bloom_mode(self):
+    node = _comp_node(_owner_scene(self), 'ZZZ_MultiBloom')
+    if node is None or 'Mode' not in node.inputs:
+        return '1'
+    return '1' if float(node.inputs['Mode'].default_value) > 0.5 else '0'
+
+
+def _set_bloom_mode(self, value):
+    scene = _owner_scene(self)
+    node = _comp_node(scene, 'ZZZ_MultiBloom')
+    if node is not None and 'Mode' in node.inputs:
+        node.inputs['Mode'].default_value = 1.0 if str(value) == '1' else 0.0
+        _tag_compositor(scene)
+
+
 def _get_bloom_threshold(self):
-    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Threshold', 1.0, 0.0, 10.0)
+    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Threshold', 0.58, 0.0, 10.0)
 
 
 def _set_bloom_threshold(self, value):
@@ -406,11 +421,42 @@ def _set_bloom_threshold(self, value):
 
 
 def _get_bloom_intensity(self):
-    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Intensity', 0.28, 0.0, 3.0)
+    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Intensity', 0.72, 0.0, 3.0)
 
 
 def _set_bloom_intensity(self, value):
     _set_comp_float(self, 'ZZZ_MultiBloom', 'Intensity', value, 0.0, 3.0)
+
+
+def _get_bloom_radius(self):
+    return _get_comp_float(self, 'ZZZ_MultiBloom', 'Radius', 1.0, 0.25, 2.5)
+
+
+def _set_bloom_radius(self, value):
+    _set_comp_float(self, 'ZZZ_MultiBloom', 'Radius', value, 0.25, 2.5)
+
+
+def _get_bloom_soft_glow(self):
+    return _get_comp_float(self, 'ZZZ_MultiBloom', 'SoftGlow', 1.0, 0.0, 2.0)
+
+
+def _set_bloom_soft_glow(self, value):
+    _set_comp_float(self, 'ZZZ_MultiBloom', 'SoftGlow', value, 0.0, 2.0)
+
+
+def _get_bloom_tint(self):
+    node = _comp_node(_owner_scene(self), 'ZZZ_MultiBloom')
+    if node is not None and 'Tint' in node.inputs:
+        return tuple(float(v) for v in node.inputs['Tint'].default_value[:4])
+    return (1.0, 1.0, 1.0, 1.0)
+
+
+def _set_bloom_tint(self, value):
+    scene = _owner_scene(self)
+    node = _comp_node(scene, 'ZZZ_MultiBloom')
+    if node is not None and 'Tint' in node.inputs:
+        node.inputs['Tint'].default_value = tuple(max(0.0, min(1.0, float(v))) for v in value[:4])
+        _tag_compositor(scene)
 
 
 def _on_stage_preset_change(self, context):

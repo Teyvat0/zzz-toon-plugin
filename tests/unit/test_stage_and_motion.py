@@ -107,9 +107,10 @@ class TestMotion60FpsMath(unittest.TestCase):
         self.assertEqual(motion_60fps.estimate_scaled_frame_end(1, 601, 0.5), 301)
 
     def test_light_presets_bloom_calibrated_for_linear_hdr(self):
-        self.assertAlmostEqual(stage_presets.LIGHT_PRESETS['STUDIO_SOFT']['bloom_intensity'], 0.28, places=6)
+        self.assertAlmostEqual(stage_presets.LIGHT_PRESETS['STUDIO_SOFT']['bloom_intensity'], 0.72, places=6)
+        self.assertAlmostEqual(stage_presets.LIGHT_PRESETS['STUDIO_SOFT']['bloom_threshold'], 0.58, places=6)
         for key, preset in stage_presets.LIGHT_PRESETS.items():
-            self.assertGreaterEqual(preset['bloom_intensity'], 0.20, msg=key)
+            self.assertGreaterEqual(preset['bloom_intensity'], 0.40, msg=key)
 
     def test_scale_and_restore_nonzero_frame_start_and_preset_60fps(self):
         class PropDict(dict):

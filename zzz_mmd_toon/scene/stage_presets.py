@@ -144,7 +144,8 @@ LIGHT_PRESETS = {
         'color': (1.0, 0.99, 0.98),
         'energy': 1.0,
         'rim_brightness': 1.0,
-        'bloom_intensity': 0.28,
+        'bloom_threshold': 0.58,
+        'bloom_intensity': 0.72,
     },
     'DAYLIGHT': {
         'id': 'DAYLIGHT',
@@ -155,7 +156,8 @@ LIGHT_PRESETS = {
         'color': (1.0, 0.97, 0.92),
         'energy': 1.15,
         'rim_brightness': 0.9,
-        'bloom_intensity': 0.24,
+        'bloom_threshold': 0.64,
+        'bloom_intensity': 0.58,
     },
     'SUNSET': {
         'id': 'SUNSET',
@@ -166,7 +168,8 @@ LIGHT_PRESETS = {
         'color': (1.0, 0.74, 0.48),
         'energy': 1.15,
         'rim_brightness': 1.35,
-        'bloom_intensity': 0.36,
+        'bloom_threshold': 0.54,
+        'bloom_intensity': 0.78,
     },
     'NEON_NIGHT': {
         'id': 'NEON_NIGHT',
@@ -177,7 +180,8 @@ LIGHT_PRESETS = {
         'color': (0.76, 0.88, 1.0),
         'energy': 0.95,
         'rim_brightness': 1.6,
-        'bloom_intensity': 0.48,
+        'bloom_threshold': 0.46,
+        'bloom_intensity': 0.96,
     },
     'BACKLIT': {
         'id': 'BACKLIT',
@@ -188,7 +192,8 @@ LIGHT_PRESETS = {
         'color': (0.98, 0.94, 0.88),
         'energy': 1.1,
         'rim_brightness': 1.85,
-        'bloom_intensity': 0.40,
+        'bloom_threshold': 0.50,
+        'bloom_intensity': 0.85,
     },
 }
 LIGHT_PRESET_ORDER = ('STUDIO_SOFT', 'DAYLIGHT', 'SUNSET', 'NEON_NIGHT', 'BACKLIT')

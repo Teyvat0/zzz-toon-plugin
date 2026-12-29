@@ -253,16 +253,16 @@ def zip_manifest(report, archive):
             source = SOURCE / Path(rel)
             require(source.is_file() and sha256(source) == value, 'ZIP bytes differ from current source: ' + raw)
             expected[rel] = value
-    required = {'__init__.py', 'application.py', 'workflow.py',
+    required = {'__init__.py', 'application.py', 'workflow.py', 'workflow_helpers.py', 'workflow_members.py',
                 'core/__init__.py', 'core/capabilities.py', 'core/compat.py', 'core/constants.py',
                 'core/dependencies.py', 'core/hashing.py', 'core/queries.py', 'core/transaction.py',
                 'core/ui_hooks.py', 'core/validation.py',
                 'mapping/__init__.py', 'mapping/auto_mapping.py', 'mapping/common.py',
                 'mapping/overlay_proof.py', 'mapping/pmx_classify.py', 'mapping/resources.py',
                 'mapping/user_mapping.py',
-                'shader/__init__.py', 'shader/backend.py', 'shader/backend_goo44.py',
-                'shader/backend_npr53.py', 'shader/materials.py', 'shader/outline_geometry.py',
-                'shader/pmx_materials.py', 'shader/toon_build.py', 'shader/toon_core.py',
+                'shader/__init__.py', 'shader/backend.py',
+                'shader/backend_npr53.py', 'shader/face_sdf_baker.py', 'shader/materials.py', 'shader/outline_geometry.py',
+                'shader/pmx_materials.py', 'shader/toon_build_npr53.py', 'shader/toon_core.py',
                 'shader/toon_lib.py', 'shader/toon_maps.py', 'shader/toon_outline.py',
                 'shader/toon_surface.py',
                 'mmd/__init__.py', 'mmd/game_bridge.py', 'mmd/mesh_ops.py', 'mmd/mmd_adapter.py',

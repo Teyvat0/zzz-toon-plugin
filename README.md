@@ -1,6 +1,6 @@
 # 仿 ZZZ 渲染 · MMD
 
-简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.2**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.4**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 在 Blender 里把 PMX 模型渲染成《绝区零》风格。插件自动配置材质、描边、灯光和后期，无需手动连节点或下载 `.blend` 模板。
 
@@ -83,5 +83,7 @@
 这是非官方同人工具，与米哈游无关。请自行准备有权使用的模型和素材。安装包不分发角色模型、游戏贴图或解包数据。角色及演示素材的权利归各自权利人所有。
 
 插件代码按 [GPL-3.0-or-later](LICENSE) 开源。内置节点组 `ZZZ_Toon_Core`、`ZZZ_Toon_Maps`、`ZZZ_Toon_Outline` 按 [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader) 开源。
+
+纯 PMX 模式内置 3D 几何 JFA 脸部 SDF 烘焙内核的算法思路参考并致谢 [Timeless0720/Anime-Face-SDF-Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker)（GPL-3.0-or-later）。
 
 作者负责需求、方向和验收，代码、测试与文档由 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 和 Antigravity（Gemini）协助完成。

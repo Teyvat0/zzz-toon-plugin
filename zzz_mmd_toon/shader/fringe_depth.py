@@ -90,9 +90,41 @@ def _triangles(obj, depsgraph):
     return vertices, indices
 
 
+def _quantized_bytes(arr, scale=10000.0):
+    import numpy as np
+
+    return np.rint(np.asarray(arr, dtype=np.float32) * scale).astype(np.int32).tobytes()
+
+
+def _target_size(scene, *, preview=False):
+    render = scene.render
+    full = max(192, min(1024, round(max(render.resolution_x, render.resolution_y) * render.resolution_percentage / 400)))
+    if not preview:
+        return full
+    settings = getattr(scene, 'zzz_toon', None)
+    cap = 192 if bool(getattr(settings, 'fast_preview', False)) else 256
+    return min(full, cap)
+
+
+def _clip_projected_triangles(vertices, triangles, size):
+    """按脸部正交投影盒 [0, size-1] 快速预裁剪三角形，剔除额前以外的长发/后发面片。"""
+    import numpy as np
+
+    if len(triangles) == 0:
+        return triangles
+    xy = vertices[:, :2]
+    t_xy = xy[triangles]
+    tri_min = t_xy.min(axis=1)
+    tri_max = t_xy.max(axis=1)
+    in_box = (tri_max[:, 0] >= 0.0) & (tri_min[:, 0] <= size - 1) & (tri_max[:, 1] >= 0.0) & (tri_min[:, 1] <= size - 1)
+    return triangles[in_box]
+
+
 def _raster(depth, vertices, triangles):
     import numpy as np
 
+    if len(triangles) == 0:
+        return
     size = depth.shape[0]
     a, b, c = vertices[triangles].transpose(1, 0, 2)
     lower = np.maximum(np.ceil(np.minimum(np.minimum(a[:, :2], b[:, :2]), c[:, :2])), 0)
@@ -100,9 +132,30 @@ def _raster(depth, vertices, triangles):
     ab, ac = b - a, c - a
     areas = ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0]
     visible = np.flatnonzero(np.all(upper >= lower, axis=1) & (np.abs(areas) >= 1e-8))
-    lower, upper = lower[visible].astype(int), upper[visible].astype(int)
-    coordinates = np.arange(size)
-    for i, (x0, y0), (x1, y1) in zip(visible, lower, upper):
+    if not len(visible):
+        return
+    lower, upper = lower[visible].astype(np.int32), upper[visible].astype(np.int32)
+
+    # 单像素微小三角形走 NumPy 向量化批处理，避免进入逐三角 Python 循环
+    single_mask = (lower[:, 0] == upper[:, 0]) & (lower[:, 1] == upper[:, 1])
+    if np.any(single_mask):
+        s_idx = visible[single_mask]
+        sx, sy = lower[single_mask, 0], lower[single_mask, 1]
+        sa, sab, sac, sarea = a[s_idx], ab[s_idx], ac[s_idx], areas[s_idx]
+        px = sx.astype(np.float32) - sa[:, 0]
+        py = sy.astype(np.float32) - sa[:, 1]
+        w = (px * sac[:, 1] - py * sac[:, 0]) / sarea
+        v = (sab[:, 0] * py - sab[:, 1] * px) / sarea
+        hit = (w >= 0.0) & (v >= 0.0) & (w + v <= 1.0)
+        if np.any(hit):
+            z = sa[hit, 2] + w[hit] * sab[hit, 2] + v[hit] * sac[hit, 2]
+            np.maximum.at(depth, (sy[hit], sx[hit]), z)
+
+    multi_mask = ~single_mask
+    if not np.any(multi_mask):
+        return
+    coordinates = np.arange(size, dtype=np.float32)
+    for i, (x0, y0), (x1, y1) in zip(visible[multi_mask], lower[multi_mask], upper[multi_mask]):
         origin, ab_i, ac_i, area = a[i], ab[i], ac[i], areas[i]
         px = coordinates[None, x0:x1 + 1] - origin[0]
         py = coordinates[y0:y1 + 1, None] - origin[1]
@@ -130,7 +183,7 @@ def _sources(scene, owner=None):
             and obj.type == 'MESH' and obj.get('zzz_owner') == owner)
 
 
-def refresh(scene, depsgraph, *, member=None):
+def refresh(scene, depsgraph, *, member=None, preview=False):
     holder = scene if member is None else member.root
     key = scene.as_pointer() if member is None else (scene.as_pointer(), member.char_id)
     raw = holder.get(CONFIG)
@@ -189,13 +242,12 @@ def refresh(scene, depsgraph, *, member=None):
     up = direction.cross(right)
     axes = np.asarray((right, up, direction), dtype=np.float32)
     center = np.asarray(center_obj.evaluated_get(depsgraph).matrix_world.translation, dtype=np.float32)
-    render = scene.render
-    size = max(192, min(1024, round(max(render.resolution_x, render.resolution_y) * render.resolution_percentage / 400)))
+    size = _target_size(scene, preview=preview)
     geometry = []
     signature = hashlib.sha256()
-    signature.update(axes)
-    signature.update(center)
-    signature.update(f'{size}:{data["scale"]}:{image.as_pointer()}:{getattr(image, "session_uid", "")}'.encode())
+    signature.update(_quantized_bytes(axes))
+    signature.update(_quantized_bytes(center))
+    signature.update(f'{size}:{data["scale"]:.5f}:{image.as_pointer()}:{getattr(image, "session_uid", "")}'.encode())
     _refreshing.add(key)
     try:
         for obj in (_sources(scene) if member is None else _sources(scene, owner)):
@@ -203,20 +255,23 @@ def refresh(scene, depsgraph, *, member=None):
             if item is None:
                 continue
             vertices, triangles = item
-            signature.update(f'{len(vertices)}:{len(triangles)}:'.encode())
-            signature.update(vertices)
-            signature.update(triangles)
-            geometry.append((vertices, triangles))
+            projected = (vertices - center) @ axes.T / data['scale']
+            projected[:, :2] = (projected[:, :2] / EXTENT + .5) * size - .5
+            projected[:, 2] += .5
+            clipped = _clip_projected_triangles(projected, triangles, size)
+            signature.update(f'{len(vertices)}:{len(clipped)}:'.encode())
+            if len(clipped):
+                used_verts = np.unique(clipped)
+                signature.update(_quantized_bytes(projected[used_verts]))
+                signature.update(clipped.astype(np.int32).tobytes())
+                geometry.append((projected, clipped))
         token = signature.digest()
         if _last.get(key) == token and image.has_data and tuple(image.size) == (size, size):
             return
         start = perf_counter()
         depth = np.full((size, size), -np.inf, dtype=np.float32)
-        for vertices, triangles in geometry:
-            vertices = (vertices - center) @ axes.T / data['scale']
-            vertices[:, :2] = (vertices[:, :2] / EXTENT + .5) * size - .5
-            vertices[:, 2] += .5
-            _raster(depth, vertices, triangles)
+        for projected, clipped in geometry:
+            _raster(depth, projected, clipped)
         valid = np.isfinite(depth)
         channels = np.ones((size, size, 4), dtype=np.float32)
         channels[:, :, 0] = np.where(valid, depth, 0.)
@@ -247,7 +302,7 @@ def has_config(scene):
         return False
 
 
-def update(scene, depsgraph=None):
+def update(scene, depsgraph=None, *, preview=False):
     if scene is None or not has_config(scene):
         return
     if depsgraph is not None:
@@ -268,20 +323,25 @@ def update(scene, depsgraph=None):
         if scene.get(CONFIG):
             owner_member = next((m for m in members if m.owner == scene_owner), None)
             if owner_member is not None and not owner_member.error:
-                _update_one(scene, depsgraph)
+                _update_one(scene, depsgraph, preview=preview)
         for member in members:
             if not member.error and member.root.get(CONFIG):
-                _update_one(scene, depsgraph, member=member)
+                _update_one(scene, depsgraph, member=member, preview=preview)
     elif scene.get(CONFIG):
-        _update_one(scene, depsgraph)
+        _update_one(scene, depsgraph, preview=preview)
 
 
-def _update_one(scene, depsgraph, *, member=None):
+def update_preview(scene, depsgraph=None):
+    """视口/时间轴预览回调：封顶光栅分辨率以加速多人舞蹈播放，F12 仍走全分辨率。"""
+    update(scene, depsgraph, preview=True)
+
+
+def _update_one(scene, depsgraph, *, member=None, preview=False):
     key = scene.as_pointer() if member is None else (scene.as_pointer(), member.char_id)
     if key in _refreshing:
         return
     try:
-        refresh(scene, depsgraph, member=member)
+        refresh(scene, depsgraph, member=member, preview=preview)
     except (RuntimeError, ValueError, ReferenceError, AttributeError, KeyError, TypeError, OverflowError) as exc:
         if _last.get(key) == 'failed':
             return

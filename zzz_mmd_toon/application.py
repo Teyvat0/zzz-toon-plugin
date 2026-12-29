@@ -5,7 +5,7 @@ import bpy
 from .core import validation
 from .mapping import resources
 from .mmd import game_bridge, normal_audit
-from .shader import materials, outline_geometry, pmx_materials, skin_smooth_gn, toon_surface
+from .shader import materials, outline_geometry, pmx_materials, skin_smooth_gn, special_surfaces, toon_surface
 
 NO_EDGE = {'eye', 'eyebrow', 'face_decal', 'eye_shadow', 'eye_shadow_texture', 'eye_highlight', 'mouth', 'fx'}
 PALETTES = {'face': (.36, .16, .19), 'hair': (.24, .12, .19), 'body': (.22, .22, .29), 'wing': (.30, .30, .37),
@@ -58,7 +58,12 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                 continue
             if mode == 'PMX_STYLIZED':
                 surface, outline, info = pmx_materials.build_material(
-                    source, row, owner, face_uv_anchor=face_uv_anchor, model_scale=model_scale,
+                    source,
+                    row,
+                    owner,
+                    face_uv_anchor=face_uv_anchor,
+                    model_scale=model_scale,
+                    face_mesh_parts=list(parts.values()),
                 )
                 pending.append((row, source, surface, outline, info))
                 if row.get('palette'):
@@ -150,11 +155,9 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
             second_uv = ''
             if special == 'CLOTH_BACK':
                 mesh_parts = [ob for ob in parts.values() if ob.get('zzz_source_slot') == row['slot']]
-                names = {ob.data.uv_layers[1].name for ob in mesh_parts if len(ob.data.uv_layers) >= 2}
-                if len(names) == 1 and all(len(ob.data.uv_layers) >= 2 for ob in mesh_parts):
-                    second_uv = names.pop()
-                else:
-                    info.setdefault('limits', []).append('织物背面第二 UV 缺失或不一致，使用原 UV')
+                second_uv, uv_reason = special_surfaces.resolve_backface_uv(mesh_parts, row['slot'])
+                if not second_uv:
+                    info.setdefault('limits', []).append(f'织物背面 UV 回退主 UV（{uv_reason}）')
             if special == 'GLASS' and (not is_transparent(row) or info.get('additive')):
                 info.setdefault('limits', []).append('折射玻璃需要透明且非加法的材质槽')
                 special = 'NONE'

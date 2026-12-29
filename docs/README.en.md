@@ -1,6 +1,6 @@
 # ZZZ-style rendering for MMD
 
-[简体中文](../README.md) · English　|　v0.9.2　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+[简体中文](../README.md) · English　|　v0.9.4　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 Render PMX models in the style of *Zenless Zone Zero*. The Blender add-on sets up toon materials, outlines, lighting and compositing. You can start with the textures that came with your model.
 
@@ -82,5 +82,7 @@ Tested with two and three characters. Cross-character cloth collisions and mergi
 This unofficial fan project is unaffiliated with miHoYo. Supply your own authorized models and assets. The add-on does not distribute character models, game textures or extracted game data. The characters and demo assets belong to their respective rights holders.
 
 The add-on code is licensed under [GPL-3.0-or-later](../LICENSE). The bundled `ZZZ_Toon_Core`, `ZZZ_Toon_Maps` and `ZZZ_Toon_Outline` node groups are available under [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader).
+
+The built-in 3D JFA 16-bit Face SDF baker for PMX-only mode draws algorithm inspiration from [Timeless0720/Anime-Face-SDF-Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker) (GPL-3.0-or-later).
 
 The author defines the requirements, directs development and reviews the results. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) and Antigravity (Gemini) assisted with code, tests and documentation.

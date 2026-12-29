@@ -5,6 +5,95 @@ from .toon_lib import G
 from ..core.constants import SPECIAL_SURFACE_OPTIONS as OPTIONS
 
 
+def _validate_uv_array(uv, uv0=None):
+    """校验单槽 UV 数组是否为有效的 [0, 1] 纹理坐标（排除 NaN、全 0/角落退化、法线编码和主 UV 重复）。"""
+    import numpy as np
+
+    if uv is None or len(uv) == 0:
+        return False, 'empty'
+    arr = np.asarray(uv, dtype=np.float32).reshape(-1, 2)
+    if not np.isfinite(arr).all():
+        return False, 'non-finite'
+    in01 = float(((arr >= -0.02) & (arr <= 1.02)).all(axis=1).mean())
+    if in01 < 0.98:
+        return False, 'out-of-range'
+    at_corner = float((
+        ((np.abs(arr[:, 0]) < 1e-3) | (np.abs(arr[:, 0] - 1.0) < 1e-3))
+        & ((np.abs(arr[:, 1]) < 1e-3) | (np.abs(arr[:, 1] - 1.0) < 1e-3))
+    ).mean())
+    if at_corner > 0.15:
+        return False, 'corner-degenerate'
+    if uv0 is not None:
+        base = np.asarray(uv0, dtype=np.float32).reshape(-1, 2)
+        if base.shape == arr.shape and np.allclose(arr, base, atol=1e-4, rtol=0.0):
+            return False, 'same-as-uv0'
+    return True, 'ok'
+
+
+def _extract_slot_uv(mesh, slot_idx, layer_name):
+    import numpy as np
+
+    ul = mesh.uv_layers.get(layer_name)
+    if ul is None or len(mesh.loops) == 0 or len(mesh.polygons) == 0:
+        return None
+    loop_ids = [li for p in mesh.polygons if p.material_index == slot_idx for li in p.loop_indices]
+    if not loop_ids:
+        return None
+    buf = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+    ul.data.foreach_get('uv', buf)
+    return buf.reshape(-1, 2)[np.asarray(loop_ids, dtype=np.int32)]
+
+
+def resolve_backface_uv(mesh_parts, slot_idx):
+    """逐槽统计校验织物背面 UV 层名（防采样空 UV / AddUV / 法线编码变成灰白脏块）。
+
+    返回 `(layer_name, reason)`；验证失败时返回 `('', reason)` 供调用方安全回退主 UV。
+    """
+    if not mesh_parts:
+        return '', '没有关联的网格分部'
+    chosen = set()
+    for ob in mesh_parts:
+        mesh = ob.data
+        if len(mesh.uv_layers) < 2:
+            return '', '织物背面第二 UV 缺失'
+        uv0_name = mesh.uv_layers[0].name
+        if 'UV0' in mesh.uv_layers:
+            uv0_name = 'UV0'
+        uv0 = _extract_slot_uv(mesh, slot_idx, uv0_name)
+        if uv0 is None:
+            return '', '无法提取主 UV 数据'
+
+        declared = str(mesh.get('zzz_texcoord3_uv', 'UV3') or 'UV3')
+        found = ''
+        if declared in mesh.uv_layers and declared != uv0_name:
+            cand = _extract_slot_uv(mesh, slot_idx, declared)
+            ok, _ = _validate_uv_array(cand, uv0)
+            if ok:
+                found = declared
+        if not found and 'UV1' in mesh.uv_layers and 'UV2' in mesh.uv_layers and uv0_name not in ('UV1', 'UV2'):
+            uv1 = _extract_slot_uv(mesh, slot_idx, 'UV1')
+            uv2 = _extract_slot_uv(mesh, slot_idx, 'UV2')
+            ok1, _ = _validate_uv_array(uv1, uv0)
+            ok2, _ = _validate_uv_array(uv2, None)
+            if ok1 and ok2:
+                found = 'UV1'
+        if not found:
+            for ul in mesh.uv_layers:
+                if ul.name == uv0_name:
+                    continue
+                cand = _extract_slot_uv(mesh, slot_idx, ul.name)
+                ok, _ = _validate_uv_array(cand, uv0)
+                if ok:
+                    found = ul.name
+                    break
+        if not found:
+            return '', '候选背面 UV 未通过有效性校验（越界、退化或与主 UV 相同）'
+        chosen.add(found)
+    if len(chosen) != 1:
+        return '', '各分部背面 UV 层名不一致'
+    return chosen.pop(), 'ok'
+
+
 def apply(group, core, base_tint, shader, option, *, second_uv='', source_image=None, alpha=None):
     g = G(group)
     if 'Additional Band' not in core.inputs or option == 'NONE':

@@ -691,8 +691,11 @@ def apply_light_preset(scene, preset_key):
         if rim is not None and 'Brightness' in rim.inputs:
             rim.inputs['Brightness'].default_value = float(preset['rim_brightness'])
         bloom = tree.nodes.get('ZZZ_MultiBloom')
-        if bloom is not None and 'Intensity' in bloom.inputs:
-            bloom.inputs['Intensity'].default_value = float(preset['bloom_intensity'])
+        if bloom is not None:
+            if 'Intensity' in bloom.inputs:
+                bloom.inputs['Intensity'].default_value = float(preset['bloom_intensity'])
+            if 'Threshold' in bloom.inputs and 'bloom_threshold' in preset:
+                bloom.inputs['Threshold'].default_value = float(preset['bloom_threshold'])
         tree.update_tag()
     scene['zzz_light_preset'] = preset['id']
     return {'light_preset': preset['id'], 'azimuth_deg': preset['azimuth_deg'], 'elevation_deg': preset['elevation_deg']}

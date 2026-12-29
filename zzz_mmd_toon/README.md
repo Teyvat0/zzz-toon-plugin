@@ -1,4 +1,4 @@
-# 仿ZZZ渲染 · MMD 0.9.2
+# 仿ZZZ渲染 · MMD 0.9.4
 
 用 Blender 5.3 把 PMX 模型渲染成《绝区零》风格。可以先配好一位角色，再把舞伴加入同一场景。
 
@@ -29,4 +29,4 @@
 
 [快速开始](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/docs/快速开始.md) 介绍旧档升级、回退点和常见问题。插件会在启用时检查更新，可在偏好设置关闭。使用 Goo Engine 4.4 请下载 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)。
 
-本插件为非官方同人工具，与米哈游无关。请自行准备有权使用的模型和素材。安装包不含角色模型、游戏贴图或解包数据。代码按 [GPL-3.0-or-later](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/LICENSE) 开源，内置 Toon 节点组按 [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader) 开源。
+本插件为非官方同人工具，与米哈游无关。请自行准备有权使用的模型和素材。安装包不含角色模型、游戏贴图或解包数据。代码按 [GPL-3.0-or-later](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/LICENSE) 开源，内置 Toon 节点组按 [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader) 开源。纯 PMX 模式内置 3D 几何 JFA 脸部 SDF 烘焙内核的算法思路参考并致谢 [Timeless0720/Anime-Face-SDF-Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker)（GPL-3.0-or-later）。

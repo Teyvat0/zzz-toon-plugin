@@ -20,18 +20,17 @@ if 'bpy' not in sys.modules:
 from zzz_mmd_toon.mapping import user_mapping
 from zzz_mmd_toon.scene import compositor_post, light_rig
 from zzz_mmd_toon.shader.backend_npr53 import NPR53Backend
-from zzz_mmd_toon.shader.backend_goo44 import Goo44Backend
 
 
 class AuditP0P1RegressionTests(unittest.TestCase):
     def test_apply_surface_render_state_roundtrips_blended(self):
-        for cls in (NPR53Backend, Goo44Backend):
-            mat = types.SimpleNamespace(surface_render_method='BLENDED', use_backface_culling=False)
-            prev = cls.get_surface_blend_mode(mat)
-            self.assertEqual(prev, 'BLENDED')
-            applied = cls.apply_surface_render_state(mat, prev, False)
-            self.assertEqual(applied, 'BLENDED')
-            self.assertEqual(mat.surface_render_method, 'BLENDED')
+        mat = types.SimpleNamespace(surface_render_method='BLENDED', use_backface_culling=False, use_transparency_overlap=True)
+        prev = NPR53Backend.get_surface_blend_mode(mat)
+        self.assertEqual(prev, 'BLENDED')
+        applied = NPR53Backend.apply_surface_render_state(mat, prev, False, transparency_overlap=False)
+        self.assertEqual(applied, 'BLENDED')
+        self.assertEqual(mat.surface_render_method, 'BLENDED')
+        self.assertFalse(mat.use_transparency_overlap)
 
     def test_user_choose_preserves_source_texture_for_additive_overlay(self):
         row = {
@@ -104,7 +103,8 @@ class AuditP0P1RegressionTests(unittest.TestCase):
         ts_src = (ROOT / 'zzz_mmd_toon/shader/toon_surface.py').read_text(encoding='utf-8')
         self.assertIn("for sock_name, val in (('Metal', 0.85), ('Spec Mask', 0.85), ('Spec Soft', 0.06)):", ts_src)
 
-        wf_src = (ROOT / 'zzz_mmd_toon/workflow.py').read_text(encoding='utf-8')
+        wf_src = ((ROOT / 'zzz_mmd_toon/workflow.py').read_text(encoding='utf-8')
+                  + '\n' + (ROOT / 'zzz_mmd_toon/workflow_helpers.py').read_text(encoding='utf-8'))
         self.assertIn('chrome_hsv=None, show_unproven_overlays=None', wf_src)
         self.assertIn('_chrome_hsv(context)', wf_src)
         self.assertIn("camera=keep['Camera']", wf_src)

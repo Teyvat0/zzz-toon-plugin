@@ -33,8 +33,28 @@ STAGE_COLORS = {
 
 
 # 镀铬金色（审计 D4）：0.49/1.45/0.87 曾写死在 _build_matcap_chrome 里。
-# 插件在构建材质前按面板滑块覆盖此值；与着色器仓逐字节同步，改这里要同步 toon_build.py。
+# 插件在构建材质前按面板滑块覆盖此值。
 CHROME_HSV = (0.49, 1.45, 0.87)
+
+# 实机 7 段阴影全局色温分离（参照 ICE native_lighting.py / core.py）：
+# 非皮肤 (Post*Tint) 保持清爽微冷衣料阴影，皮肤 (Skin*Tint) 保持暖粉通透次表面色温。
+POST_TINTS = {
+    'shadow_fade':  (0.8900, 0.8700, 0.9200, 1.0),
+    'shadow':       (0.9100, 0.8800, 0.9200, 1.0),
+    'shallow_fade': (0.9300, 0.9100, 0.9300, 1.0),
+    'shallow':      (0.9569, 0.9608, 0.9020, 1.0),
+    'sss':          (1.0000, 0.9482, 0.9294, 1.0),
+    'front':        (1.0000, 0.9961, 0.9294, 1.0),
+}
+SKIN_TINTS = {
+    'shadow_fade':  (0.9100, 0.8400, 0.8750, 1.0),
+    'shadow':       (0.9570, 0.9100, 0.9600, 1.0),
+    'shallow_fade': (0.9800, 0.9350, 0.9550, 1.0),
+    'shallow':      (0.9950, 0.9650, 0.9700, 1.0),
+    'sss':          (1.0000, 0.9250, 0.8950, 1.0),
+    'front':        (1.0000, 0.9950, 0.9850, 1.0),
+}
+F0_DIELECTRIC = (0.04, 0.04, 0.04, 1.0)
 
 
 def ensure_npr53_nodes(bpy_module=None):
@@ -147,8 +167,6 @@ def _build_albedo_prep(suffix, reuse_existing):
             ('Nose Front', F, 0.92),
             ('Nose Down', F, 0.62),
             ('Nose Color', C, (0.22, 0.08, 0.07, 1.0)),
-            ('Albedo Purify', F, 0.0),
-            ('Skin Mask', F, 0.0),
             ('Stocking Amount', F, 0.0),
             ('Stocking Density', F, 0.65),
             ('Stocking Skin Color', C, (0.85, 0.64, 0.56, 1.0)),
@@ -160,8 +178,7 @@ def _build_albedo_prep(suffix, reuse_existing):
     )
     g = G(ng)
     fr_nose = g.frame('01 · Nose Tip Line Gate', color=(0.18, 0.22, 0.28))
-    fr_pur = g.frame('02 · Non-Skin Albedo Purify', color=(0.20, 0.24, 0.18))
-    fr_stock = g.frame('03 · Stocking Fresnel Sheer', color=(0.24, 0.18, 0.24))
+    fr_stock = g.frame('02 · Stocking Fresnel Sheer', color=(0.24, 0.18, 0.24))
     go = g.n('NodeGroupOutput')
 
     g.parent_frame = fr_nose
@@ -189,18 +206,8 @@ def _build_albedo_prep(suffix, reuse_existing):
     nose_tint = g.mix(0.55, gi_n.outputs['Nose Color'], comb_hsv.outputs['Color'], label='Adaptive Nose Tint')
     base_nose = g.mix(nose, gi_n.outputs['Base Color'], nose_tint, label='Mix Nose Line')
 
-    g.parent_frame = fr_pur
-    gi_p = g.sub_input(label='Purify Inputs')
-    base_lum = g.vmath('DOT_PRODUCT', base_nose, (0.2126, 0.7152, 0.0722), label='Luma').outputs['Value']
-    purify_pow = g.math('MULTIPLY_ADD', base_lum, 0.2875, 1.4375, label='1.4375 + 0.2875*L')
-    purify_gm = g.n('ShaderNodeGamma', label='Albedo Purify Gamma')
-    g.L(base_nose, purify_gm.inputs['Color'])
-    g.L(purify_pow, purify_gm.inputs['Gamma'])
-    purify_fac = g.math('MULTIPLY', g.math('MULTIPLY', gi_p.outputs['Albedo Purify'],
-                                           g.math('SUBTRACT', 1.0, gi_p.outputs['Skin Mask'], clamp=True)),
-                        gi_p.outputs['Not Eye'], label='Non-Skin Purify Weight')
-    out_pur = g.mix(purify_fac, base_nose, purify_gm.outputs[0], label='Purified Base Color')
-
+    # 注：暗部 Albedo Purify (1.4375 + 0.2875*L) 已迁至 _ZZZ53_08_ToonBands 按 N·L 仅在暗部渐进施加，
+    # 避免在此对受光面无条件伽马压暗。
     g.parent_frame = fr_stock
     gi_s = g.sub_input(label='Stocking Inputs')
     gv_s = g.n('ShaderNodeNewGeometry', label='View Normal & Incoming')
@@ -209,20 +216,30 @@ def _build_albedo_prep(suffix, reuse_existing):
     sheer_curve = g.math('POWER', g.math('MAXIMUM', ndotv, 1e-4), gi_s.outputs['Stocking Power'], label='Sheer Power')
     skin_bleed = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, gi_s.outputs['Stocking Density'], clamp=True),
                         sheer_curve, clamp=True, label='Skin Bleed')
-    edge_factor = g.math('MULTIPLY_ADD', sheer_curve, 0.35, 0.65, label='Edge Darken Factor')
-    fabric_col = g.vmath('SCALE', out_pur, edge_factor, label='Darkened Fabric').outputs[0]
+    # 按线性像素亮度自适应区分黑丝与白丝：黑丝强收边立显体积，白丝轻盈柔边不发灰
+    s_lum = g.vmath('DOT_PRODUCT', base_nose, (0.2126, 0.7152, 0.0722), label='Stocking Luma').outputs['Value']
+    is_light = g.smooth(s_lum, 0.18, 0.45, label='Light Stocking Mask')
+    edge_dark = g.math('MULTIPLY_ADD', sheer_curve, 0.66, 0.34, label='Edge Darken Factor')
+    edge_light = g.math('MULTIPLY_ADD', sheer_curve, 0.18, 0.82, label='Light Edge Factor')
+    edge_factor = g.mix(is_light, edge_dark, edge_light, kind='FLOAT', label='Adaptive Edge Darken')
+    fabric_col = g.vmath('SCALE', base_nose, edge_factor, label='Darkened Fabric').outputs[0]
     skin_lit = g.vmath('SCALE', gi_s.outputs['Stocking Skin Color'],
                        g.math('MULTIPLY_ADD', sheer_curve, 0.15, 0.85), label='Lit Skin Underlay').outputs[0]
+    # 中段尼龙丝绒柔光带：峰值落在 |N·V|≈0.43 的迎光弧面中段，中心与极外缘自然衰减
+    velvet_ndv = g.math('POWER', g.math('MAXIMUM', ndotv, 1e-4), 1.2, label='Velvet N·V^1.2')
+    velvet_edge = g.math('POWER', g.math('SUBTRACT', 1.0, ndotv, clamp=True), 1.6, label='Velvet (1-N·V)^1.6')
+    velvet_raw = g.math('MULTIPLY', g.math('MULTIPLY', velvet_ndv, velvet_edge), 6.5, clamp=True, label='Velvet Band')
     sheen = g.math('MULTIPLY',
-                   g.math('POWER', g.math('SUBTRACT', 1.0, ndotv, clamp=True), 3.0),
-                   g.math('MULTIPLY', 0.12, g.math('MULTIPLY_ADD', gi_s.outputs['Stocking Density'], -0.4, 1.0)),
-                   label='Fabric Sheen')
+                   velvet_raw,
+                   g.math('MULTIPLY', 0.045, g.math('MULTIPLY_ADD', gi_s.outputs['Stocking Density'], -0.35, 1.0)),
+                   label='Fabric Velvet Sheen')
     stocking_blend = g.mix(skin_bleed, fabric_col, skin_lit, label='Fabric / Skin Blend')
-    stocking_col = g.vmath('ADD', stocking_blend, g.vmath('SCALE', (1.0, 1.0, 1.0), sheen).outputs[0], label='Stocking + Sheen').outputs[0]
+    stocking_col = g.vmath('ADD', stocking_blend, g.vmath('SCALE', (0.95, 0.92, 0.96), sheen).outputs[0], label='Stocking + Velvet Sheen').outputs[0]
     stocking_amt = g.math('MULTIPLY', gi_s.outputs['Stocking Amount'], gi_s.outputs['Not Eye'], clamp=True, label='Stocking Gate')
-    out_col = g.mix(stocking_amt, out_pur, stocking_col, label='Final Base Color')
+    out_col = g.mix(stocking_amt, base_nose, stocking_col, label='Final Base Color')
     g.parent_frame = None
 
+    base_lum = g.vmath('DOT_PRODUCT', base_nose, (0.2126, 0.7152, 0.0722), label='Luma').outputs['Value']
     gamma = g.n('ShaderNodeGamma', label='Hair Albedo Curve')
     g.L(out_col, gamma.inputs['Color'])
     protect = g.math('MULTIPLY', g.smooth(base_lum, .005, .06),
@@ -233,7 +250,7 @@ def _build_albedo_prep(suffix, reuse_existing):
     filled = g.mix(cheek, gamma.outputs['Color'], g.vmath('MINIMUM', (1., 1., 1.),
                    g.vmath('SCALE', gamma.outputs['Color'], 1.22).outputs[0]).outputs[0])
     g.L(filled, go.inputs['Base Color'])
-    return _finalize_sub(ng, frame_order=[fr_nose, fr_pur, fr_stock])
+    return _finalize_sub(ng, frame_order=[fr_nose, fr_stock])
 
 
 def _build_contact_shadow(suffix, reuse_existing):
@@ -337,7 +354,7 @@ def _build_body_lighting(suffix, reuse_existing):
         g.math('MULTIPLY', g.math('SUBTRACT', 1.0, gi_l.outputs['Is Eye'], clamp=True), g.math('MAXIMUM', gi_l.outputs['Receive Shadow'], 0.0, clamp=True)),
         label='Cloth Backface Gate',
     )
-    eff_bias_l = g.math('MULTIPLY_ADD', cloth_back_l, -0.22, gi_l.outputs['Shade Bias'], label='Bias + Backface Darken')
+    eff_bias_l = g.math('MULTIPLY_ADD', cloth_back_l, -0.14, gi_l.outputs['Shade Bias'], label='Bias + Backface Darken')
     x = g.math('ADD', g.math('MULTIPLY', hl, recv), eff_bias_l, label='Body Term + Bias')
     t_body = g.mix(gi_l.outputs['Is Eye'], x, 2.0, kind='FLOAT', label='Eyes Force Lit (2.0)')
 
@@ -365,7 +382,7 @@ def _build_body_lighting(suffix, reuse_existing):
         g.math('MULTIPLY', g.math('SUBTRACT', 1.0, gi_d.outputs['Is Eye'], clamp=True), g.math('MAXIMUM', gi_d.outputs['Receive Shadow'], 0.0, clamp=True)),
         label='Static Backface Gate',
     )
-    eff_bias_s = g.math('MULTIPLY_ADD', cloth_back_s, -0.22, gi_d.outputs['Shade Bias'], label='Static Bias + Backface')
+    eff_bias_s = g.math('MULTIPLY_ADD', cloth_back_s, -0.14, gi_d.outputs['Shade Bias'], label='Static Bias + Backface')
     t_prev_raw = g.math('ADD', g.math('MULTIPLY', hl_map_s, recv_s), eff_bias_s, label='Static Preview Term')
     t_preview = g.mix(gi_d.outputs['Is Eye'], t_prev_raw, 2.0, kind='FLOAT', label='Preview Eyes Lit (2.0)')
     # 无光基底层：Receive Shadow=1 时阴影部分从纯暗部(0 + ShadeBias)起步，Receive Shadow=0 时保留常量亮部(1 + ShadeBias)
@@ -489,18 +506,24 @@ def _build_shade_palette(suffix, reuse_existing):
     go = g.n('NodeGroupOutput')
     i, o = gi.outputs, go.inputs
 
-    cd = g.n('ShaderNodeCameraData', label='Camera View Z')
-    far_k = g.math('MULTIPLY', g.math('DIVIDE', cd.outputs['View Z Depth'], i['Safe Scale']), 0.437, clamp=True, label='Distance Factor')
+    cd = g.n('ShaderNodeCameraData', label='Camera View Distance')
+    far_k = g.math('MULTIPLY', g.math('DIVIDE', cd.outputs['View Distance'], i['Safe Scale']), 0.43725, clamp=True, label='Distance Factor')
 
     def hue_only(col, tag):
-        avg = g.vmath('DOT_PRODUCT', col, (1 / 3, 1 / 3, 1 / 3), label=f'{tag} Avg').outputs['Value']
+        safe = g.vmath('ADD', col, (6.1035e-5, 6.1035e-5, 6.1035e-5), label=f'{tag} Safe').outputs[0]
+        avg = g.vmath('DOT_PRODUCT', safe, (1 / 3, 1 / 3, 1 / 3), label=f'{tag} Avg').outputs['Value']
         inv = g.math('DIVIDE', 1.0, g.math('MAXIMUM', avg, 0.05))
-        return g.vmath('SCALE', col, inv, label=f'{tag} Pure Hue').outputs[0]
+        scaled = g.vmath('SCALE', safe, inv, label=f'{tag} Pure Hue').outputs[0]
+        lo = g.vmath('MAXIMUM', scaled, (0.0, 0.0, 0.0)).outputs[0]
+        return g.vmath('MINIMUM', lo, (1.0, 1.0, 1.0), label=f'{tag} Clamped Hue').outputs[0]
 
+    # 去掉旧版粗暴的 ×0.791 / ×0.61 硬压暗，直接沿用实机色板与 Shade Gain，避免阴影偏死发灰
     shc = g.mix(far_k, hue_only(i['Shallow Tint'], 'Shallow'), i['Shallow Tint'], label='Shallow Distance Mix')
     dpc = g.mix(far_k, hue_only(i['Deep Tint'], 'Deep'), i['Deep Tint'], label='Deep Distance Mix')
-    sh = g.vmath('SCALE', shc, g.math('MULTIPLY', i['Shade Gain'], 0.791), label='Shallow x 0.791').outputs[0]
-    dp = g.vmath('SCALE', dpc, g.math('MULTIPLY', i['Shade Gain'], 0.61), label='Deep x 0.61').outputs[0]
+    sh = g.vmath('SCALE', shc, i['Shade Gain'], label='Shallow x Shade Gain').outputs[0]
+    dp_raw = g.vmath('SCALE', dpc, i['Shade Gain'], label='Deep x Shade Gain').outputs[0]
+    dp_floor = g.vmath('SCALE', sh, 0.62, label='Deep Floor (0.62x Shallow)').outputs[0]
+    dp = g.vmath('MAXIMUM', dp_raw, dp_floor, label='Deep Anti-Crush Floor').outputs[0]
     lit_base = g.mix(i['Lit Bleed'], WHITE, sh, label='Lit Bleed Base')
 
     g.L(sh, o['Shallow'])
@@ -530,46 +553,121 @@ def _build_toon_bands(suffix, reuse_existing):
             ('Additional Band', F, 0.),
             ('Skin Protection', F, 0.),
             ('Skin Mask', F, 0.),
+            ('Albedo Purify', F, 1.0),
+            ('Not Eye', F, 1.0),
         ],
         outputs=[('Lit', C), ('S2', F)],
     )
     g = G(ng)
-    fr_step = g.frame('01 · Lit / Shallow / Deep Transitions', color=(0.24, 0.19, 0.13))
-    fr_glow = g.frame('02 · Terminator Glow & Albedo Mul', color=(0.26, 0.17, 0.13))
+    fr_step = g.frame('01 · 7-Band Continuous Weights', color=(0.24, 0.19, 0.13))
+    fr_glow = g.frame('02 · Skin / Non-Skin Tints & Band Sum', color=(0.26, 0.17, 0.13))
+    fr_pur = g.frame('03 · Shadow-Progressive Albedo Purify', color=(0.20, 0.24, 0.18))
     go = g.n('NodeGroupOutput')
 
+    # 实机 7 权重连续分带（ShadowFade / Shadow / ShallowFade / Shallow / SSS / Front / Lit，和恒为 1）
     g.parent_frame = fr_step
     gi_s = g.sub_input(label='Band Inputs')
-    e, s = gi_s.outputs['Light Edge'], gi_s.outputs['Softness']
-    lo = g.math('SUBTRACT', e, s)
-    hi = g.math('ADD', e, s)
-    s1 = g.smooth(gi_s.outputs['T'], lo, hi, label='Lit Mask (S1)')
-    e2 = g.math('SUBTRACT', e, gi_s.outputs['Shadow Depth'], label='Deep Edge')
-    s2_raw = g.smooth(gi_s.outputs['T'], g.math('SUBTRACT', e2, s), g.math('ADD', e2, s), label='Shallow Mask (S2 Raw)')
-    s2_face = g.math('MAXIMUM', s2_raw, g.math('SUBTRACT', 1.0, gi_s.outputs['Contact Shadow']), label='Face Contact Deep')
-    s2 = g.mix(gi_s.outputs['Is Face'], s2_raw, s2_face, kind='FLOAT', label='Effective S2')
+    e = gi_s.outputs['Light Edge']
+    d_safe = g.math('MAXIMUM', gi_s.outputs['Shadow Depth'], 0.02, label='Safe Shadow Depth')
+    a = g.math('MINIMUM', g.math('MAXIMUM', gi_s.outputs['Softness'], 1e-4), 0.55, label='Safe Softness a')
+    mid = g.math('SUBTRACT', e, g.math('MULTIPLY', d_safe, 0.5), label='Band Midpoint')
+    s = g.math('MULTIPLY', g.math('SUBTRACT', gi_s.outputs['T'], mid),
+               g.math('DIVIDE', 0.6666667, d_safe), label='Signed Band Signal s')
+    den = g.math('SUBTRACT', 2.0, g.math('MULTIPLY', a, 3.0), label='den = 2 - 3a')
+    three_s = g.math('MULTIPLY', s, 3.0, label='3s')
+    q = g.math('DIVIDE', g.math('ADD', 3.0, three_s), den, label='q')
+    u = g.math('DIVIDE', g.math('SUBTRACT', g.math('ADD', 1.0, three_s), g.math('MULTIPLY', a, 1.5)), den, label='u')
+    v = g.math('DIVIDE', g.math('SUBTRACT', g.math('SUBTRACT', three_s, 1.0), g.math('MULTIPLY', a, 4.5)), den, label='v')
+    t = g.math('ADD', g.math('DIVIDE', g.math('ADD', s, 0.3333), a), 0.5, label='t')
+    m = g.math('ADD', g.math('DIVIDE', g.math('SUBTRACT', s, 0.3333), a), 0.5, label='m')
+    n = g.math('SUBTRACT', m, 1.0, label='n')
 
+    w_sfade_raw = g.math('SUBTRACT', 1.0, q, clamp=True, label='W ShadowFade Raw')
+    w_shad_raw = g.math('MINIMUM', g.math('SUBTRACT', 1.0, t), q, clamp=True, label='W Shadow Raw')
+    w_shfade_raw = g.math('MINIMUM', t, g.math('SUBTRACT', 1.0, u), clamp=True, label='W ShallowFade Raw')
+    w_shal = g.math('MINIMUM', g.math('SUBTRACT', 1.0, m), u, clamp=True, label='W Shallow')
+    w_sss = g.math('MINIMUM', g.math('SUBTRACT', 1.0, n), m, clamp=True, label='W SSS')
+    w_front = g.math('MINIMUM', n, g.math('SUBTRACT', 1.0, v), clamp=True, label='W Front')
+    w_lit = g.math('ADD', v, 0.0, clamp=True, label='W Lit')
+
+    # 脸部暗部保护：无接触阴影时将深阴影权重平滑转入浅阴影，保持清透二次元脸颊
+    keep_deep = g.mix(gi_s.outputs['Is Face'], 1.0, gi_s.outputs['Contact Shadow'], kind='FLOAT', label='Face Deep Gate')
+    w_sfade = g.math('MULTIPLY', w_sfade_raw, keep_deep, label='W ShadowFade')
+    w_shad = g.math('MULTIPLY', w_shad_raw, keep_deep, label='W Shadow')
+    deep_xfer = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, keep_deep, clamp=True),
+                       g.math('ADD', w_sfade_raw, w_shad_raw), label='Face Deep -> Shallow')
+    w_shfade = g.math('ADD', w_shfade_raw, deep_xfer, label='W ShallowFade')
+    s2 = g.math('SUBTRACT', 1.0, g.math('ADD', w_sfade, w_shad), clamp=True, label='Effective S2')
+
+    # 皮肤/非皮肤两套全局色温染色（Skin*Tint / Post*Tint）
     g.parent_frame = fr_glow
-    gi_g = g.sub_input(label='Glow & Tint Inputs')
-    tint = g.mix(s2, gi_g.outputs['Deep'], gi_g.outputs['Shallow'], label='Shallow/Deep Blend')
-    far2 = g.smooth(gi_g.outputs['T'], hi, g.math('ADD', hi, g.math('MULTIPLY', s, 2.0)), label='Lit Inner Mask')
-    sss = g.math('MULTIPLY', g.math('MULTIPLY', s1, g.math('SUBTRACT', 1.0, far2)), gi_g.outputs['Glow Amount'], label='Terminator Band')
-    litc = g.mix(sss, gi_g.outputs['Lit Base'], gi_g.outputs['Terminator Glow'], label='Lit + Warm Glow')
-    tint = g.vmath('MULTIPLY', tint, gi_g.outputs['Hair Shadow Tint']).outputs[0]
-    litc = g.vmath('MULTIPLY', litc, gi_g.outputs['Hair Light Tint']).outputs[0]
-    tint = g.mix(s1, tint, litc, label='Final Shade Tint')
+    gi_g = g.sub_input(label='Tint & Band Inputs')
+    skin_w = g.math('MAXIMUM', gi_g.outputs['Skin Mask'], gi_g.outputs['Is Face'], clamp=True, label='Skin Temp Mask')
+
+    def _band_tint(key, tag):
+        return g.mix(skin_w, POST_TINTS[key], SKIN_TINTS[key], label=f'Tint {tag}')
+
+    t_sfade = _band_tint('shadow_fade', 'ShadowFade')
+    t_shad = _band_tint('shadow', 'Shadow')
+    t_shfade = _band_tint('shallow_fade', 'ShallowFade')
+    t_shal = _band_tint('shallow', 'Shallow')
+    t_sss = _band_tint('sss', 'SSS')
+    t_front = _band_tint('front', 'Front')
+
+    deep_mix = g.vmath('ADD', g.vmath('SCALE', t_sfade, w_sfade).outputs[0],
+                       g.vmath('SCALE', t_shad, w_shad).outputs[0], label='Deep 2-Band Tint').outputs[0]
+    deep_col = g.vmath('MULTIPLY', deep_mix, gi_g.outputs['Deep'], label='Deep x Palette').outputs[0]
+    shal_mix = g.vmath('ADD', g.vmath('SCALE', t_shfade, w_shfade).outputs[0],
+                       g.vmath('SCALE', t_shal, w_shal).outputs[0], label='Shallow 2-Band Tint').outputs[0]
+    shal_col = g.vmath('MULTIPLY', shal_mix, gi_g.outputs['Shallow'], label='Shallow x Palette').outputs[0]
+    dark_sum = g.vmath('MULTIPLY', g.vmath('ADD', deep_col, shal_col).outputs[0],
+                       gi_g.outputs['Hair Shadow Tint'], label='Dark x Hair Shadow Tint').outputs[0]
+
+    sss_col = g.mix(gi_g.outputs['Glow Amount'], t_sss, gi_g.outputs['Terminator Glow'], label='SSS + Terminator Glow')
+    front_col = g.vmath('MULTIPLY', t_front, gi_g.outputs['Lit Base'], label='Front x Lit Base').outputs[0]
+    bright_raw = g.vmath('ADD',
+                         g.vmath('ADD', g.vmath('SCALE', sss_col, w_sss).outputs[0],
+                                 g.vmath('SCALE', front_col, w_front).outputs[0]).outputs[0],
+                         g.vmath('SCALE', gi_g.outputs['Lit Base'], w_lit).outputs[0],
+                         label='SSS + Front + Lit').outputs[0]
+    bright_sum = g.vmath('MULTIPLY', bright_raw, gi_g.outputs['Hair Light Tint'], label='Bright x Hair Light Tint').outputs[0]
+    tint = g.vmath('ADD', dark_sum, bright_sum, label='7-Band Shade Tint').outputs[0]
+
+    hi = g.math('ADD', gi_g.outputs['Light Edge'], a)
     inner = g.smooth(gi_g.outputs['T'], g.math('ADD', hi, .025), g.math('ADD', hi, .16))
     amount = g.math('MULTIPLY', gi_g.outputs['Additional Band'], g.math('MULTIPLY', inner, .20))
     tint = g.mix(amount, tint, WHITE, label='Additional Highlight Band')
-    protect = g.math('MULTIPLY', gi_g.outputs['Skin Protection'],
-                     g.math('MAXIMUM', gi_g.outputs['Skin Mask'], gi_g.outputs['Is Face']))
+    protect = g.math('MULTIPLY', gi_g.outputs['Skin Protection'], skin_w)
     tint = g.mix(protect, tint, g.vmath('MAXIMUM', tint, (.36, .30, .29)).outputs[0])
-    lit = g.vmath('MULTIPLY', gi_g.outputs['Base Color'], tint, label='Albedo x Shade Tint').outputs[0]
+
+    # 按明暗向暗部渐进施加 Albedo Purify（受光面 power=1.0 保持白净，暗部 1.4375+0.2875*L 提纯，极暗织物防死黑）
+    g.parent_frame = fr_pur
+    gi_p = g.sub_input(label='Purify Inputs')
+    base_safe = g.vmath('MAXIMUM', gi_p.outputs['Base Color'], (0.0, 0.0, 0.0), label='Safe Base Color').outputs[0]
+    base_lum = g.vmath('DOT_PRODUCT', base_safe, (0.29, 0.60, 0.11), label='Purify Luma').outputs['Value']
+    purify_pow_dark = g.math('MULTIPLY_ADD', base_lum, 0.2875, 1.4375, label='1.4375 + 0.2875*L')
+    lit_prog = g.math(
+        'ADD',
+        g.math('ADD', w_lit, w_front),
+        g.math('ADD', g.math('MULTIPLY', w_sss, 0.60), g.math('MULTIPLY', w_shal, 0.25)),
+        clamp=True,
+        label='Lit Progression (yn)',
+    )
+    eff_pow = g.mix(lit_prog, purify_pow_dark, 1.0, kind='FLOAT', label='Shadow-Progressive Power')
+    dark_protect = g.smooth(base_lum, 0.03, 0.14, label='Dark Cloth Anti-Crush')
+    non_skin = g.math('MULTIPLY', g.math('SUBTRACT', 1.0, skin_w, clamp=True), gi_p.outputs['Not Eye'], label='Non-Skin Gate')
+    purify_w = g.math('MULTIPLY', g.math('MULTIPLY', gi_p.outputs['Albedo Purify'], non_skin),
+                      dark_protect, clamp=True, label='Effective Purify Weight')
+    final_pow = g.mix(purify_w, 1.0, eff_pow, kind='FLOAT', label='Final Purify Gamma')
+    purify_gm = g.n('ShaderNodeGamma', label='Shadow Albedo Purify Gamma')
+    g.L(base_safe, purify_gm.inputs['Color'])
+    g.L(final_pow, purify_gm.inputs['Gamma'])
+    lit = g.vmath('MULTIPLY', purify_gm.outputs[0], tint, label='Purified Albedo x 7-Band Tint').outputs[0]
     g.parent_frame = None
 
     g.L(lit, go.inputs['Lit'])
     g.L(s2, go.inputs['S2'])
-    return _finalize_sub(ng, frame_order=[fr_step, fr_glow])
+    return _finalize_sub(ng, frame_order=[fr_step, fr_glow, fr_pur])
 
 
 # ---------------------------------------------------------------------------
@@ -644,20 +742,48 @@ def _build_specular(suffix, reuse_existing):
     ns = g.vmath('NORMALIZE', g.mix(sphere_fac, gi_s.outputs['Normal'], dhn, kind='VECTOR', label='Spec Normal')).outputs[0]
 
     g.parent_frame = fr_glo
-    gi_g = g.sub_input(label='Glossy Lobe Inputs')
-    gl = g.n('ShaderNodeBsdfGlossy', label='Glossy Lobe')
-    rough_raw = g.math('MULTIPLY_ADD', gi_g.outputs['Glossiness'], -0.85, 1.0)
-    rough = g.math('MAXIMUM', g.math('MINIMUM', rough_raw, 0.95), 0.08, label='Roughness [0.08..0.95]')
-    g.L(rough, gl.inputs['Roughness'])
-    g.L(gi_g.outputs['Material Anisotropy'], gl.inputs['Anisotropy'])
-    g.L(ns, gl.inputs['Normal'])
-    rgb = g.n('ShaderNodeShaderToRGB')
-    g.L(gl.outputs[0], rgb.inputs[0])
-    v = g.n('ShaderNodeRGBToBW')
-    g.L(rgb.outputs[0], v.inputs[0])
-    thr = g.math('SUBTRACT', 1.2, g.math('MULTIPLY', gi_g.outputs['Spec Size'], 1.1))
-    sp_b = g.smooth(v.outputs[0], thr, g.math('ADD', thr, gi_g.outputs['Spec Soft']), label='Body/Metal Spec Step')
-    sp_b = g.math('MULTIPLY', sp_b, gi_g.outputs['Spec Mask'])
+    gi_g = g.sub_input(label='Toon-GGX Inputs')
+    # 实机逐灯 Toon-GGX 截断高光：由 A.G * _Glossiness (Glossiness) 驱动粗糙度与 GGX D 项，
+    # 介电质 F0=0.04、金属 F0=BaseColor，允许超 1.0 HDR 高光能量流入合成器触发 4 层 Bloom。
+    le_s = g.n('ShaderNodeLightEvaluation', label='Spec LightEval')
+    le_s.mode = 'DIFFUSE'
+    g.L(ns, le_s.inputs['Normal'])
+    l_spec = le_s.outputs['Direction']
+    h_body = g.vmath('NORMALIZE', g.vmath('ADD', l_spec, geo.outputs['Incoming']).outputs[0], label='Per-Light Half Vector').outputs[0]
+    nl_b = g.vmath('DOT_PRODUCT', ns, l_spec, label='GGX N·L').outputs['Value']
+    nh_b_raw = g.vmath('DOT_PRODUCT', ns, h_body, label='GGX N·H').outputs['Value']
+    lh_b = g.vmath('DOT_PRODUCT', h_body, l_spec, label='GGX L·H').outputs['Value']
+    # 各向异性微拉伸：沿垂直切线拉伸半程角（Material Anisotropy > 0 时缎面/拉丝金属生效）
+    aniso_dn = g.vmath('DOT_PRODUCT', (0.0, 0.0, 1.0), ns).outputs['Value']
+    aniso_t = g.vmath('NORMALIZE', g.vmath('ADD', g.vmath('SUBTRACT', (0.0, 0.0, 1.0),
+                      g.vmath('SCALE', ns, aniso_dn).outputs[0]).outputs[0], (0.0, 0.001, 0.0)).outputs[0],
+                      label='Aniso Tangent').outputs[0]
+    aniso_shift = g.math('MULTIPLY', g.math('ABSOLUTE', g.vmath('DOT_PRODUCT', aniso_t, h_body).outputs['Value']),
+                         g.math('MULTIPLY', gi_g.outputs['Material Anisotropy'], 0.22), label='Aniso Shift')
+    nh_aniso = g.math('ADD', g.math('MAXIMUM', nh_b_raw, 0.0), aniso_shift, clamp=True, label='Aniso N·H')
+    g_val = g.math('MINIMUM', g.math('MAXIMUM', gi_g.outputs['Glossiness'], 0.02), 0.96, label='Clamped Glossiness')
+    size_scale = g.math('MAXIMUM', g.math('MULTIPLY_ADD', gi_g.outputs['Spec Size'], 0.85, 0.25), 0.15, label='Spec Size Scale')
+    nh_shaped = g.math('SUBTRACT', 1.0, g.math('DIVIDE', g.math('SUBTRACT', 1.0, nh_aniso), size_scale), clamp=True, label='Shaped N·H')
+    nh_75 = g.math('MULTIPLY_ADD', nh_shaped, 0.75, 0.25, clamp=True, label='f75(N·H)')
+    lh_75 = g.math('MULTIPLY_ADD', g.math('MAXIMUM', lh_b, 0.0, clamp=True), 0.75, 0.25, clamp=True, label='f75(L·H)')
+    nl_75 = g.math('MULTIPLY_ADD', g.math('MAXIMUM', nl_b, 0.0, clamp=True), 0.75, 0.25, clamp=True, label='f75(N·L)')
+    om_g = g.math('SUBTRACT', 1.0, g_val)
+    al = g.math('MULTIPLY', om_g, om_g, label='alpha = (1-g)^2')
+    a2 = g.math('MULTIPLY', al, al, label='alpha^2')
+    d1 = g.math('MULTIPLY_ADD', g.math('MULTIPLY', nh_75, nh_75), g.math('SUBTRACT', a2, 1.0), 1.00001, label='GGX d1')
+    den = g.math('MULTIPLY',
+                 g.math('MULTIPLY', g.math('MULTIPLY', d1, d1), g.math('MAXIMUM', g.math('MULTIPLY', lh_75, lh_75), 0.1)),
+                 g.math('MULTIPLY_ADD', al, 4.0, 2.0), label='GGX Denominator')
+    # 严格对齐实机 GGX 截断（a2/den - g），避免中低光滑度皮肤/织物和金属平面泛出整片过曝高光
+    dv = g.math('MAXIMUM', g.math('SUBTRACT', g.math('DIVIDE', a2, den), g_val), 0.0, label='Toon-GGX Cut')
+    v_ggx = g.math('DIVIDE', g.math('MULTIPLY', dv, nl_75), g.math('MAXIMUM', al, 1e-3), label='Toon-GGX Energy')
+    edge_soft = g.math('MAXIMUM', gi_g.outputs['Spec Soft'], 0.02, label='Spec Soft Edge')
+    toon_step = g.smooth(v_ggx, 0.15, g.math('ADD', 0.15, edge_soft), label='Toon-GGX Step')
+    hdr_tail = g.math('ADD', 1.0, g.math('MINIMUM', g.math('MAXIMUM', g.math('MULTIPLY', g.math('SUBTRACT', v_ggx, 2.0), 0.08), 0.0), 0.35), label='HDR Bloom Tail')
+    gloss_energy = g.math('MULTIPLY', g.math('MULTIPLY', g_val, g_val), 1.4, clamp=True, label='Matte Gloss Restrain')
+    nl_gate = g.math('MULTIPLY', nl_b, 3.0, clamp=True, label='GGX Lit Gate')
+    sp_b = g.math('MULTIPLY', g.math('MULTIPLY', g.math('MULTIPLY', toon_step, hdr_tail), gloss_energy),
+                  g.math('MULTIPLY', gi_g.outputs['Spec Mask'], nl_gate), label='Body/Metal Toon-GGX')
 
     g.parent_frame = fr_har
     gi_h = g.sub_input(label='Hair & Face Inputs')
@@ -731,15 +857,19 @@ def _build_specular(suffix, reuse_existing):
                        hair['Hair Sphere Strength'], kind='FLOAT'))
     final_hair = g.math('MULTIPLY', g.mix(painted, hs, game_spec, kind='FLOAT'),
                         g.math('LESS_THAN', mode, 2.5))
-    sp = g.math('MULTIPLY', g.mix(hair_on, sp_b, final_hair, kind='FLOAT', label='Select Body/Hair Spec'), hair['Not Eye'])
     debug = 0.0
     for index, value in enumerate((hair['Hair Material ID'], hair['Spec Mask'], range_mask,
                                    game_mask, final_hair), start=1):
         debug = g.mix(g.math('COMPARE', hair['Hair Debug'], index, .1), debug, value, kind='FLOAT')
     g.L(debug, go.inputs['Hair Debug Color'])
     g.L(g.math('MULTIPLY', hair_on, g.math('GREATER_THAN', hair['Hair Debug'], .5)), go.inputs['Hair Debug On'])
-    # 非头发走介电/金属高光色；头发只用发色乘性提亮（上限约 1.9x+0.05），Spec Color 只贡献 12% 轻微色相
-    body_col = g.mix(gi_h.outputs['Metal'], gi_h.outputs['Spec Color'], gi_h.outputs['Base Color'], label='Dielectric vs Metal Tint')
+    # 非头发走实机 Toon-GGX F0（介电质 0.04 / 金属 BaseColor）并允许超 1.0 高光能量驱动合成器 Bloom；
+    # 头发保持发色乘性提亮（上限约 1.9x+0.05），Spec Color 只贡献 12% 轻微色相
+    f0_body = g.mix(gi_h.outputs['Metal'], F0_DIELECTRIC, gi_h.outputs['Base Color'], label='F0 Dielectric vs Metal')
+    body_tint = g.vmath('MULTIPLY', f0_body, gi_h.outputs['Spec Color'], label='F0 x Spec Color').outputs[0]
+    body_gain = g.mix(gi_h.outputs['Metal'], 5.0, 1.15, kind='FLOAT', label='Dielectric vs Metal HDR Gain')
+    body_spec_col = g.vmath('SCALE', body_tint, g.math('MULTIPLY', g.math('MULTIPLY', sp_b, body_gain), hair['Not Eye']),
+                            label='Body/Metal HDR Toon-GGX').outputs[0]
     hair_lift = g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.35).outputs[0],
                         (0.02, 0.02, 0.02), label='Hair Base Lift').outputs[0]
     hair_cap = g.vmath('ADD', g.vmath('SCALE', gi_h.outputs['Base Color'], 1.90).outputs[0],
@@ -751,9 +881,9 @@ def _build_specular(suffix, reuse_existing):
     game_tint = g.vmath('MULTIPLY', hair_base_col,
                         g.mix(hair['Hair Tint'], WHITE, hair['Spec Color'])).outputs[0]
     hair_col = g.mix(painted, hair_col, game_tint, label='Painted Highlight Tint')
-    col = g.mix(hair_on, body_col, hair_col, label='Final Spec Tint')
-    spec_main = g.vmath('SCALE', g.vmath('MULTIPLY', col, sp).outputs[0],
-                        g.math('MULTIPLY_ADD', gi_h.outputs['Metal'], 4.0, 1.0), label='Metal HDR Boost (x5)').outputs[0]
+    hair_spec_col = g.vmath('SCALE', hair_col, g.math('MULTIPLY', final_hair, hair['Not Eye']),
+                            label='Hair Spec Color').outputs[0]
+    spec_main = g.mix(hair_on, body_spec_col, hair_spec_col, label='Select Body Toon-GGX vs Hair')
     h_face = g.vmath('NORMALIZE', g.vmath('ADD', gi_h.outputs['Face Light Dir'], geo.outputs['Incoming']).outputs[0]).outputs[0]
     nh_face = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', gi_h.outputs['Normal'], h_face).outputs['Value'], 0.0)
     face_hi = g.math('POWER', nh_face, 10.0, label='Face (N·H)^10')
@@ -769,7 +899,7 @@ def _build_specular(suffix, reuse_existing):
 
 
 def _build_fresnel_rim(suffix, reuse_existing):
-    """使用视角菲涅尔剪影替代 Goo 屏幕深度差 Rim，与合成器 ZZZ_ScreenSpaceRim 互补。"""
+    """实机能量守恒边缘光：相机距离自适应 + 垂直衰减 + 非金属吃反照率方向色/金属吃 F0。"""
     ng = _sub_tree(
         '_ZZZ53_10_FresnelRim', suffix, reuse_existing,
         inputs=[
@@ -786,26 +916,68 @@ def _build_fresnel_rim(suffix, reuse_existing):
             ('Rim Width', F, 0.6),
             ('Rim Color', C, WHITE),
             ('Rim Pure', F, 0.0),
+            ('Safe Scale', F, 1.0),
+            ('Skin Mask', F, 0.0),
         ],
         outputs=[('Shaded', C), ('Rim Tint', C)],
     )
     g = G(ng)
-    fr_rim = g.frame('01 · View Fresnel Silhouette Rim', color=(0.13, 0.24, 0.21))
-    fr_mix = g.frame('02 · Metal Darken & Safe Screen', color=(0.15, 0.22, 0.25))
+    fr_rim = g.frame('01 · Distance & Vertical Adaptive Fresnel Rim', color=(0.13, 0.24, 0.21))
+    fr_mix = g.frame('02 · Energy-Conserving Rim & HDR-Safe Screen', color=(0.15, 0.22, 0.25))
     go = g.n('NodeGroupOutput')
 
     g.parent_frame = fr_rim
     gi_r = g.sub_input(label='Rim Inputs')
     geo = g.n('ShaderNodeNewGeometry')
+    cd = g.n('ShaderNodeCameraData', label='Rim Camera Distance')
+    cam_dist = g.math('DIVIDE', cd.outputs['View Distance'], gi_r.outputs['Safe Scale'], label='Scaled Cam Distance')
+    d_norm = g.math('MINIMUM', g.math('MULTIPLY', cam_dist, 1.0 / 12.0), 1.0, clamp=True, label='Distance Factor d')
+    lower_base = g.math('MULTIPLY_ADD', d_norm, -0.45,
+                        g.mix(gi_r.outputs['Skin Mask'], 0.65, 0.75, kind='FLOAT'), label='Distance Lower Base')
+    width_shift = g.math('MULTIPLY', g.math('SUBTRACT', 0.6, gi_r.outputs['Rim Width']), 0.14, label='Width Shift')
+    edge_lo = g.math('MAXIMUM', g.math('MINIMUM', g.math('ADD', lower_base, width_shift), 0.88), 0.15, label='Rim Edge Start')
+    edge_span = g.mix(gi_r.outputs['Skin Mask'], 0.30, 0.20, kind='FLOAT', label='Rim Edge Span')
+    edge_hi = g.math('MINIMUM', g.math('ADD', edge_lo, edge_span), 0.98, label='Rim Edge End')
     ndotv = g.math('ABSOLUTE', g.vmath('DOT_PRODUCT', gi_r.outputs['Normal'], geo.outputs['Incoming']).outputs['Value'], label='|N·V|')
     rim_edge = g.math('SUBTRACT', 1.0, ndotv, clamp=True, label='1 - |N·V|')
-    edge_lo = g.math('MAXIMUM', g.math('MINIMUM', g.math('MULTIPLY_ADD', gi_r.outputs['Rim Width'], -0.14, 0.88), 0.88), 0.15, label='Rim Edge Start')
-    r = g.smooth(rim_edge, edge_lo, 0.96, label='Fresnel Rim Step')
-    rim_mask = g.math('MULTIPLY', r, g.math('MULTIPLY', gi_r.outputs['S2'], gi_r.outputs['Not Eye']), label='Lit-Band Rim Mask')
+    r = g.smooth(rim_edge, edge_lo, edge_hi, label='Adaptive Fresnel Rim Step')
+
+    # 垂直衰减（参照 ICE native_lighting.py:162-167）：肩头/头顶受光轮廓清晰，下巴/腋下背向衰减克制
+    sep_n = g.n('ShaderNodeSeparateXYZ', label='Normal Z')
+    g.L(gi_r.outputs['Normal'], sep_n.inputs[0])
+    z_raw = g.math('MULTIPLY_ADD', sep_n.outputs[2], 0.5, 0.5, clamp=True, label='0.5 + 0.5*Nz')
+    z_in = g.mix(gi_r.outputs['Skin Mask'], g.math('MULTIPLY', z_raw, z_raw), z_raw, kind='FLOAT')
+    z_s = g.smooth(z_in, 0.0, 1.0, label='Vertical Smooth z')
+    z5 = g.math('POWER', g.math('MAXIMUM', z_s, 0.0), 5.0, label='z^5')
+    zf = g.mix(gi_r.outputs['Skin Mask'], g.math('MULTIPLY_ADD', z5, 0.3, 0.7),
+               g.math('MULTIPLY_ADD', z5, -0.5, 1.0), kind='FLOAT', label='Skin Vertical Roll')
+    height_att = g.math('MAXIMUM', g.math('MULTIPLY', z_s, zf), 0.1, label='Vertical Attenuation')
+    dist_fade = g.math('SUBTRACT', 1.0,
+                       g.math('MULTIPLY', 0.7, g.math('MULTIPLY_ADD', cam_dist, 0.2, -1.0, clamp=True)),
+                       clamp=True, label='Far Distance Fade')
+    rim_mask = g.math('MULTIPLY',
+                      g.math('MULTIPLY', r, g.math('MULTIPLY', height_att, dist_fade)),
+                      g.math('MULTIPLY', gi_r.outputs['S2'], gi_r.outputs['Not Eye']),
+                      label='Adaptive Rim Mask')
 
     g.parent_frame = fr_mix
     gi_m = g.sub_input(label='Composite Inputs')
-    rim_mul = g.vmath('MULTIPLY', gi_m.outputs['Rim Color'], gi_m.outputs['Base Color'], label='Rim Tint = Rim x Albedo').outputs[0]
+    # 非金属吃反照率方向色（pow(albedo, 0.2) 归一化 * 亮度克制系数），金属吃 F0 (BaseColor)
+    alb_c = g.vmath('MINIMUM', g.vmath('MAXIMUM', gi_m.outputs['Base Color'], (0.0, 0.0, 0.0)).outputs[0],
+                    (1.0, 1.0, 1.0), label='Clamped Albedo').outputs[0]
+    dir_gm = g.n('ShaderNodeGamma', label='Albedo^0.2 Direction')
+    dir_gm.inputs['Gamma'].default_value = 0.2
+    g.L(alb_c, dir_gm.inputs['Color'])
+    dir_raw = dir_gm.outputs[0]
+    dir_sq = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', dir_raw, dir_raw).outputs['Value'], 2.0 ** -14)
+    dir_unit = g.vmath('SCALE', dir_raw, g.math('POWER', dir_sq, -0.5), label='Unit Albedo Hue Dir').outputs[0]
+    lum_a = g.vmath('DOT_PRODUCT', alb_c, (1 / 3, 1 / 3, 1 / 3), label='Albedo Mean Luma').outputs['Value']
+    k_diel = g.math('MULTIPLY', 0.55, g.math('MULTIPLY_ADD', g.math('MULTIPLY', lum_a, lum_a), -0.2, 1.0),
+                    label='Dielectric Rim Restrain')
+    diel_rim = g.vmath('SCALE', dir_unit, k_diel, label='Dielectric Albedo-Dir Rim').outputs[0]
+    metal_rim = g.vmath('SCALE', alb_c, 1.25, label='Metallic F0 Rim').outputs[0]
+    rim_energy = g.mix(gi_m.outputs['Metal'], diel_rim, metal_rim, label='Dielectric Dir vs Metal F0')
+    rim_mul = g.vmath('MULTIPLY', gi_m.outputs['Rim Color'], rim_energy, label='Rim Tint = Rim x Energy').outputs[0]
     rimt = g.mix(gi_m.outputs['Rim Pure'], rim_mul, gi_m.outputs['Rim Color'], label='Rim Pure (hair fresnel)')
     rimc = g.vmath('MULTIPLY', rimt, g.math('MULTIPLY', rim_mask, gi_m.outputs['Rim Strength'])).outputs[0]
     has_mc = g.math('MULTIPLY', gi_m.outputs['MatCap Alpha'], 3.0, clamp=True, label='Has MatCap')
@@ -838,6 +1010,7 @@ def _build_matcap_chrome(suffix, reuse_existing):
             ('Metal', F, 0.0),
             ('Chrome', F, 1.0),
             ('Chrome Tint', F, 1.0),
+            ('MatCap Color Burst', F, 1.0),
         ],
         outputs=[('Color', C)],
     )
@@ -853,7 +1026,13 @@ def _build_matcap_chrome(suffix, reuse_existing):
     amt = g.math('MULTIPLY', gi_m.outputs['MatCap Alpha'], gi_m.outputs['Not Eye'], clamp=True, label='MatCap Amount')
     lerp = g.mix(amt, tot, mc, label='Mode 0: Lerp')
     add = g.vmath('MULTIPLY_ADD', mc, amt, tot, label='Mode 1: Add').outputs[0]
-    half = g.mix(amt, (0.5, 0.5, 0.5, 1.0), mc)
+    # 实机 Overlay MatCap 中灰轴修复：sat(T + (T - 0.5) * ColorBurst)，避免暗部提灰与 0.5 中灰漂移
+    mc_delta = g.vmath('SUBTRACT', mc, (0.5, 0.5, 0.5), label='T - 0.5').outputs[0]
+    mc_burst = g.vmath('SCALE', mc_delta, gi_m.outputs['MatCap Color Burst'], label='(T - 0.5) * ColorBurst').outputs[0]
+    ov_raw = g.vmath('ADD', mc, mc_burst, label='T + (T - 0.5) * ColorBurst').outputs[0]
+    ov_sat = g.vmath('MINIMUM', g.vmath('MAXIMUM', ov_raw, (0.0, 0.0, 0.0)).outputs[0],
+                     (1.0, 1.0, 1.0), label='sat(Overlay MatCap)').outputs[0]
+    half = g.mix(amt, (0.5, 0.5, 0.5, 1.0), ov_sat, label='Overlay Alpha Axis (0.5)')
     ov = g.n('ShaderNodeMix', data_type='RGBA', blend_type='OVERLAY', label='Mode 2: Overlay')
     ov.inputs[0].default_value = 1.0
     g.L(tot, ov.inputs[6])
@@ -907,8 +1086,8 @@ def _build_grade_emission(suffix, reuse_existing):
             ('Color', C, WHITE),
             ('Is Eye', F, 0.0),
             ('Skin Mask', F, 0.0),
-            ('Exposure', F, 0.93),
-            ('Tone Curve', F, 0.15),
+            ('Exposure', F, 1.0),
+            ('Tone Curve', F, 0.0),
             ('Saturation', F, 1.0),
             ('Eye Saturation', F, 1.0),
             ('Emission Color', C, (0.0, 0.0, 0.0, 1.0)),
@@ -1127,8 +1306,8 @@ def build(name=NAME, reuse_existing=True):
     n_entry = grp('entry', '01 · Entry Normalize', fr1)
     wire_from_map(gi1.outputs, n_entry, ('Model Scale', 'Light Dir', 'Face Light Dir', 'Head Forward', 'Head Right', 'Domain'))
 
-    n_albedo = grp('albedo', '02 · Nose Line & Albedo Purify', fr1)
-    wire_from_map(gi1.outputs, n_albedo, ('Base Color', 'Nose Line', 'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color', 'Albedo Purify', 'Skin Mask', 'Stocking Amount', 'Stocking Density', 'Stocking Skin Color', 'Stocking Power', 'Hair Color Curve', 'Cheek Fill'))
+    n_albedo = grp('albedo', '02 · Nose Line & Stocking Prep', fr1)
+    wire_from_map(gi1.outputs, n_albedo, ('Base Color', 'Nose Line', 'Nose Alpha', 'Nose Front', 'Nose Down', 'Nose Color', 'Stocking Amount', 'Stocking Density', 'Stocking Skin Color', 'Stocking Power', 'Hair Color Curve', 'Cheek Fill'))
     wire_from_map(n_entry.outputs, n_albedo, ('Head Forward', 'Head Right', 'Is Face', 'Not Eye'))
 
     n_contact = grp('contact', '03 · AO Contact Shadow', fr1)
@@ -1169,7 +1348,8 @@ def build(name=NAME, reuse_existing=True):
         g.L(n_contact.outputs['Contact Shadow'], nb.inputs['Contact Shadow'])
         g.L(softness_sock, nb.inputs['Softness'])
         wire_from_map(gi2.outputs, nb, ('Light Edge', 'Shadow Depth', 'Glow Amount', 'Terminator Glow', 'Hair Shadow Tint', 'Hair Light Tint',
-                                     'Additional Band', 'Skin Protection', 'Skin Mask'))
+                                     'Additional Band', 'Skin Protection', 'Skin Mask', 'Albedo Purify'))
+        g.L(n_entry.outputs['Not Eye'], nb.inputs['Not Eye'])
         wire_from_map(n_palette.outputs, nb, ('Shallow', 'Deep', 'Lit Base'))
         nb.inputs['Is Face'].default_value = is_face_val
         return nb
@@ -1211,6 +1391,8 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_bands_lit.outputs['S2'], n_rim_lit.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_rim_lit.inputs['Not Eye'])
     wire_from_map(gi3.outputs, n_rim_lit, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Strength', 'Rim Width', 'Rim Color', 'Rim Pure'))
+    g.L(n_entry.outputs['Safe Scale'], n_rim_lit.inputs['Safe Scale'])
+    g.L(gi3.outputs['Skin Mask'], n_rim_lit.inputs['Skin Mask'])
 
     n_rim_base = grp('rim', '10b · Base Unlit Screen', fr3)
     g.L(lit_base_mixed, n_rim_base.inputs['Lit'])
@@ -1220,6 +1402,8 @@ def build(name=NAME, reuse_existing=True):
     g.L(s2_base_mixed, n_rim_base.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_rim_base.inputs['Not Eye'])
     wire_from_map(gi3.outputs, n_rim_base, ('Metal', 'Metal Diffuse Darken', 'MatCap Alpha', 'Rim Width', 'Rim Color', 'Rim Pure'))
+    g.L(n_entry.outputs['Safe Scale'], n_rim_base.inputs['Safe Scale'])
+    g.L(gi3.outputs['Skin Mask'], n_rim_base.inputs['Skin Mask'])
     n_rim_base.inputs['Rim Strength'].default_value = 0.0
 
     n_matcap_lit = grp('matcap', '11a · Per-Light MatCap & Chrome', fr3)
@@ -1227,7 +1411,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_body_lit.outputs['Base Color'], n_matcap_lit.inputs['Base Color'])
     g.L(n_bands_lit.outputs['S2'], n_matcap_lit.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_matcap_lit.inputs['Not Eye'])
-    wire_from_map(gi3.outputs, n_matcap_lit, ('MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint'))
+    wire_from_map(gi3.outputs, n_matcap_lit, ('MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint', 'MatCap Color Burst'))
     g.L(g.vmath('MULTIPLY', gi3.outputs['MatCap'], gi3.outputs['Reflection Tint']).outputs[0],
         n_matcap_lit.inputs['MatCap'])
 
@@ -1236,7 +1420,7 @@ def build(name=NAME, reuse_existing=True):
     g.L(n_body_lit.outputs['Base Color'], n_matcap_base.inputs['Base Color'])
     g.L(s2_base_mixed, n_matcap_base.inputs['S2'])
     g.L(n_entry.outputs['Not Eye'], n_matcap_base.inputs['Not Eye'])
-    wire_from_map(gi3.outputs, n_matcap_base, ('MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint'))
+    wire_from_map(gi3.outputs, n_matcap_base, ('MatCap Alpha', 'MatCap Mode', 'Metal', 'Chrome', 'Chrome Tint', 'MatCap Color Burst'))
     g.L(g.vmath('MULTIPLY', gi3.outputs['MatCap'], gi3.outputs['Reflection Tint']).outputs[0],
         n_matcap_base.inputs['MatCap'])
 

@@ -51,7 +51,14 @@ class NPR53Backend:
         )
 
     @staticmethod
-    def apply_surface_render_state(mat, blend_method, backface_culling, *, screen_refraction=None):
+    def apply_surface_render_state(
+        mat,
+        blend_method,
+        backface_culling,
+        *,
+        screen_refraction=None,
+        transparency_overlap=None,
+    ):
         """Blender 5.3 优先使用 surface_render_method，同时兼容旧 blend_method 属性。"""
         mat.use_backface_culling = bool(backface_culling)
         if hasattr(mat, 'surface_render_method'):
@@ -64,6 +71,8 @@ class NPR53Backend:
             applied = str(blend_method)
         if screen_refraction is not None and hasattr(mat, 'use_screen_refraction'):
             mat.use_screen_refraction = bool(screen_refraction)
+        if transparency_overlap is not None and hasattr(mat, 'use_transparency_overlap'):
+            mat.use_transparency_overlap = bool(transparency_overlap)
         return applied
 
     @staticmethod

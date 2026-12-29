@@ -14,7 +14,7 @@ SMALL_ISLAND = 0.0055 # connected pieces smaller than (this x frame size)^2 get 
 DARK_K = 0.35        # the line is never brighter than DARK_K x the surface brightness (dark cloth keeps a darker line)
 VIEW_PLANE_FACTOR = 0.75  # 描边挤出法线向相机视平面压平的权重（缓解斜角变细/断裂）
 HAIR_Z_OFFSET = 0.0020    # 头发描边壳沿视线微后推系数（乘以画面尺度，减少额前碎发描边黑糊）
-VERSION = '6'
+VERSION = '7'
 C, I = 'NodeSocketColor', 'NodeSocketInt'
 INS = [('Domain', I, 3), ('OtherDataTex', C, (1, 0, 0, 1))] + [
     ('OutlineColor' + (str(k) if k > 1 else ''), C, (0.05, 0.05, 0.05, 1)) for k in range(1, 6)]
@@ -66,23 +66,31 @@ def shader_group(owner, name=SHADER):
 
     g.parent_frame = fr_dark
     gi_d = g.sub_input(label='Base Color Input')
-    # Keep the palette hue; only scale it down when the surface is darker than DARK_K x palette brightness.
+    # 绝区零实机描边色曲线：pow(0.5 * OutlineColor, 1.5)，避免高饱和/浅色 OutlineColor 线框发白
+    half_col = g.vmath('MAXIMUM', g.vmath('SCALE', picked, 0.5, label='0.5 x OutlineColor').outputs[0],
+                       (0.0, 0.0, 0.0), label='Clamp >= 0').outputs[0]
+    shaped_gm = g.n('ShaderNodeGamma', label='pow(0.5 * OutlineColor, 1.5)')
+    shaped_gm.inputs['Gamma'].default_value = 1.5
+    g.L(half_col, shaped_gm.inputs['Color'])
+    shaped = shaped_gm.outputs[0]
+    # 暗面亮度上限保护：表面暗于描边时按 DARK_K 等比收敛，防止深色衣物描边泛亮
     luma = (0.2126, 0.7152, 0.0722)
     base_l = g.math('MULTIPLY', g.vmath('DOT_PRODUCT', gi_d.outputs['Base Color'], luma).outputs['Value'], DARK_K, label='Surface Luma x 0.35')
-    pal_l = g.math('ADD', g.vmath('DOT_PRODUCT', picked, luma).outputs['Value'], 1e-4, label='Palette Luma')
+    pal_l = g.math('ADD', g.vmath('DOT_PRODUCT', shaped, luma).outputs['Value'], 1e-4, label='Shaped Outline Luma')
     ratio = g.math('MINIMUM', g.math('DIVIDE', base_l, pal_l), 1.0, clamp=True, label='Dark Clamp Ratio')
 
     g.parent_frame = fr_lit
-    # 受光动态描边因子：迎光略亮、背光保留暗部收敛（若无 LightDirectionWS 属性则退化为 1.0）
+    # 受光动态描边因子：迎光略亮、背光收敛（近似实机 lerp(0.01, 1, 0.5 + 0.5*sat(N·L))，无属性时退化为 1.0）
     l_attr = g.n('ShaderNodeAttribute', attribute_type='GEOMETRY', attribute_name='LightDirectionWS', label='LightDirectionWS')
     o_geo = g.n('ShaderNodeNewGeometry')
     has_l = g.math('GREATER_THAN', g.vmath('LENGTH', l_attr.outputs['Vector']).outputs['Value'], 0.5, label='Has Light Attr')
     l_unit = g.vmath('NORMALIZE', l_attr.outputs['Vector']).outputs[0]
-    ndotl = g.vmath('DOT_PRODUCT', o_geo.outputs['Normal'], l_unit).outputs['Value']
-    hl = g.math('MULTIPLY_ADD', ndotl, 0.5, 0.5, clamp=True, label='Half-Lambert')
-    lit_k = g.mix(has_l, 1.0, g.math('MULTIPLY_ADD', hl, 0.22, 0.78), kind='FLOAT', label='Lit Dynamic Scale [0.78..1.0]')
+    # 描边壳面法线朝内翻转，取反还原表面外法线
+    surf_n = g.vmath('SCALE', o_geo.outputs['Normal'], -1.0, label='Outward Surface Normal').outputs[0]
+    ndotl = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', surf_n, l_unit).outputs['Value'], 0.0, clamp=True, label='sat(N·L)')
+    lit_k = g.mix(has_l, 1.0, g.math('MULTIPLY_ADD', ndotl, 0.45, 0.55), kind='FLOAT', label='Lit Dynamic Scale [0.55..1.0]')
     em = g.n('ShaderNodeEmission', label='Outline Emission')
-    g.L(g.vmath('SCALE', picked, g.math('MULTIPLY', ratio, lit_k), label='Final Outline Color').outputs[0], em.inputs['Color'])
+    g.L(g.vmath('SCALE', shaped, g.math('MULTIPLY', ratio, lit_k), label='Final Outline Color').outputs[0], em.inputs['Color'])
     g.parent_frame = None
 
     g.L(em.outputs[0], go.inputs['Shader'])

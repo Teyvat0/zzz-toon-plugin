@@ -272,8 +272,12 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     bloom = N.new('CompositorNodeGroup'); bloom.node_tree = compositor_post.build_bloom_group(owner)
     bloom.name = compositor_post.BLOOM_GROUP
     bloom.inputs['Enabled'].default_value = 1.0
-    bloom.inputs['Threshold'].default_value = 1.0
-    bloom.inputs['Intensity'].default_value = 0.28
+    bloom.inputs['Mode'].default_value = 1.0
+    bloom.inputs['Threshold'].default_value = 0.58
+    bloom.inputs['Intensity'].default_value = 0.72
+    bloom.inputs['Radius'].default_value = 1.0
+    bloom.inputs['SoftGlow'].default_value = 1.0
+    bloom.inputs['Tint'].default_value = (1.0, 1.0, 1.0, 1.0)
     L.new(pre_bloom, bloom.inputs['Image'])
 
     lut = N.new('CompositorNodeGroup'); lut.node_tree = compositor_post.build_lut_group(owner)

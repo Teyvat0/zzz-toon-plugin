@@ -31,7 +31,7 @@ from zzz_mmd_toon.mapping import resources  # noqa: E402
 from zzz_mmd_toon.shader import backend as shader_backend  # noqa: E402
 
 
-def _fake_bpy(version=(5, 3, 0), version_string='5.3.0', *, goo_nodes=False, npr53_nodes=False,
+def _fake_bpy(version=(5, 3, 0), version_string='5.3.0', *, npr53_nodes=False,
               legacy_blend=True, surface_method=False, mmd_tools=True):
     mat_props = {}
     if legacy_blend:
@@ -44,9 +44,6 @@ def _fake_bpy(version=(5, 3, 0), version_string='5.3.0', *, goo_nodes=False, npr
         PoseBone=types.SimpleNamespace(mmd_bone=object()) if mmd_tools else types.SimpleNamespace(),
         NodeSocket=type('NodeSocket', (), {}),
     )
-    if goo_nodes:
-        for t in capabilities.GOO_REQUIRED_NODES:
-            setattr(types_ns, t, object)
     if npr53_nodes:
         for t in capabilities.NPR53_REQUIRED_NODES:
             setattr(types_ns, t, object)
@@ -258,20 +255,13 @@ class ArchitectureTests(unittest.TestCase):
 
 
 class CapabilitiesMatrixTests(unittest.TestCase):
-    def test_goo44_ready(self):
-        fake = _fake_bpy((4, 4, 3), '4.4.3 Goo Engine', goo_nodes=True, mmd_tools=True)
-        rep = capabilities.probe(fake)
-        self.assertTrue(rep['is_goo_engine'])
-        self.assertTrue(rep['has_goo_nodes'])
-        self.assertEqual(rep['active_backend'], 'goo44')
-        self.assertTrue(rep['can_scan'])
-        self.assertTrue(rep['can_render'])
-        self.assertEqual(capabilities.require_render_backend(fake)['active_backend'], 'goo44')
+    def test_only_npr53_backend_registered(self):
+        self.assertEqual(list(shader_backend.list_backends().keys()), ['npr53'])
 
     def test_vanilla_44_can_scan_cannot_render(self):
-        fake = _fake_bpy((4, 4, 3), '4.4.3', goo_nodes=False, npr53_nodes=False, mmd_tools=True)
+        fake = _fake_bpy((4, 4, 3), '4.4.3', npr53_nodes=False, mmd_tools=True)
         rep = capabilities.probe(fake)
-        self.assertFalse(rep['has_goo_nodes'])
+        self.assertNotIn('has_goo_nodes', rep)
         self.assertIsNone(rep['active_backend'])
         self.assertTrue(rep['can_scan'])
         self.assertFalse(rep['can_render'])
@@ -281,7 +271,7 @@ class CapabilitiesMatrixTests(unittest.TestCase):
     def test_blender_53_detects_and_activates_npr53(self):
         fake = _fake_bpy(
             (5, 3, 0), '5.3.0',
-            goo_nodes=False, npr53_nodes=True,
+            npr53_nodes=True,
             legacy_blend=False, surface_method=True, mmd_tools=True,
         )
         rep = capabilities.probe(fake)
@@ -297,7 +287,7 @@ class CapabilitiesMatrixTests(unittest.TestCase):
         self.assertEqual(backend.name, 'npr53')
 
     def test_missing_mmd_tools_blocks_scan_and_render(self):
-        fake = _fake_bpy((4, 4, 3), '4.4.3 Goo Engine', goo_nodes=True, mmd_tools=False)
+        fake = _fake_bpy((5, 3, 0), '5.3.0', npr53_nodes=True, mmd_tools=False)
         rep = capabilities.probe(fake)
         self.assertFalse(rep['can_scan'])
         self.assertFalse(rep['can_render'])

@@ -11,19 +11,19 @@ CORE = ROOT / 'zzz_mmd_toon' / 'shader' / 'toon_core.py'
 
 EXPECTED = {
     '_ZZZ53_01_Entry': (6, 8),
-    '_ZZZ53_02_AlbedoPrep': (18, 1),
+    '_ZZZ53_02_AlbedoPrep': (16, 1),
     '_ZZZ53_03_ContactShadow': (2, 1),
     '_ZZZ53_04_NormalBlend': (2, 2),
     '_ZZZ53_05_BodyLighting': (11, 5),
     '_ZZZ53_06_FaceSDF': (21, 3),
     '_ZZZ53_07_ShadePalette': (5, 3),
-    '_ZZZ53_08_ToonBands': (17, 2),
+    '_ZZZ53_08_ToonBands': (19, 2),
     '_ZZZ53_09_Specular': (36, 4),
-    '_ZZZ53_10_FresnelRim': (13, 2),
+    '_ZZZ53_10_FresnelRim': (15, 2),
     '_ZZZ53_12_GradeEmission': (9, 2),
     '_ZZZ53_13_OutputAOV': (21, 6),
 }
-EXPECTED['_ZZZ53_11_MatCapChrome'] = (10, 1)
+EXPECTED['_ZZZ53_11_MatCapChrome'] = (11, 1)
 
 
 def _ports():

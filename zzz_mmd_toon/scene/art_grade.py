@@ -24,12 +24,12 @@ COLOR_CONTROLS = ('Highlight Tint', 'Midtone Tint', 'Shadow Tint')
 
 # Bloom strength and LUT strength are part of each look.
 PRESETS = {
-    '游戏标准': (1., 1.02, .93, .14, 1., .04, .08, .25, 1.),
-    '角色展示': (1.06, 1.07, .89, .25, .73, .13, .12, .28, .83),
-    '室外晴天': (1.14, 1.09, 1.02, .30, 1.13, 0., .06, .17, .79),
-    '夜间霓虹': (1.15, .9, .70, .12, .65, .18, .11, .43, .9),
-    '舞台演出': (1.18, 1.04, .82, .22, .85, .18, .14, .36, .85),
-    '柔光摄影': (1.01, 1.12, 1.09, .34, .89, .09, 0., .16, .60),
+    '游戏标准': (1., 1.02, 1.00, .14, 1., .04, .08, .72, 1.),
+    '角色展示': (1.06, 1.07, .94, .25, .73, .13, .12, .76, .83),
+    '室外晴天': (1.14, 1.09, 1.02, .30, 1.13, 0., .06, .58, .79),
+    '夜间霓虹': (1.15, .9, .78, .12, .65, .18, .11, .96, .9),
+    '舞台演出': (1.18, 1.04, .88, .22, .85, .18, .14, .84, .85),
+    '柔光摄影': (1.01, 1.12, 1.09, .34, .89, .09, 0., .64, .60),
 }
 
 
@@ -122,5 +122,9 @@ def apply_preset(scene, name):
     }[name]
     for socket, color in zip(COLOR_CONTROLS, tint):
         grade.inputs[socket].default_value = color
-    tree.nodes[post.BLOOM_GROUP].inputs['Intensity'].default_value = values[7]
-    tree.nodes[post.LUT_GROUP].inputs['Strength'].default_value = values[8]
+    bloom_node = tree.nodes.get(post.BLOOM_GROUP)
+    if bloom_node is not None and 'Intensity' in bloom_node.inputs:
+        bloom_node.inputs['Intensity'].default_value = values[7]
+    lut_node = tree.nodes.get(post.LUT_GROUP)
+    if lut_node is not None and 'Strength' in lut_node.inputs:
+        lut_node.inputs['Strength'].default_value = values[8]

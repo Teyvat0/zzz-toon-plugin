@@ -16,7 +16,7 @@ INPUTS = [
     ('Surface', 'Normal', V, (0, 0, 0), -1, 1),
     ('Surface', 'Normal Blend', F, 1.0, 0, 1),  # lightmap normal vs geometry normal
     ('Surface', 'Light Dir', V, (0.3, -0.6, 0.7), -1, 1),
-    ('Surface', 'Albedo Purify', F, 0.0, 0, 1),
+    ('Surface', 'Albedo Purify', F, 1.0, 0, 1),
     ('Shade', 'Shade Bias', F, 0.0, -2, 2),
     ('Shade', 'AO', F, 1.0, 0, 1),
     ('Shade', 'Contact Strength', F, 1.0, 0, 1),   # near-field AO contact shadow strength (0 = off)
@@ -76,9 +76,9 @@ INPUTS = [
     ('MatCap', 'MatCap Alpha', F, 0.0, 0, 1),   # amount (alpha burst x mask)
     ('MatCap', 'MatCap Mode', F, 2.0, 0, 2),    # 0 lerp, 1 add, 2 overlay
     ('Grade', 'Eye Saturation', F, 1.0, 0, 2),
-    ('Grade', 'Tone Curve', F, 0.15, 0, 1),
+    ('Grade', 'Tone Curve', F, 0.0, 0, 1),
     ('Grade', 'Saturation', F, 1.0, 0, 2),
-    ('Grade', 'Exposure', F, 0.93, 0, 4),
+    ('Grade', 'Exposure', F, 1.0, 0, 4),
     ('Emission', 'Emission Color', C, (0, 0, 0, 1), 0, 1),
     ('Emission', 'Emission Strength', F, 0.0, 0, 20),
     ('Stocking', 'Stocking Amount', F, 0.0, 0, 1),
@@ -113,7 +113,7 @@ DESCRIPTIONS = {
     'Rim Strength': '材质内屏幕空间边缘光强度',
     'Rim AOV Strength': '输出到合成器 AOV Rim 的强度（0 关闭）',
     'Nose Shade': '侧面光照时鼻侧投影（FaceMap.G）的锐化强度（0~1）',
-    'Albedo Purify': '非皮肤反照率色彩提纯曲线强度（0=关闭，1=按亮度增强色彩纯度）',
+    'Albedo Purify': '非皮肤暗部反照率提纯曲线强度（随明暗向暗部渐进施加 1.4375+0.2875*L，受光面保持 1.0 白净，黑丝/极暗织物自动防死黑）',
     'Glossiness': '高光光滑度（乘以 Smooth 通道后动态控 Glossy Roughness）',
     'Spec Soft': '身体/金属高光阈值过渡柔化宽度（由 JSON _ShapeSoftness 驱动）',
     'Metal Diffuse Darken': '金属漫反射压暗系数（1 - k * Metal，默认 0.96 保留金属反光对比）',
@@ -168,6 +168,7 @@ NPR_EXTENSION_INPUTS = [
     ('Material Controls', 'Skin Protection', F, 0., 0, 1),
     ('Material Controls', 'Material Anisotropy', F, 0., 0, 1),
     ('Material Controls', 'Reflection Tint', C, (1., 1., 1., 1.), 0, 1),
+    ('Material Controls', 'MatCap Color Burst', F, 1.0, 0, 4),
 ]
 
 

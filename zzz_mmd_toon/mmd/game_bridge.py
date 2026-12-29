@@ -169,6 +169,7 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
     old_blend = shader_backend.get_surface_blend_mode(source)
     old_cull = source.use_backface_culling
     old_refraction = getattr(source, 'use_raytrace_refraction', False)
+    old_overlap = getattr(source, 'use_transparency_overlap', None)
     created = []; group = None; owned_native = None
     try:
         group, surface_shader = _copy_graph(surface, owner)
@@ -339,7 +340,10 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
             target_blend = 'HASHED'
             if hasattr(source, 'use_raytrace_refraction'):
                 source.use_raytrace_refraction = True
-        shader_backend.apply_surface_render_state(source, target_blend, raster['enabled'])
+        overlap = False if (target_blend == 'BLEND' and not is_shadow and special != 'GLASS') else None
+        shader_backend.apply_surface_render_state(
+            source, target_blend, raster['enabled'], transparency_overlap=overlap,
+        )
         if target_blend == 'BLEND':
             if hasattr(source, 'use_transparent_shadow') and hasattr(surface, 'use_transparent_shadow'):
                 source.use_transparent_shadow = bool(surface.use_transparent_shadow)
@@ -361,7 +365,9 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         for a, b in previous: tree.links.new(a, b)
         for node in reversed(created): tree.nodes.remove(node)
         native.node_tree = old_group
-        shader_backend.apply_surface_render_state(source, old_blend, old_cull)
+        shader_backend.apply_surface_render_state(
+            source, old_blend, old_cull, transparency_overlap=old_overlap,
+        )
         if hasattr(source, 'use_raytrace_refraction'):
             source.use_raytrace_refraction = old_refraction
         for key in ('zzz_owner', 'zzz_owned', 'zzz_game_bridge', 'zzz_generic', 'zzz_render_policy', 'zzz_native_tree_ref', 'zzz_native_baseline_diffuse'):

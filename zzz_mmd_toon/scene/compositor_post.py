@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""合成后期链（兼容 Goo 4.4 与 Blender 5.3）：纯数学程序化 3D LUT（1024×32）与 3 级多尺度金字塔 Bloom。"""
+"""合成后期链（Blender 5.3）：纯数学程序化 3D LUT（1024×32）与 4 层宽核 / 经典 3 级多尺度金字塔 Bloom。"""
 from __future__ import annotations
 
 import json
@@ -20,7 +20,7 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '6'
+VERSION = '10'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -31,8 +31,12 @@ _EDITABLE_LUT = json.dumps({
 
 _EDITABLE_BLOOM = json.dumps({
     'Enabled': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
+    'Mode': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
     'Threshold': {'type': 'FLOAT', 'min': 0.0, 'max': 10.0},
     'Intensity': {'type': 'FLOAT', 'min': 0.0, 'max': 3.0},
+    'Radius': {'type': 'FLOAT', 'min': 0.25, 'max': 2.5},
+    'SoftGlow': {'type': 'FLOAT', 'min': 0.0, 'max': 2.0},
+    'Tint': {'type': 'RGBA', 'min': 0.0, 'max': 1.0},
 }, sort_keys=True)
 
 
@@ -50,20 +54,32 @@ def builtin_lut_rgba(size=LUT_SIZE):
     g_lin = _decode_log2(g_grid)
     b_lin = _decode_log2(b_grid)
 
-    # 独立标定的无色偏 Filmic 分式主曲线：暗部微收(0.05->0.047)，中灰与皮肤区忠实还原(0.18->0.180, 0.50->0.507)，柔和肩部保留 HDR 供 Bloom(2.0->1.23)
+    # 独立标定的无色偏 Filmic 分式主曲线（适配 Standard 视图变换 + 合成器 Contrast=1.12 + 4 层 Bloom）：
+    # 暗部清澈(0.05->0.050, +C1.12=0.043)、18%中灰锚定(0.18->0.184)、亮部肤色通透防死白(0.85->0.728, +C=0.861)、
+    # 纯白漫反射留出 Bloom 裕量不硬裁切(1.0->0.807, +C=0.966)、高光肩部保留 HDR 空间供 4 层 Bloom(2.0->1.11, 22.6->1.44)
     def _filmic(x):
-        return (x * (1.60 * x + 0.95)) / (x * (1.00 * x + 0.85) + 1.05)
+        return (x * (1.46 * x + 0.96)) / (x * (1.00 * x + 1.02) + 0.98)
 
     r_out = _filmic(r_lin)
     g_out = _filmic(g_lin)
     b_out = _filmic(b_lin)
 
-    # 适度中灰通透提纯 + 高光自然消色，防止自发光/高光区偏色断层
+    # 中灰适度通透提纯 + 暗部零噪点保护 + 高光柔和向白消色（避免高 HDR 高光/自发光偏黄断层）
     lum = 0.2126 * r_out + 0.7152 * g_out + 0.0722 * b_out
-    sat_boost = 1.0 + 0.08 * np.clip(1.0 - lum / 1.1, -1.0, 1.0)
-    r_fin = np.maximum(0.0, lum + (r_out - lum) * sat_boost)
-    g_fin = np.maximum(0.0, lum + (g_out - lum) * sat_boost)
-    b_fin = np.maximum(0.0, lum + (b_out - lum) * sat_boost)
+    mid_env = np.clip((lum - 0.03) / 0.12, 0.0, 1.0) * np.clip((0.92 - lum) / 0.55, 0.0, 1.0)
+    hi_desat = np.clip((lum - 0.85) / 1.40, 0.0, 0.35)
+    sat_boost = 1.0 + 0.055 * mid_env - hi_desat
+    r_sat = np.maximum(0.0, lum + (r_out - lum) * sat_boost)
+    g_sat = np.maximum(0.0, lum + (g_out - lum) * sat_boost)
+    b_sat = np.maximum(0.0, lum + (b_out - lum) * sat_boost)
+
+    # 肤色亮部清透度微校：仅在暖调亮肤色区(R > G 且中亮区)微收闷黄感，严格保持中性灰轴 R==G==B 无偏色
+    warm_gap = np.clip((r_sat - g_sat) / np.maximum(lum, 1e-4), 0.0, 0.6)
+    skin_lum_gate = np.clip((lum - 0.22) / 0.18, 0.0, 1.0) * np.clip((0.92 - lum) / 0.25, 0.0, 1.0)
+    skin_clean = warm_gap * skin_lum_gate
+    b_fin = b_sat + 0.035 * skin_clean * np.maximum(0.0, r_sat - b_sat)
+    r_fin = r_sat
+    g_fin = g_sat
 
     rgba = np.ones((size, size, size, 4), dtype=np.float32)
     rgba[..., 0] = r_fin
@@ -149,6 +165,7 @@ def builtin_lut_image(owner, size=LUT_SIZE):
     target_name = f'ZZZ_Builtin_LUT_{owner[:8]}' if owner else 'ZZZ_Builtin_LUT'
     for im in bpy.data.images:
         if (im.get('zzz_lut_builtin') and im.get('zzz_owner') == (owner or None)
+                and im.get('zzz_lut_version') == VERSION
                 and tuple(im.size) == (size * size, size) and im.packed_file):
             return im
     rgba = builtin_lut_rgba(size)
@@ -157,6 +174,7 @@ def builtin_lut_image(owner, size=LUT_SIZE):
     im.use_half_precision = False
     _mark_lut_image(im, owner)
     im['zzz_lut_builtin'] = True
+    im['zzz_lut_version'] = VERSION
     im.pixels.foreach_set(rgba.ravel())
     im.update()
     im.pack()
@@ -347,7 +365,7 @@ def external_lut_image(node):
 
 
 def build_lut_group(owner=None):
-    """构建 Goo 4.4 原生 8 角 NEAREST 精确三线性 3D LUT 合成器节点组。"""
+    """构建 Blender 5.3 精确三线性 3D LUT 合成器节点组。"""
     tree, cached = _find_or_create_group(LUT_GROUP, owner, VERSION)
     if cached:
         return tree
@@ -484,8 +502,51 @@ def _blur_level(tree, src, factor_xy, scale_factor=1.0):
     return cur
 
 
+def _blur_height_scaled(tree, src_sock, factor_pct, radius_sock=None, ref_sock=None):
+    """按画面高度归一化半径的高斯模糊（确保 16:9 / 9:16 / 1:1 与 1080p / 4K 光晕比例一致）。
+
+    ref_sock 传入原始全分辨率图像时，会以全画幅高度为基准计算像素半径（需已乘 down_scale）。
+    """
+    blur = tree.nodes.new('CompositorNodeBlur')
+    if is_comp_v5():
+        if 'Type' in blur.inputs:
+            blur.inputs['Type'].default_value = 'Fast Gaussian'
+        rtp = tree.nodes.new('CompositorNodeRelativeToPixel')
+        rtp.data_type = 'VECTOR'
+        rtp.reference_dimension = 'Y'
+        dv = rtp.inputs[0].default_value
+        vec_dim = len(dv) if hasattr(dv, '__len__') else 2
+        val = float(factor_pct) * 0.01
+        rtp.inputs[0].default_value = (val, val) if vec_dim == 2 else (val, val, 0.0)
+        tree.links.new(ref_sock if ref_sock is not None else src_sock, rtp.inputs[2])
+        if radius_sock is not None:
+            vm = tree.nodes.new('ShaderNodeVectorMath')
+            vm.operation = 'SCALE'
+            tree.links.new(rtp.outputs[1], vm.inputs[0])
+            tree.links.new(radius_sock, vm.inputs['Scale'])
+            tree.links.new(vm.outputs['Vector'], blur.inputs['Size'])
+        else:
+            tree.links.new(rtp.outputs[1], blur.inputs['Size'])
+    else:
+        blur.filter_type = 'FAST_GAUSS'
+        blur.use_relative = True
+        blur.factor_x = factor_pct
+        blur.factor_y = factor_pct
+    tree.links.new(src_sock, blur.inputs[0])
+    return blur.outputs[0]
+
+
+def _bloom_level(tree, src, down_scale, screen_height_pct, radius_sock, ref_sock):
+    """独立从高亮输入下采样 -> 以原图高度百分比计算真实像素模糊核 -> 等比上采样。"""
+    cur = scale_relative_node(tree, src, down_scale) if abs(down_scale - 1.0) > 1e-6 else src
+    cur = _blur_height_scaled(tree, cur, screen_height_pct * down_scale, radius_sock, ref_sock=ref_sock)
+    if abs(down_scale - 1.0) > 1e-6:
+        cur = scale_relative_node(tree, cur, 1.0 / down_scale)
+    return cur
+
+
 def build_bloom_group(owner=None):
-    """构建 Goo 4.4 原生 3 级多尺度金字塔 Bloom 节点组。"""
+    """构建支持「游戏 4 层宽核（NAP 风格）」与「经典 3 级金字塔」切换的高度归一化 Bloom 节点组。"""
     tree, cached = _find_or_create_group(BLOOM_GROUP, owner, VERSION)
     if cached:
         return tree
@@ -495,8 +556,12 @@ def build_bloom_group(owner=None):
     for name, kind, dv, lo, hi in (
         ('Image', 'NodeSocketColor', (0., 0., 0., 1.), None, None),
         ('Enabled', 'NodeSocketFloat', 1.0, 0.0, 1.0),
-        ('Threshold', 'NodeSocketFloat', 1.0, 0.0, 10.0),
-        ('Intensity', 'NodeSocketFloat', 0.28, 0.0, 3.0),
+        ('Mode', 'NodeSocketFloat', 1.0, 0.0, 1.0),
+        ('Threshold', 'NodeSocketFloat', 0.58, 0.0, 10.0),
+        ('Intensity', 'NodeSocketFloat', 0.72, 0.0, 3.0),
+        ('Radius', 'NodeSocketFloat', 1.0, 0.25, 2.5),
+        ('SoftGlow', 'NodeSocketFloat', 1.0, 0.0, 2.0),
+        ('Tint', 'NodeSocketColor', (1.0, 1.0, 1.0, 1.0), None, None),
     ):
         sock = tree.interface.new_socket(name=name, in_out='INPUT', socket_type=kind)
         sock.default_value = dv
@@ -507,7 +572,7 @@ def build_bloom_group(owner=None):
     gin, gout = N.new('NodeGroupInput'), N.new('NodeGroupOutput')
     I = gin.outputs
 
-    # 显式 HDR 亮度计算 + 二次软膝阈值提取
+    # 显式 HDR 亮度计算 + 二次软膝阈值提取（默认 0.55 让白衣/发丝/边缘光自然泛出柔光）
     sep = separate_xyz_node(tree)
     L.new(I['Image'], sep.inputs[0])
     lum = _m(
@@ -527,14 +592,30 @@ def build_bloom_group(owner=None):
     weight = _m(tree, 'DIVIDE', _m(tree, 'MAXIMUM', contrib, 0.0), _m(tree, 'MAXIMUM', lum, 1e-4))
     bright = _mix_rgb(tree, 'MULTIPLY', 1.0, I['Image'], weight)
 
-    l1 = _blur_level(tree, bright, 0.8, 1.0)
-    l2 = _blur_level(tree, bright, 2.0, 0.5)
-    l3 = _blur_level(tree, bright, 4.5, 0.25)
+    radius = I['Radius']
+    ref_img = I['Image']
+    l1 = _bloom_level(tree, bright, 0.5, 0.85, radius, ref_img)
+    l2 = _bloom_level(tree, bright, 0.25, 2.20, radius, ref_img)
+    l3 = _bloom_level(tree, bright, 0.125, 5.20, radius, ref_img)
+    l4 = _bloom_level(tree, bright, 0.0625, 11.50, radius, ref_img)
 
-    p1 = _mix_rgb(tree, 'MULTIPLY', 1.0, l1, 0.50)
-    p2 = _mix_rgb(tree, 'MULTIPLY', 1.0, l2, 0.35)
-    p3 = _mix_rgb(tree, 'MULTIPLY', 1.0, l3, 0.20)
-    pyramid = _mix_rgb(tree, 'ADD', 1.0, p1, _mix_rgb(tree, 'ADD', 1.0, p2, p3))
+    # 经典 3 级金字塔（紧致光晕）
+    c1 = _mix_rgb(tree, 'MULTIPLY', 1.0, l1, 0.50)
+    c2 = _mix_rgb(tree, 'MULTIPLY', 1.0, l2, 0.35)
+    c3 = _mix_rgb(tree, 'MULTIPLY', 1.0, l3, 0.20)
+    classic_pyramid = _mix_rgb(tree, 'ADD', 1.0, c1, _mix_rgb(tree, 'ADD', 1.0, c2, c3))
+
+    # 游戏 4 层宽核（贴边亮芯 + 近距光环 + 偏外扩空气宽晕）
+    n1 = _mix_rgb(tree, 'MULTIPLY', 1.0, l1, 0.18)
+    n2 = _mix_rgb(tree, 'MULTIPLY', 1.0, l2, 0.24)
+    n3 = _mix_rgb(tree, 'MULTIPLY', 1.0, l3, 0.32)
+    n4 = _mix_rgb(tree, 'MULTIPLY', 1.0, l4, 0.26)
+    wide_tail = _mix_rgb(tree, 'MULTIPLY', 1.0, _mix_rgb(tree, 'ADD', 1.0, n3, n4), I['SoftGlow'])
+    nap_pyramid = _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'ADD', 1.0, n1, n2), wide_tail)
+
+    is_game = _m(tree, 'GREATER_THAN', I['Mode'], 0.5)
+    pyramid_raw = _mix_rgb(tree, 'MIX', is_game, classic_pyramid, nap_pyramid)
+    pyramid = _mix_rgb(tree, 'MULTIPLY', 1.0, pyramid_raw, I['Tint'])
 
     # 绝区零实机 Bloom 高光软压（x < 0.3 线性，x >= 0.3 立方根柔和压缩，在 0.3 处 C0 连续防高 HDR 死白）
     p_sep = separate_xyz_node(tree)

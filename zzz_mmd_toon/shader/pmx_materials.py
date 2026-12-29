@@ -19,7 +19,7 @@ except ImportError:
     bpy = None
 
 from ..core import node_layout
-from . import backend, toon_outline, toon_surface
+from . import backend, face_sdf_baker, toon_outline, toon_surface
 
 
 ROLE_DOMAIN = {
@@ -203,7 +203,7 @@ PRESETS = {
         'DeepTint': (0.32, 0.25, 0.36, 1.0),
         'SkinMask': 0.0,
         'AlbedoPurify': 0.15,
-        'Softness': 0.035,
+        'Softness': 0.12,
         'LightEdge': 0.665,
         'ShadowDepth': 0.33,
         'GlowAmount': 0.60,
@@ -221,10 +221,10 @@ PRESETS = {
         'MatCapAlpha': 0.18,
         'EmissionStrength': 0.0,
         'emissive_from_base': False,
-        'StockingAmount': 0.85,
-        'StockingDensity': 0.62,
-        'StockingSkinColor': (0.85, 0.64, 0.56, 1.0),
-        'StockingPower': 2.2,
+        'StockingAmount': 0.90,
+        'StockingDensity': 0.80,
+        'StockingSkinColor': (0.60, 0.42, 0.37, 1.0),
+        'StockingPower': 1.90,
         'OutlinePalette': (0.20, 0.16, 0.24),
     },
     'weapon': {
@@ -285,6 +285,7 @@ PRESETS = {
 
 _MATCAP_CACHE = {}
 _FACE_SDF_CACHE = {}
+_BAKED_FACE_SDF_CACHE = {}
 
 
 def generate_face_sdf_rgba(anchor=None, size: int = 512) -> np.ndarray:
@@ -380,7 +381,7 @@ def studio_matcap_rgba(size: int = 256) -> np.ndarray:
     return out
 
 
-def _packed_generated_image(cache, key, name, arr, colorspace, owner):
+def _packed_generated_image(cache, key, name, arr, colorspace, owner, *, float_buffer: bool = False):
     cached = cache.get(key)
     try:
         if cached is not None and bpy.data.images.get(cached.name) == cached:
@@ -389,10 +390,21 @@ def _packed_generated_image(cache, key, name, arr, colorspace, owner):
         pass
     h, w, _ = arr.shape
     is_data = (colorspace == 'Non-Color')
-    im = bpy.data.images.new(name, width=w, height=h, alpha=True, float_buffer=False, is_data=is_data)
+    im = bpy.data.images.new(
+        name,
+        width=w,
+        height=h,
+        alpha=True,
+        float_buffer=bool(float_buffer),
+        is_data=is_data,
+    )
     im.colorspace_settings.name = colorspace
     im.alpha_mode = 'CHANNEL_PACKED'
-    im.pixels.foreach_set(arr.ravel().tolist())
+    flat = np.ascontiguousarray(arr, dtype=np.float32).ravel()
+    try:
+        im.pixels.foreach_set(flat)
+    except TypeError:
+        im.pixels.foreach_set(flat.tolist())
     im['zzz_owned'] = True
     im['zzz_owner'] = owner
     im.update()
@@ -428,8 +440,107 @@ def face_sdf_image(owner: str, anchor=None):
     )
 
 
+def is_dual_channel_sdf_array(rgba: np.ndarray) -> bool:
+    """判定外部/自定义 SDF RGBA 数组是否为双通道（R=LTR, G=RTL 强负相关），以安全兼容单/双通道图。"""
+    if rgba is None:
+        return False
+    arr = np.asarray(rgba, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[2] < 3 or arr.size == 0:
+        return False
+    r = arr[..., 0]
+    g = arr[..., 1]
+    if arr.shape[2] >= 4:
+        a = arr[..., 3]
+        valid = np.isfinite(r) & np.isfinite(g) & np.isfinite(a) & (a > 0.2)
+    else:
+        valid = np.isfinite(r) & np.isfinite(g)
+    # 排除背景纯黑/纯白/纯黄常量像素，只统计扫影过渡带像素
+    active = valid & (r > 0.03) & (r < 0.97) & (g > 0.03) & (g < 0.97)
+    if int(active.sum()) < 32:
+        return False
+    rv = r[active]
+    gv = g[active]
+    std_r = float(np.std(rv))
+    std_g = float(np.std(gv))
+    if std_r < 0.12 or std_g < 0.12:
+        return False
+    corr = float(np.corrcoef(rv, gv)[0, 1])
+    if not math.isfinite(corr):
+        return False
+    return corr < -0.55
+
+
+def _detect_custom_sdf_is_dual(image) -> bool:
+    """安全探测自定义外部 SDF 贴图是否为双通道（R=LTR, G=RTL），异常时保守回退单通道。"""
+    if image is None:
+        return False
+    try:
+        w, h = int(image.size[0]), int(image.size[1])
+        ch = int(getattr(image, 'channels', 4) or 4)
+        if w <= 0 or h <= 0 or ch < 3 or not len(image.pixels):
+            return False
+        buf = np.empty(w * h * ch, dtype=np.float32)
+        image.pixels.foreach_get(buf)
+        arr = buf.reshape((h, w, ch))
+        step_y = max(1, h // 64)
+        step_x = max(1, w // 64)
+        return is_dual_channel_sdf_array(arr[::step_y, ::step_x, :])
+    except Exception:
+        return False
+
+
+def _find_face_mesh_parts(source, face_mesh_parts=None):
+    """获取用于 3D 脸部 SDF 烘焙的网格列表（优先显式传参，否则按 source 材质指针只读发现）。"""
+    if face_mesh_parts is not None:
+        if hasattr(face_mesh_parts, 'data'):
+            return [face_mesh_parts]
+        return [ob for ob in face_mesh_parts if ob is not None]
+    if bpy is None or source is None or not hasattr(bpy, 'data') or not hasattr(bpy.data, 'objects'):
+        return []
+    src_ptr = source.as_pointer() if hasattr(source, 'as_pointer') else None
+    found = []
+    for ob in bpy.data.objects:
+        if getattr(ob, 'type', None) != 'MESH':
+            continue
+        mesh = getattr(ob, 'data', None)
+        mats = getattr(mesh, 'materials', None) if mesh is not None else None
+        if not mats:
+            continue
+        for m in mats:
+            if m is None:
+                continue
+            if m is source or (src_ptr is not None and hasattr(m, 'as_pointer') and m.as_pointer() == src_ptr):
+                found.append(ob)
+                break
+    return found
+
+
+def baked_face_sdf_image(owner: str, mesh_parts, source_material=None, *, resolution: int = 512):
+    """基于 3D 脸部几何 JFA 烘焙 16-bit 浮点精度双通道 Face SDF 图像；退化/异常返回 (None, None)。"""
+    res = face_sdf_baker.bake_face_sdf_from_meshes(
+        mesh_parts,
+        source_material,
+        resolution=int(resolution),
+    )
+    if res is None:
+        return None, None
+    rgba, meta = res
+    key = ('baked_face_sdf', owner, meta['cache_key'], int(resolution))
+    im = _packed_generated_image(
+        _BAKED_FACE_SDF_CACHE,
+        key,
+        f'ZZZ_PMX_BakedFaceSDF_{owner[:6]}',
+        rgba,
+        'Non-Color',
+        owner,
+        float_buffer=True,
+    )
+    im['zzz_sdf_dual_channel'] = True
+    return im, meta
+
+
 def cleanup(owner: str | None = None):
-    for cache in (_MATCAP_CACHE, _FACE_SDF_CACHE):
+    for cache in (_MATCAP_CACHE, _FACE_SDF_CACHE, _BAKED_FACE_SDF_CACHE):
         for k in list(cache.keys()):
             if owner is not None and len(k) >= 2 and k[1] != owner:
                 continue
@@ -441,6 +552,8 @@ def cleanup(owner: str | None = None):
                     bpy.data.images.remove(im)
             except ReferenceError:
                 pass
+    if owner is None:
+        face_sdf_baker.clear_cache()
 
 
 def _is_transparent(row):
@@ -505,7 +618,16 @@ def _native_sphere_source(source):
     return im, stype
 
 
-def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_scale: float = 1.0):
+def build_material(
+    source,
+    row: dict,
+    owner: str,
+    *,
+    face_uv_anchor=None,
+    model_scale: float = 1.0,
+    face_mesh_parts=None,
+    face_sdf_resolution: int = 512,
+):
     """Build a detached (surface, outline, diagnostics) pair for pure-PMX rendering."""
     role = str(row.get('role') or 'body').lower()
     if role not in ROLE_DOMAIN:
@@ -621,6 +743,8 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             core.inputs['Rim AOV Strength'].default_value = 0.0
 
         face_mode_used = 'NONE'
+        sdf_channel_mode = 'NONE'
+        sdf_bake_ms = None
         custom_sdf_path = str(row.get('face_sdf_path') or '').strip()
         if custom_sdf_path and bpy is not None:
             # //相对路径 → 绝对路径（否则 Windows 下被当作网络共享路径而判定文件不存在）
@@ -633,15 +757,15 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             core.inputs['Nose Line'].default_value = 0.0
             core.inputs['Face Spec Mask'].default_value = 0.0
             core.inputs['Face Mask'].default_value = 1.0
+            core.inputs['Face Edge'].default_value = 0.0
+            core.inputs['Face Edge Mirror'].default_value = 0.0
 
             req_mode = str(row.get('face_shade_mode') or 'AUTO')
             use_custom = req_mode == 'CUSTOM_SDF' or (req_mode == 'AUTO' and bool(custom_sdf_path))
-            use_sdf_auto = (
-                req_mode == 'SDF_AUTO'
-                or (req_mode == 'AUTO' and not use_custom and bool(face_uv_anchor and face_uv_anchor.get('symmetric')))
-            )
 
             sdf_img = None
+            sdf_is_dual = False
+            sdf_baked_dual = False
             if req_mode == 'CUSTOM_SDF' and not custom_sdf_path:
                 raise ValueError('已选择「自定义外部 SDF」但未指定贴图路径，请先选择 SDF 贴图文件或切换为自动模式')
             if use_custom and custom_sdf_path:
@@ -667,10 +791,33 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
                     sdf_img['zzz_owned'] = True
                     sdf_img['zzz_owner'] = owner
                     sdf_img['zzz_custom_sdf_path'] = resolved
+                sdf_is_dual = _detect_custom_sdf_is_dual(sdf_img)
                 face_mode_used = 'CUSTOM_SDF'
-            elif use_sdf_auto:
-                sdf_img = face_sdf_image(owner, face_uv_anchor)
-                face_mode_used = 'SDF_AUTO'
+                sdf_channel_mode = 'DUAL_CUSTOM' if sdf_is_dual else 'SINGLE_CUSTOM'
+            elif req_mode in {'SDF_AUTO', 'AUTO'}:
+                resolved_meshes = _find_face_mesh_parts(source, face_mesh_parts)
+                baked_img, baked_meta = (None, None)
+                if resolved_meshes:
+                    baked_img, baked_meta = baked_face_sdf_image(
+                        owner,
+                        resolved_meshes,
+                        source,
+                        resolution=face_sdf_resolution,
+                    )
+                if baked_img is not None:
+                    sdf_img = baked_img
+                    sdf_is_dual = True
+                    sdf_baked_dual = True
+                    face_mode_used = 'SDF_AUTO'
+                    sdf_channel_mode = 'DUAL_BAKED'
+                    if baked_meta:
+                        sdf_bake_ms = baked_meta.get('elapsed_ms')
+                elif req_mode == 'SDF_AUTO' or bool(face_uv_anchor and face_uv_anchor.get('symmetric')):
+                    # 无几何信息或退化网格时安全回退到纯数学 UV 锚点 SDF
+                    sdf_img = face_sdf_image(owner, face_uv_anchor)
+                    sdf_is_dual = False
+                    face_mode_used = 'SDF_AUTO'
+                    sdf_channel_mode = 'SINGLE_MATH'
 
             if sdf_img is not None:
                 core.inputs['Face Normal Mix'].default_value = 0.0
@@ -680,33 +827,47 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
                 n_sdf = tree.nodes.new('ShaderNodeTexImage')
                 n_sdf.name = 'PMX_FaceSDF'
                 n_sdf.image = sdf_img
+                n_sdf.extension = 'EXTEND'
                 n_sdf.location = (-1050, 120)
                 tree.links.new(uv.outputs['UV'], n_sdf.inputs['Vector'])
 
-                mirror = tree.nodes.new('ShaderNodeVectorMath')
-                mirror.name = 'Face mirrored UV: 1-u, v'
-                mirror.operation = 'MULTIPLY_ADD'
-                mirror.location = (-1250, -240)
-                mirror.inputs[1].default_value = (-1.0, 1.0, 1.0)
-                mirror.inputs[2].default_value = (1.0, 0.0, 0.0)
-                tree.links.new(uv.outputs['UV'], mirror.inputs[0])
-
-                n_sdf_m = tree.nodes.new('ShaderNodeTexImage')
-                n_sdf_m.name = 'PMX_FaceSDF_Mirror'
-                n_sdf_m.image = sdf_img
-                n_sdf_m.location = (-1050, -240)
-                tree.links.new(mirror.outputs['Vector'], n_sdf_m.inputs['Vector'])
-
-                for tex_n, sdf_sock, edge_sock in (
-                    (n_sdf, 'Face SDF', 'Face Edge'),
-                    (n_sdf_m, 'Face SDF Mirror', 'Face Edge Mirror'),
-                ):
+                if sdf_is_dual:
+                    # 双通道 16-bit SDF：单次采样原 UV，R->Face SDF, G->Face SDF Mirror, A->Face Mask
+                    # 严禁将 G 通道的右向 SDF 连给 Face Edge / Face Edge Mirror
                     sp = tree.nodes.new('ShaderNodeSeparateColor')
-                    sp.location = (-800, tex_n.location.y)
-                    tree.links.new(tex_n.outputs['Color'], sp.inputs[0])
-                    tree.links.new(sp.outputs[0], core.inputs[sdf_sock])
-                    tree.links.new(sp.outputs[1], core.inputs[edge_sock])
-                tree.links.new(n_sdf.outputs['Alpha'], core.inputs['Face Mask'])
+                    sp.name = 'PMX_FaceSDF_Split'
+                    sp.location = (-800, 120)
+                    tree.links.new(n_sdf.outputs['Color'], sp.inputs[0])
+                    tree.links.new(sp.outputs[0], core.inputs['Face SDF'])
+                    tree.links.new(sp.outputs[1], core.inputs['Face SDF Mirror'])
+                    if sdf_baked_dual:
+                        tree.links.new(sp.outputs[2], core.inputs['Face Spec Mask'])
+                    tree.links.new(n_sdf.outputs['Alpha'], core.inputs['Face Mask'])
+                else:
+                    mirror = tree.nodes.new('ShaderNodeVectorMath')
+                    mirror.name = 'Face mirrored UV: 1-u, v'
+                    mirror.operation = 'MULTIPLY_ADD'
+                    mirror.location = (-1250, -240)
+                    mirror.inputs[1].default_value = (-1.0, 1.0, 1.0)
+                    mirror.inputs[2].default_value = (1.0, 0.0, 0.0)
+                    tree.links.new(uv.outputs['UV'], mirror.inputs[0])
+
+                    n_sdf_m = tree.nodes.new('ShaderNodeTexImage')
+                    n_sdf_m.name = 'PMX_FaceSDF_Mirror'
+                    n_sdf_m.image = sdf_img
+                    n_sdf_m.location = (-1050, -240)
+                    tree.links.new(mirror.outputs['Vector'], n_sdf_m.inputs['Vector'])
+
+                    for tex_n, sdf_sock, edge_sock in (
+                        (n_sdf, 'Face SDF', 'Face Edge'),
+                        (n_sdf_m, 'Face SDF Mirror', 'Face Edge Mirror'),
+                    ):
+                        sp = tree.nodes.new('ShaderNodeSeparateColor')
+                        sp.location = (-800, tex_n.location.y)
+                        tree.links.new(tex_n.outputs['Color'], sp.inputs[0])
+                        tree.links.new(sp.outputs[0], core.inputs[sdf_sock])
+                        tree.links.new(sp.outputs[1], core.inputs[edge_sock])
+                    tree.links.new(n_sdf.outputs['Alpha'], core.inputs['Face Mask'])
             else:
                 face_mode_used = 'ELLIPSOID_3D'
                 core.inputs['Face Normal Mix'].default_value = 1.0
@@ -771,7 +932,11 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             blend_mode = 'BLEND'
         else:
             blend_mode = 'HASHED'
-        backend.apply_surface_render_state(surface, blend_mode, cull_flag, screen_refraction=False)
+        overlap = False if blend_mode == 'BLEND' else None
+        backend.apply_surface_render_state(
+            surface, blend_mode, cull_flag,
+            screen_refraction=False, transparency_overlap=overlap,
+        )
         no_shadow = bool(role == 'fx' or is_additive_slot or transparent)
         if hasattr(surface, 'use_transparent_shadow'):
             surface.use_transparent_shadow = not no_shadow
@@ -822,6 +987,7 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             'domain': domain,
             'pmx_preset': preset_name,
             'face_shade_mode': face_mode_used,
+            'face_sdf_channel_mode': sdf_channel_mode,
             'use_source_alpha': use_source_alpha,
             'emissive_from_base': bool(preset.get('emissive_from_base', False)),
             'transparent': transparent,
@@ -830,6 +996,8 @@ def build_material(source, row: dict, owner: str, *, face_uv_anchor=None, model_
             'outline': outline.name,
             'custom_sdf_path': custom_sdf_path if face_mode_used == 'CUSTOM_SDF' else '',
         }
+        if sdf_bake_ms is not None:
+            diagnostics['face_sdf_bake_ms'] = float(sdf_bake_ms)
         json.dumps(diagnostics, ensure_ascii=False, allow_nan=False)
         return surface, outline, diagnostics
     except Exception:

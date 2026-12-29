@@ -247,13 +247,32 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
                                 get=live_tune._get_lut_contrast, set=live_tune._set_lut_contrast,
                                 description='角色渲染输出中灰枢轴对比度：1.0=原样，默认 1.12 增强暗部扎实感与通透度（F12 渲染后调节实时刷新）')
     bloom_enabled: BoolProperty(name='启用多级 Bloom', get=live_tune._get_bloom_enabled, set=live_tune._set_bloom_enabled,
-                                description='启用原生 3 级多尺度金字塔 Bloom（兼容 Blender 5.3 与 Goo 4.4）：让自发光饰品、灯环与强高光产生柔和外溢光晕（F12 渲染后调节实时刷新）')
-    bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=1.0,
+                                description='启用原生高度归一化多尺度 Bloom：让白衣、发丝高光、自发光饰品与边缘光产生柔和外溢光晕')
+    bloom_mode: EnumProperty(
+        name='Bloom 模式',
+        items=[
+            ('1', '游戏 4 层宽核（推荐）', '低阈值四级递进宽核柔光（接近绝区零实机空气泛光）'),
+            ('0', '经典 3 级金字塔', '紧凑三级光晕，保留旧版观感'),
+        ],
+        get=live_tune._get_bloom_mode, set=live_tune._set_bloom_mode,
+        description='选择游戏实机风格的 4 层宽核泛光或经典 3 级紧凑光晕',
+    )
+    bloom_threshold: FloatProperty(name='Bloom 阈值', min=0.0, max=10.0, soft_max=3.0, default=0.55,
                                    get=live_tune._get_bloom_threshold, set=live_tune._set_bloom_threshold,
-                                   description='触发 Bloom 泛光的最低线性亮度门槛：1.0 只对自发光/强高光生效，调低(如 0.5)会让更多亮部泛光')
-    bloom_intensity: FloatProperty(name='Bloom 强度', min=0.0, max=3.0, soft_max=1.5, default=0.28,
+                                   description='触发 Bloom 泛光的最低线性亮度门槛：0.55 让白衣/发丝/边缘光自然泛光，调高(如 1.0)只对自发光生效')
+    bloom_intensity: FloatProperty(name='Bloom 强度', min=0.0, max=3.0, soft_max=1.5, default=0.55,
                                    get=live_tune._get_bloom_intensity, set=live_tune._set_bloom_intensity,
-                                   description='多级金字塔 Bloom 光晕叠加浓度：0=无光晕，默认 0.28 温和通透，建议范围 0.15~0.80')
+                                   description='Bloom 光晕叠加浓度：0=无光晕，默认 0.55 通透柔和，建议范围 0.30~1.00')
+    bloom_radius: FloatProperty(name='光晕扩散半径', min=0.25, max=2.5, soft_min=0.5, soft_max=1.8, default=1.0,
+                                get=live_tune._get_bloom_radius, set=live_tune._set_bloom_radius,
+                                description='按画面高度归一化统一缩放 Bloom 各级光晕半径（1080p 与 4K 比例一致）')
+    bloom_soft_glow: FloatProperty(name='空气宽晕权重', min=0.0, max=2.0, soft_max=1.5, default=1.0,
+                                   get=live_tune._get_bloom_soft_glow, set=live_tune._set_bloom_soft_glow,
+                                   description='控制游戏 4 层宽核模式下 3/4 级大范围柔和空气泛光的占比')
+    bloom_tint: FloatVectorProperty(name='光晕色调', subtype='COLOR', size=4, min=0.0, max=1.0,
+                                    default=(1.0, 1.0, 1.0, 1.0),
+                                    get=live_tune._get_bloom_tint, set=live_tune._set_bloom_tint,
+                                    description='给 Bloom 辉光叠加微弱色调染色，默认纯白无偏色')
     rim_brightness: FloatProperty(name='屏幕边缘光强度', min=0.0, max=10.0, soft_max=3.0, default=1.0,
                                   get=live_tune._get_rim_brightness, set=live_tune._set_rim_brightness,
                                   description='屏幕空间深度边缘光亮度：沿受光一侧轮廓勾勒亮边，0=关闭，1.0=默认，逆光/夜景可调高至 1.5~2.0（F12 渲染后调节实时刷新）')

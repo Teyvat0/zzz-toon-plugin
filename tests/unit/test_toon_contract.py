@@ -71,7 +71,7 @@ class ToonContractTests(unittest.TestCase):
         # v0.4.0 起着色节点完全在插件内部独立演进，校验必需模块契约符号与版本号有效。
         self.assertTrue(int(toon_surface.VERSION) >= 6)
         self.assertTrue(int(toon_outline.VERSION) >= 5)
-        for mod_name in ('toon_lib.py', 'toon_core.py', 'toon_build.py', 'toon_maps.py', 'toon_outline.py', 'toon_surface.py'):
+        for mod_name in ('toon_lib.py', 'toon_core.py', 'toon_build_npr53.py', 'toon_maps.py', 'toon_outline.py', 'toon_surface.py'):
             src = (ROOT / 'zzz_mmd_toon' / 'shader' / mod_name).read_text(encoding='utf-8')
             compile(src, mod_name, 'exec')
 

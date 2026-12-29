@@ -40,7 +40,7 @@ _BODY_ROLES = frozenset(("body", "hair", "wing", "stocking", "weapon"))
 # Socks MatCap tint when the stocking albedo is the PMX repaint (game atlas blank there).
 STOCKING_SOURCE_MATCAP_TINT = (0.50, 0.52, 0.70)
 # Shallow/Deep palette scale for the same case: the PMX repaint is lighter than the game legs.
-STOCKING_SOURCE_SHADE_SCALE = (0.55, 0.35)
+STOCKING_SOURCE_SHADE_SCALE = (0.72, 0.56)
 _EYE_AOV_ROLES = frozenset((
     "eye", "eye_highlight",
 ))
@@ -353,46 +353,93 @@ def _stocking_opaque_look(tree, core, diagnostics, *, source_albedo=False):
             'source': 'stocking game look: texture albedo wins over material morph tint',
             'value': 0.0,
         }
-    # 参考 HoyoToon Miyabi_LTS42 的腿部：暖棕、柔和的上下渐变、无花纹。
-    palette = (
-        ('Shallow Tint', (0.292, 0.352, 0.445, 1.0)),
-        ('Deep Tint', (0.125, 0.162, 0.223, 1.0)),
-    )
+    # 按贴图来源区分两套黑丝光学参数：
+    # - source_albedo=True（如星见雅，PMX 重绘纯灰黑贴图、原图无透肉）：保留温和假肤色透肉与浅织纹；
+    # - source_albedo=False（如蕾米埃尔·黑，游戏原图已绘制透肉暖色与渐变）：高密度防双重提亮并柔和压实正受光面。
     if source_albedo:
-        # Albedo is the PMX repaint (game atlas blank there): darken both bands so the
-        # shadow side reaches the game's deep tights instead of reading grey.
+        palette = (
+            ('Shallow Tint', (0.34, 0.38, 0.47, 1.0)),
+            ('Deep Tint', (0.16, 0.19, 0.26, 1.0)),
+        )
+        # Albedo is the PMX repaint (game atlas blank there): darken both bands mildly
+        # so the shadow side reads as deep tights without crushing to pure black.
         palette = tuple((name, tuple(c * k for c in value[:3]) + (1.0,))
                         for (name, value), k in zip(palette, STOCKING_SOURCE_SHADE_SCALE))
+        density, skin_col, weave_lo, weave_hi = 0.84, (0.58, 0.40, 0.35, 1.0), 0.94, 1.05
         diagnostics.setdefault('parameters', {})['ZZZ_Toon.StockingSourceShade'] = {
             'source': 'stocking on PMX source albedo: darker palette',
             'value': list(STOCKING_SOURCE_SHADE_SCALE),
         }
-    for name, value in palette + (('Albedo Purify', 0.0), ('Stocking Amount', 0.0), ('MatCap Alpha', 0.11)):
+    else:
+        palette = (
+            ('Shallow Tint', (0.30, 0.33, 0.42, 1.0)),
+            ('Deep Tint', (0.14, 0.17, 0.24, 1.0)),
+        )
+        density, skin_col, weave_lo, weave_hi = 0.96, (0.38, 0.28, 0.26, 1.0), 0.78, 0.88
+    stocking_params = (
+        ('Albedo Purify', 0.0),
+        ('Softness', 0.14),
+        ('Stocking Amount', 0.90),
+        ('Stocking Density', density),
+        ('Stocking Power', 1.90),
+        ('Stocking Skin Color', skin_col),
+        ('MatCap Alpha', 0.12),
+    )
+    for name, value in palette + stocking_params:
         socket = core.inputs.get(name)
         if socket is None:
             continue
         for link in list(socket.links):
             tree.links.remove(link)
         socket.default_value = value
-    # 绵密织物细节：游戏贴图在腿部没有可见织纹，用一层程序化细网（Object 空间 Voronoi）
-    # 轻微调制底色，模拟致密网眼，避免纯平色块的塑料感。
+    # 绵密织物细节 + 黑白丝像素亮度自适应（luma <= 0.18 保持黑丝压实；>= 0.45 切换洁净白丝色板不压暗）
+    def _light_stocking_mask(src_sock):
+        lum = tree.nodes.new('ShaderNodeVectorMath')
+        lum.operation = 'DOT_PRODUCT'
+        lum.label = 'Stocking Luma'
+        tree.links.new(src_sock, lum.inputs[0])
+        lum.inputs[1].default_value = (0.2126, 0.7152, 0.0722)
+        mr = tree.nodes.new('ShaderNodeMapRange')
+        mr.interpolation_type = 'SMOOTHSTEP'
+        mr.clamp = True
+        mr.label = 'Light Stocking Mask'
+        mr.inputs['From Min'].default_value = 0.18
+        mr.inputs['From Max'].default_value = 0.45
+        mr.inputs['To Min'].default_value = 0.0
+        mr.inputs['To Max'].default_value = 1.0
+        tree.links.new(lum.outputs['Value'], mr.inputs['Value'])
+        return mr.outputs['Result']
+
     base = core.inputs.get('Base Color')
     if base is not None and base.links:
         source = base.links[0].from_socket
+        is_light = _light_stocking_mask(source)
         coords = tree.nodes.new('ShaderNodeTexCoord')
         weave = tree.nodes.new('ShaderNodeTexVoronoi')
         weave.feature = 'DISTANCE_TO_EDGE'
-        weave.inputs['Scale'].default_value = 420.0
+        weave.inputs['Scale'].default_value = 260.0
         tree.links.new(coords.outputs['Object'], weave.inputs['Vector'])
-        ramp = tree.nodes.new('ShaderNodeMapRange')
-        ramp.inputs[1].default_value = 0.0
-        ramp.inputs[2].default_value = 0.05
-        ramp.inputs[3].default_value = 0.88
-        ramp.inputs[4].default_value = 1.12
-        tree.links.new(weave.outputs['Distance'], ramp.inputs[0])
+        ramp_dark = tree.nodes.new('ShaderNodeMapRange')
+        ramp_dark.inputs[1].default_value = 0.0
+        ramp_dark.inputs[2].default_value = 0.05
+        ramp_dark.inputs[3].default_value = weave_lo
+        ramp_dark.inputs[4].default_value = weave_hi
+        tree.links.new(weave.outputs['Distance'], ramp_dark.inputs[0])
+        ramp_light = tree.nodes.new('ShaderNodeMapRange')
+        ramp_light.inputs[1].default_value = 0.0
+        ramp_light.inputs[2].default_value = 0.05
+        ramp_light.inputs[3].default_value = 0.98
+        ramp_light.inputs[4].default_value = 1.03
+        tree.links.new(weave.outputs['Distance'], ramp_light.inputs[0])
+        weave_mix = tree.nodes.new('ShaderNodeMix')
+        weave_mix.data_type = 'FLOAT'
+        weave_mix.label = 'Adaptive Stocking Weave'
+        tree.links.new(is_light, weave_mix.inputs[0])
+        tree.links.new(ramp_dark.outputs[0], weave_mix.inputs[2])
+        tree.links.new(ramp_light.outputs[0], weave_mix.inputs[3])
         combine = tree.nodes.new('ShaderNodeCombineColor')
         for idx in range(3):
-            tree.links.new(ramp.outputs[0], combine.inputs[idx])
+            tree.links.new(weave_mix.outputs[0], combine.inputs[idx])
         detail = tree.nodes.new('ShaderNodeMixRGB')
         detail.blend_type = 'MULTIPLY'
         detail.inputs['Fac'].default_value = 1.0
@@ -401,9 +448,228 @@ def _stocking_opaque_look(tree, core, diagnostics, *, source_albedo=False):
         tree.links.new(combine.outputs['Color'], detail.inputs['Color2'])
         tree.links.new(detail.outputs['Color'], base)
 
+        light_shallow = (0.78, 0.79, 0.88, 1.0)
+        light_deep = (0.62, 0.63, 0.75, 1.0)
+        light_skin = (0.95, 0.82, 0.80, 1.0)
+        for name, dark_col, light_col in (
+            ('Shallow Tint', palette[0][1], light_shallow),
+            ('Deep Tint', palette[1][1], light_deep),
+            ('Stocking Skin Color', skin_col, light_skin),
+        ):
+            sock = core.inputs.get(name)
+            if sock is None:
+                continue
+            mix_c = tree.nodes.new('ShaderNodeMixRGB')
+            mix_c.blend_type = 'MIX'
+            mix_c.label = f'Adaptive {name}'
+            tree.links.new(is_light, mix_c.inputs['Fac'])
+            mix_c.inputs['Color1'].default_value = dark_col
+            mix_c.inputs['Color2'].default_value = light_col
+            tree.links.new(mix_c.outputs['Color'], sock)
+        dens_sock = core.inputs.get('Stocking Density')
+        if dens_sock is not None:
+            mix_d = tree.nodes.new('ShaderNodeMix')
+            mix_d.data_type = 'FLOAT'
+            mix_d.label = 'Adaptive Stocking Density'
+            tree.links.new(is_light, mix_d.inputs[0])
+            mix_d.inputs[2].default_value = float(density)
+            mix_d.inputs[3].default_value = 0.86
+            tree.links.new(mix_d.outputs[0], dens_sock)
+
     diagnostics.setdefault('parameters', {})['ZZZ_Toon.Stocking'] = {
-        'source': 'stocking game look: opaque dark fabric (HoyoToon reference palette)',
-        'value': 'no sheer, purify 0, matcap 0.11',
+        'source': 'stocking game look: adaptive dark/light tights by linear luma (0.18..0.45)',
+        'value': (
+            f'amount 0.90, dark density {density:.2f}/light 0.86, power 1.90, softness 0.14, '
+            f'dark weave {weave_lo:.2f}..{weave_hi:.2f}/light 0.98..1.03, purify 0, matcap 0.12'
+        ),
+    }
+
+
+def _apply_body_socks_id_look(tree, core, maps, socks_slots, diagnostics):
+    """Apply stocking shading selectively to body material-ID segments mapped to socks MatCaps.
+
+    Games often pack tights together with skirt/shoes/skin inside a single ``body`` material
+    slot, marking the tights ID segment with ``_MatCapTex{k} = Eff_Matcap_Socks*``. Drive all
+    tights adjustments strictly through that ``M.R`` segment mask so non-stocking pixels
+    remain untouched.
+    """
+    if not socks_slots or maps is None or 'ID' not in maps.outputs:
+        return
+
+    def _math(op, a, b=None, c=None, *, clamp=False, label=''):
+        node = tree.nodes.new('ShaderNodeMath')
+        node.operation = op
+        node.use_clamp = clamp
+        if label:
+            node.label = label
+        if hasattr(a, 'node'):
+            tree.links.new(a, node.inputs[0])
+        else:
+            node.inputs[0].default_value = float(a)
+        if b is not None:
+            if hasattr(b, 'node'):
+                tree.links.new(b, node.inputs[1])
+            else:
+                node.inputs[1].default_value = float(b)
+        if c is not None:
+            if hasattr(c, 'node'):
+                tree.links.new(c, node.inputs[2])
+            else:
+                node.inputs[2].default_value = float(c)
+        return node.outputs[0]
+
+    # Match wire_caps ID segmentation: seg = clamp(floor(ID * 5), 0, 4), suf -> segment (5 - suf).
+    id_scaled = _math('MULTIPLY', maps.outputs['ID'], 5.0)
+    id_floor = _math('FLOOR', id_scaled)
+    seg = _math('MINIMUM', _math('MAXIMUM', id_floor, 0.0), 4.0, label='Body Socks Seg')
+
+    socks_mask = None
+    sorted_slots = sorted({int(s) for s in socks_slots if 1 <= int(s) <= 5})
+    if not sorted_slots:
+        return
+    for suf in sorted_slots:
+        sel = _math('COMPARE', seg, float(5 - suf), 0.1, label=f'Socks Slot {suf} Mask')
+        socks_mask = sel if socks_mask is None else _math('ADD', socks_mask, sel, clamp=True)
+
+    # 1. Base Color 亮度自适应：仅对黑丝像素（dark_socks_mask）温和压实降红，白丝原样透传
+    base = core.inputs.get('Base Color')
+    is_light = None
+    dark_socks_mask = socks_mask
+    if base is not None and base.links:
+        src = base.links[0].from_socket
+        lum = tree.nodes.new('ShaderNodeVectorMath')
+        lum.operation = 'DOT_PRODUCT'
+        lum.label = 'Body Socks Luma'
+        tree.links.new(src, lum.inputs[0])
+        lum.inputs[1].default_value = (0.2126, 0.7152, 0.0722)
+        mr = tree.nodes.new('ShaderNodeMapRange')
+        mr.interpolation_type = 'SMOOTHSTEP'
+        mr.clamp = True
+        mr.label = 'Body Light Stocking Mask'
+        mr.inputs['From Min'].default_value = 0.18
+        mr.inputs['From Max'].default_value = 0.45
+        mr.inputs['To Min'].default_value = 0.0
+        mr.inputs['To Max'].default_value = 1.0
+        tree.links.new(lum.outputs['Value'], mr.inputs['Value'])
+        is_light = mr.outputs['Result']
+        dark_socks_mask = _math('MULTIPLY', socks_mask, _math('SUBTRACT', 1.0, is_light, clamp=True),
+                                clamp=True, label='Body Dark Socks Mask')
+        mul = tree.nodes.new('ShaderNodeMixRGB')
+        mul.blend_type = 'MULTIPLY'
+        mul.inputs['Fac'].default_value = 1.0
+        mul.inputs['Color2'].default_value = (0.66, 0.68, 0.74, 1.0)
+        mul.label = 'Body Socks Albedo Darken'
+        tree.links.new(src, mul.inputs['Color1'])
+        mix_base = tree.nodes.new('ShaderNodeMixRGB')
+        mix_base.blend_type = 'MIX'
+        mix_base.label = 'Body Socks Albedo Grade'
+        tree.links.new(dark_socks_mask, mix_base.inputs['Fac'])
+        tree.links.new(src, mix_base.inputs['Color1'])
+        tree.links.new(mul.outputs['Color'], mix_base.inputs['Color2'])
+        tree.links.new(mix_base.outputs['Color'], base)
+
+    # 2. Stocking Amount + 黑白丝自适应光学参数
+    pow_sock = core.inputs.get('Stocking Power')
+    if pow_sock is not None:
+        for link in list(pow_sock.links):
+            tree.links.remove(link)
+        pow_sock.default_value = 1.90
+    dens_sock = core.inputs.get('Stocking Density')
+    if dens_sock is not None:
+        for link in list(dens_sock.links):
+            tree.links.remove(link)
+        if is_light is not None:
+            mix_d = tree.nodes.new('ShaderNodeMix')
+            mix_d.data_type = 'FLOAT'
+            mix_d.label = 'Body Socks Adaptive Density'
+            tree.links.new(is_light, mix_d.inputs[0])
+            mix_d.inputs[2].default_value = 0.96
+            mix_d.inputs[3].default_value = 0.86
+            tree.links.new(mix_d.outputs[0], dens_sock)
+        else:
+            dens_sock.default_value = 0.96
+    skin_sock = core.inputs.get('Stocking Skin Color')
+    if skin_sock is not None:
+        for link in list(skin_sock.links):
+            tree.links.remove(link)
+        if is_light is not None:
+            mix_sk = tree.nodes.new('ShaderNodeMixRGB')
+            mix_sk.blend_type = 'MIX'
+            mix_sk.label = 'Body Socks Adaptive Skin'
+            tree.links.new(is_light, mix_sk.inputs['Fac'])
+            mix_sk.inputs['Color1'].default_value = (0.36, 0.26, 0.25, 1.0)
+            mix_sk.inputs['Color2'].default_value = (0.95, 0.82, 0.80, 1.0)
+            tree.links.new(mix_sk.outputs['Color'], skin_sock)
+        else:
+            skin_sock.default_value = (0.36, 0.26, 0.25, 1.0)
+    amt_sock = core.inputs.get('Stocking Amount')
+    if amt_sock is not None:
+        for link in list(amt_sock.links):
+            tree.links.remove(link)
+        if is_light is not None:
+            mix_a = tree.nodes.new('ShaderNodeMix')
+            mix_a.data_type = 'FLOAT'
+            mix_a.label = 'Body Socks Adaptive Amount'
+            tree.links.new(is_light, mix_a.inputs[0])
+            mix_a.inputs[2].default_value = 0.90
+            mix_a.inputs[3].default_value = 0.65
+            tree.links.new(_math('MULTIPLY', socks_mask, mix_a.outputs[0], clamp=True, label='Body Socks Amount'), amt_sock)
+        else:
+            tree.links.new(_math('MULTIPLY', socks_mask, 0.90, clamp=True, label='Body Socks Amount'), amt_sock)
+
+    # 3. Shallow / Deep Tint 仅在黑丝 ID 段混向深邃冷灰黑丝色板（白丝保留原浅影）
+    for name, target_col in (
+        ('Shallow Tint', (0.36, 0.37, 0.46, 1.0)),
+        ('Deep Tint', (0.18, 0.19, 0.27, 1.0)),
+    ):
+        sock = core.inputs.get(name)
+        if sock is None:
+            continue
+        mix_tint = tree.nodes.new('ShaderNodeMixRGB')
+        mix_tint.blend_type = 'MIX'
+        mix_tint.label = f'Body Socks {name}'
+        tree.links.new(dark_socks_mask, mix_tint.inputs['Fac'])
+        if sock.links:
+            tree.links.new(sock.links[0].from_socket, mix_tint.inputs['Color1'])
+        else:
+            mix_tint.inputs['Color1'].default_value = tuple(sock.default_value)
+        mix_tint.inputs['Color2'].default_value = target_col
+        tree.links.new(mix_tint.outputs['Color'], sock)
+
+    # 4. Softness 柱面柔化（消除腿部硬切线，裙子/鞋保留原锐利交界）
+    soft_sock = core.inputs.get('Softness')
+    if soft_sock is not None:
+        mix_soft = tree.nodes.new('ShaderNodeMix')
+        mix_soft.data_type = 'FLOAT'
+        mix_soft.label = 'Body Socks Softness'
+        tree.links.new(socks_mask, mix_soft.inputs[0])
+        if soft_sock.links:
+            tree.links.new(soft_sock.links[0].from_socket, mix_soft.inputs[2])
+        else:
+            mix_soft.inputs[2].default_value = float(soft_sock.default_value)
+        mix_soft.inputs[3].default_value = 0.12
+        tree.links.new(mix_soft.outputs[0], soft_sock)
+
+    # 5. Albedo Purify 隔离（防止暖褐黑丝暗部被二次提纯发红发脏）
+    pur_sock = core.inputs.get('Albedo Purify')
+    if pur_sock is not None:
+        inv_mask = _math('SUBTRACT', 1.0, socks_mask, clamp=True, label='Not Body Socks')
+        if pur_sock.links:
+            pur_out = _math('MULTIPLY', pur_sock.links[0].from_socket, inv_mask, clamp=True)
+        else:
+            pur_out = _math('MULTIPLY', float(pur_sock.default_value), inv_mask, clamp=True)
+        tree.links.new(pur_out, pur_sock)
+
+    diagnostics.setdefault('parameters', {})['ZZZ_Toon.BodySocksSlots'] = {
+        'source': 'body material-ID segments with socks MatCap',
+        'value': {
+            'slots': sorted_slots,
+            'segments': [5 - s for s in sorted_slots],
+            'base_scale': [0.66, 0.68, 0.74],
+            'density': 0.96,
+            'amount': 0.90,
+            'softness': 0.12,
+        },
     }
 
 
@@ -620,6 +886,7 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                 "state; tooth/tongue shading remains a preview approximation."
             )
         data_m = None
+        socks_slots = []
         if role in _BODY_ROLES:
             normal = _texture(tree, md, "_LightTex", "Non-Color", uv, diagnostics,
                               paths, new_images, (-1100, 100))
@@ -636,25 +903,30 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
                 if mc is None:
                     continue
 
-                # 袜子专用 matcap (Eff_Matcap_Socks) 是竖条渐变图，用法线采样会在腿上
-                # 投出一条硬竖线。只对这张图改用 UV 采样（游戏资源不改，仅换取样坐标）。
-                if role == 'stocking' and 'socks' in (mc.image.name or '').lower():
+                # 袜子专用 matcap (Eff_Matcap_Socks*) 是竖条渐变图，用法线采样会在腿上
+                # 投出一条硬竖线。对独立 stocking 与内嵌丝袜的 body 槽都改用 UV 采样，并记录 ID 槽位。
+                if role in ('body', 'stocking') and 'socks' in (mc.image.name or '').lower():
+                    socks_slots.append(i)
                     for link in list(mc.inputs['Vector'].links):
                         tree.links.remove(link)
                     tree.links.new(uv, mc.inputs['Vector'])
                     mc.projection = 'FLAT'
+                mode = p["MatCapBlendMode" + suffix]
                 burst = p["MatCapColorBurst" + suffix]
-                tint = [c * burst for c in p["MatCapColorTint" + suffix][:3]]
+                raw_tint = list(p["MatCapColorTint" + suffix][:3])
                 if source_albedo and role == 'stocking' and 'socks' in (mc.image.name or '').lower():
                     # The JSON tint (0.88,0.79,0.75) is tuned for the game's own leg albedo; over
                     # a neutral-grey PMX repaint it turns the tights brown. Use a cool neutral.
-                    tint = list(STOCKING_SOURCE_MATCAP_TINT)
+                    raw_tint = list(STOCKING_SOURCE_MATCAP_TINT)
                     diagnostics["parameters"]["ZZZ_Toon.MatCapColorTint" + suffix] = {
                         "source": "stocking on PMX source albedo: cool neutral socks tint",
-                        "value": list(tint),
+                        "value": list(raw_tint),
                     }
+                # Overlay (mode==2) 在 Core 内部按 sat(T + (T - 0.5) * ColorBurst) 以 0.5 中灰为轴展开，
+                # 不得在此把 ColorBurst 预乘到 tint 中导致暗部提灰或中灰偏移；Lerp/Add 保持 T * tint * burst。
+                tint = raw_tint if int(round(mode)) == 2 else [c * burst for c in raw_tint]
                 amount = 0.0 if matcap_on == 0.0 else p["MatCapAlphaBurst" + suffix]
-                caps.append((i, mc, tint, amount, p["MatCapBlendMode" + suffix]))
+                caps.append((i, mc, tint, amount, mode, burst))
         elif role == "face":
             if paths.get("_LightTex"):
                 face = _texture(tree, md, "_LightTex", "Non-Color", uv, diagnostics,
@@ -717,13 +989,18 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         )
         if role in _BODY_ROLES:
             _apply_highlight_gain(tree, core, role, diagnostics)
+        if role == "body" and socks_slots and data_m is not None:
+            _apply_body_socks_id_look(tree, core, maps, socks_slots, diagnostics)
         if role == "stocking":
             _stocking_opaque_look(tree, core, diagnostics, source_albedo=source_albedo)
         diagnostics["transparent"] = transparent or role == "fx"
         diagnostics["additive"] = is_additive
         if is_additive:
             # Additive overlay (e.g. 髮+ or fx): must not render as an opaque surface or cast shadow.
-            backend.apply_surface_render_state(surface, "BLEND", surface.use_backface_culling, screen_refraction=False)
+            backend.apply_surface_render_state(
+                surface, "BLEND", surface.use_backface_culling,
+                screen_refraction=False, transparency_overlap=False,
+            )
             if hasattr(surface, "use_transparent_shadow"):
                 surface.use_transparent_shadow = False
             if hasattr(surface, "shadow_method"):
@@ -736,7 +1013,10 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         elif transparent and sparse_alpha:
             # 几乎全透明贴图槽在 Blender 5.3 下必须走 BLEND(BLENDED)，否则 LightAccumulation
             # 在 DITHERED 管线里会把 Alpha=0 的透明重合区域渲染成黑色不透明块。
-            backend.apply_surface_render_state(surface, "BLEND", surface.use_backface_culling, screen_refraction=False)
+            backend.apply_surface_render_state(
+                surface, "BLEND", surface.use_backface_culling,
+                screen_refraction=False, transparency_overlap=False,
+            )
             if hasattr(surface, "use_transparent_shadow"):
                 surface.use_transparent_shadow = False
             if hasattr(surface, "shadow_method"):

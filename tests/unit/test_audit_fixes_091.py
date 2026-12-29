@@ -65,7 +65,7 @@ class TestBatch1Contracts(unittest.TestCase):
         self.assertEqual(live_tune._outline_scale_sockets(scene, ''), [])
 
     def test_workflow_batch1_invariants_present(self):
-        src = (ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8')
+        src = (ROOT / 'zzz_mmd_toon' / 'workflow_members.py').read_text(encoding='utf-8')
         # P1-02: upgrade & join backfill container without touching zzz_run
         self.assertIn('renderer.ensure_member_container(', src)
         # P1-05: rejoin validates before commit_members and rolls back on error

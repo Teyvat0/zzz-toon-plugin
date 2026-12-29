@@ -8,12 +8,12 @@ import json
 import bpy
 from .toon_lib import G
 from .toon_core import INPUTS, NPR_EXTENSION_INPUTS, F, C, I, V
-from . import toon_build, toon_build_npr53, toon_maps
+from . import toon_build_npr53, toon_maps
 
 from ..core.constants import ADDITIVE_OVERLAY_MARK, is_additive_overlay  # noqa: F401  (re-exported)
 
 VERSION = '16'
-NPR_VERSION = '17'
+NPR_VERSION = '21'
 _LIVE_CORE = {
     'Hair Spec', 'Hair Soft', 'Head Sphere', 'Hair Mode', 'Hair Width', 'Hair Tint',
     'Hair Offset', 'Hair Ellipsoid', 'Hair Debug', 'Hair Shadow Tint', 'Hair Light Tint',
@@ -21,8 +21,8 @@ _LIVE_CORE = {
     'Cheek Fill', 'Shallow Tint', 'Deep Tint', 'Eye Front Min', 'Eye Look Up', 'Eye Look Down',
     'Fringe Mode', 'Fringe Strength', 'Fringe Offset', 'Fringe Softness', 'Fringe Color', 'Fringe Debug',
     'Additional Band', 'Skin Protection', 'Reflection Tint', 'Material Anisotropy', 'Shadow Depth', 'Glossiness',
-    'Spec Size', 'Spec Soft', 'Spec Color', 'MatCap Alpha', 'Chrome', 'Stocking Amount',
-    'Stocking Density', 'Stocking Power', 'Emission Strength', 'Emission Color', 'Rim Strength', 'Rim Color',
+    'Spec Size', 'Spec Soft', 'Spec Color', 'MatCap Alpha', 'MatCap Color Burst', 'Chrome', 'Albedo Purify',
+    'Stocking Amount', 'Stocking Density', 'Stocking Power', 'Emission Strength', 'Emission Color', 'Rim Strength', 'Rim Color',
 }
 CORE_NODE, MAPS_NODE = 'ZZZ_Toon', 'ZZZ_Toon_Maps'
 BASE_TINT, ALPHA_MUL = 'ZZZ_BaseTint', 'ZZZ_AlphaMul'   # nodes game_bridge rewires for live morphs
@@ -71,12 +71,10 @@ def suffix(index):
 
 
 def _default_core_builder():
-    if hasattr(bpy.types, 'ShaderNodeShaderInfo'):
-        return toon_build, 'goo44'
     if all(hasattr(bpy.types, t) for t in toon_build_npr53.NPR53_REQUIRED_NODES):
         return toon_build_npr53, 'npr53'
     missing = [t for t in toon_build_npr53.NPR53_REQUIRED_NODES if not hasattr(bpy.types, t)]
-    raise RuntimeError('需要 Goo Engine 4.4 的 ShaderInfo 节点，或 Blender 5.3 原生 NPR 节点；当前缺少: ' + ', '.join(missing))
+    raise RuntimeError('需要官方 Blender 5.3+ 原生 NPR 节点；当前缺少: ' + ', '.join(missing))
 
 
 def core_groups(owner, *, core_builder=None, backend_tag=None):
@@ -86,7 +84,7 @@ def core_groups(owner, *, core_builder=None, backend_tag=None):
     active_tag = backend_tag or default_tag
     core_fn = core_builder or default_mod.build
     for role_name, build_fn, tag in (
-        (toon_build.NAME, core_fn, active_tag),
+        (toon_build_npr53.NAME, core_fn, active_tag),
         (toon_maps.NAME, toon_maps.build, None),
     ):
         version = NPR_VERSION if tag == 'npr53' else VERSION
@@ -179,15 +177,17 @@ def live_vectors(tree, core):
 
 def wire_caps(tree, c, mp, caps):
     """One image per id (already UV-mapped by Maps), picked by the id decoded from OtherData.
-    caps: [(suffix_index 1..5, image node, tint rgb, alpha amount, blend mode)]"""
+    caps: [(suffix_index 1..5, image node, tint rgb, alpha amount, blend mode[, color_burst])]"""
     if not (c and mp and caps):
         return
     g = G(tree)
     x0, y0 = c.location.x, c.location.y
     # id 1.0 would land in segment 5 and 8-bit dither flips it to 4: clamp to [0, 4]
     f = g.math('MINIMUM', g.math('MAXIMUM', g.math('FLOOR', g.math('MULTIPLY', mp.outputs['ID'], 5.0, x=x0 - 500, y=y0 - 600), x=x0 - 400, y=y0 - 600), 0.0, x=x0 - 380, y=y0 - 600), 4.0, x=x0 - 350, y=y0 - 600)
-    col = alp = mod = None
-    for k, (suf, t, tint, a, mode) in enumerate(caps):
+    col = alp = mod = brst = None
+    for k, entry in enumerate(caps):
+        suf, t, tint, a, mode = entry[:5]
+        burst = float(entry[5]) if len(entry) >= 6 else 1.0
         y = y0 - 700 - 200 * k
         t.extension = 'EXTEND'
         sel = g.math('COMPARE', f, float(5 - suf), 0.1, x=x0 - 150, y=y)
@@ -195,12 +195,16 @@ def wire_caps(tree, c, mp, caps):
         cc = g.vmath('SCALE', tc.outputs[0], sel, x=x0 - 50, y=y).outputs[0]
         aa = g.math('MULTIPLY', sel, a, x=x0 - 50, y=y - 60)
         mm = g.math('MULTIPLY', sel, float(mode), x=x0 - 50, y=y - 100)
+        bb = g.math('MULTIPLY', sel, burst, x=x0 - 50, y=y - 140)
         col = cc if col is None else g.vmath('ADD', col, cc, x=x0 + 50, y=y).outputs[0]
         alp = aa if alp is None else g.math('ADD', alp, aa, x=x0 + 50, y=y - 60)
         mod = mm if mod is None else g.math('ADD', mod, mm, x=x0 + 50, y=y - 100)
+        brst = bb if brst is None else g.math('ADD', brst, bb, x=x0 + 50, y=y - 140)
     g.L(col, c.inputs['MatCap'])
     g.L(g.math('MULTIPLY', alp, mp.outputs['MatCap Mask'], x=x0 + 100, y=y0 - 800), c.inputs['MatCap Alpha'])
     g.L(mod, c.inputs['MatCap Mode'])
+    if 'MatCap Color Burst' in c.inputs:
+        g.L(brst, c.inputs['MatCap Color Burst'])
 
 
 def _tints(g, core, maps, p, tex, dom, x, y):
@@ -286,7 +290,8 @@ def wire(tree, core, maps, role, tex, p, color, alpha, caps, transparent=False, 
         for name in ('Normal', 'Shade Bias', 'AO', 'Metal', 'Spec Mask'):
             g.L(maps.outputs[name], core.inputs[name])
         # AlbedoSmoothness / Glossiness / HighlightShape / ShapeSoftness / Albedo Purify
-        core.inputs['Albedo Purify'].default_value = 0.35
+        # 暗部渐进提纯已在 ToonBands 按 N·L 隔离受光面与极暗黑丝，非皮肤默认 1.0 开启
+        core.inputs['Albedo Purify'].default_value = 1.0
         core.inputs['Softness'].default_value = max(0.005, min(0.35, float(p.get('AlbedoSmoothness', 0.03))))
         gloss = max(0.0, min(1.0, float(p.get('Glossiness', 0.5))))
         if tex.get('data2'):

@@ -11,8 +11,6 @@ _TALL_NODES = {
     'ShaderNodeBsdfGlossy',
     'ShaderNodeHueSaturation',
     'ShaderNodeValToRGB',
-    'ShaderNodeShaderInfo',
-    'ShaderNodeScreenspaceInfo',
     'ShaderNodeLightEvaluation',
     'ShaderNodeLightInfo',
     'ShaderNodeShadowRaycast',

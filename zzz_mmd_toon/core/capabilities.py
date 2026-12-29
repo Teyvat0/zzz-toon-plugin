@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""运行时环境能力探测，替代硬编码的 Goo Engine 4.4 版本锁。"""
+"""运行时环境能力探测：检查官方 Blender 5.3+ 原生 NPR 节点与 MMD Tools 就绪状态。"""
 import logging
 import sys
 
 _log = logging.getLogger(__name__)
 
-GOO_REQUIRED_NODES = ('ShaderNodeShaderInfo', 'ShaderNodeScreenspaceInfo')
 NPR53_REQUIRED_NODES = (
     'ShaderNodeLightInfo',
     'ShaderNodeLightAccumulation',
@@ -35,10 +34,6 @@ def probe(bpy_module=None) -> dict:
     raw_ver = getattr(app, 'version', (0, 0, 0)) if app is not None else (0, 0, 0)
     blender_version = tuple(int(x) for x in raw_ver[:3])
     version_string = str(getattr(app, 'version_string', '') or '') if app is not None else ''
-    is_goo_engine = 'Goo' in version_string
-
-    missing_goo = [t for t in GOO_REQUIRED_NODES if types_obj is None or not hasattr(types_obj, t)]
-    has_goo_nodes = len(missing_goo) == 0
 
     missing_npr53 = [t for t in NPR53_REQUIRED_NODES if types_obj is None or not hasattr(types_obj, t)]
     has_npr_nodes_53 = len(missing_npr53) == 0
@@ -48,8 +43,7 @@ def probe(bpy_module=None) -> dict:
     pose_bone = getattr(types_obj, 'PoseBone', None) if types_obj is not None else None
     has_mmd_tools = bool(pose_bone is not None and hasattr(pose_bone, 'mmd_bone'))
 
-    # 优先激活 Goo 4.4（v0.8 保留兼容）；普通 Blender 5.3 原生 NPR 节点就绪时激活 npr53 后端。
-    active_backend = 'goo44' if has_goo_nodes else ('npr53' if has_npr_nodes_53 else None)
+    active_backend = 'npr53' if has_npr_nodes_53 else None
     can_scan = has_mmd_tools
     can_render = bool(active_backend and has_mmd_tools)
 
@@ -58,16 +52,13 @@ def probe(bpy_module=None) -> dict:
         missing_capabilities.append('未检测到已启用的 MMD Tools（扫描、分离与配置均需要）。')
     if active_backend is None:
         missing_capabilities.append(
-            '当前环境缺少 Goo 专属着色节点（%s），且未检测到 Blender 5.3 原生 NPR 节点（%s）；可正常扫描与编辑映射，渲染需 Goo Engine 4.4 或 Blender 5.3。'
-            % (', '.join(missing_goo), ', '.join(missing_npr53))
+            '当前环境未检测到 Blender 5.3 原生 NPR 节点（%s）；可正常扫描与编辑映射，渲染需官方 Blender 5.3+。'
+            % ', '.join(missing_npr53)
         )
 
     return {
         'blender_version': blender_version,
         'version_string': version_string or '.'.join(str(x) for x in blender_version),
-        'is_goo_engine': is_goo_engine,
-        'has_goo_nodes': has_goo_nodes,
-        'missing_goo_nodes': tuple(missing_goo),
         'has_npr_nodes_53': has_npr_nodes_53,
         'missing_npr_nodes_53': tuple(missing_npr53),
         'has_legacy_blend_method': has_legacy_blend_method,
@@ -86,10 +77,9 @@ def format_diagnostics(report=None) -> list[str]:
     ver = rep.get('version_string') or '.'.join(str(x) for x in rep.get('blender_version', ()))
     backend = rep.get('active_backend') or '未就绪（仅支持扫描与映射编辑）'
     lines = [
-        f'Blender 版本：{ver}' + (' (Goo Engine)' if rep.get('is_goo_engine') else ''),
+        f'Blender 版本：{ver}',
         f'渲染后端：{backend}',
-        'Goo 节点：%s | 5.3 NPR 节点：%s | MMD Tools：%s' % (
-            '可用' if rep.get('has_goo_nodes') else '缺失',
+        '5.3 NPR 节点：%s | MMD Tools：%s' % (
             '可用' if rep.get('has_npr_nodes_53') else '未检测到',
             '已启用' if rep.get('has_mmd_tools') else '未启用',
         ),

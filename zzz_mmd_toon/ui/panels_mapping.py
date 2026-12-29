@@ -264,13 +264,21 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         bloom = live_tune._comp_node(scene, 'ZZZ_MultiBloom')
         if bloom is not None:
             box = layout.box()
-            box.label(text='多级金字塔 Bloom', icon='LIGHT_POINT')
-            _wrapped(box, context, '让自发光饰品、展示台光环与强高光产生柔和外溢光晕（可开启上方视口实时合成预览，或 F12 渲染查看）。', 'INFO', limit=2)
+            box.label(text='多级金字塔 Bloom 辉光', icon='LIGHT_POINT')
+            _wrapped(box, context, '让白衣、发丝高光、自发光饰品与边缘光产生柔和空气泛光（高度归一化半径，1080p 与 4K 比例一致）。', 'INFO', limit=2)
             box.prop(settings, 'bloom_enabled', text='启用 Bloom')
+            if 'Mode' in bloom.inputs:
+                box.prop(settings, 'bloom_mode', text='模式')
             if 'Threshold' in bloom.inputs:
                 box.prop(settings, 'bloom_threshold', text='阈值', slider=True)
             if 'Intensity' in bloom.inputs:
                 box.prop(settings, 'bloom_intensity', text='强度', slider=True)
+            if 'Radius' in bloom.inputs:
+                box.prop(settings, 'bloom_radius', text='扩散半径', slider=True)
+            if 'SoftGlow' in bloom.inputs and ('Mode' not in bloom.inputs or settings.bloom_mode == '1'):
+                box.prop(settings, 'bloom_soft_glow', text='空气宽晕', slider=True)
+            if 'Tint' in bloom.inputs:
+                box.prop(settings, 'bloom_tint', text='光晕色调')
 
         box = layout.box()
         box.label(text='近景皮肤轮廓平滑', icon='MOD_SUBSURF')

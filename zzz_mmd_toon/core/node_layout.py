@@ -28,7 +28,7 @@ _TALL_BASE_NODES = {
     'ShaderNodeBsdfPrincipled', 'ShaderNodeNormalMap', 'ShaderNodeVectorTransform',
     'ShaderNodeAmbientOcclusion', 'ShaderNodeLayerWeight', 'ShaderNodeLightEvaluation',
     'ShaderNodeLightInfo', 'ShaderNodeShadowRaycast', 'ShaderNodeLightAccumulation',
-    'ShaderNodeShaderInfo', 'ShaderNodeScreenspaceInfo', 'GeometryNodeCaptureAttribute',
+    'GeometryNodeCaptureAttribute',
     'GeometryNodeObjectInfo', 'GeometryNodeSampleIndex', 'GeometryNodeSeparateGeometry',
     'GeometryNodeStoreNamedAttribute', 'CompositorNodeMixRGB', 'CompositorNodeBlur',
     'CompositorNodeGlare', 'CompositorNodeFilter', 'CompositorNodeTransform',

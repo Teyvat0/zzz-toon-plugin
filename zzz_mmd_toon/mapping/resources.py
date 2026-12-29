@@ -147,6 +147,29 @@ def _rgba(value, label: str) -> tuple[float, float, float, float]:
     return tuple(_number(v, label) for v in components)
 
 
+def _is_flat_material_json(data) -> bool:
+    """判定是否为 HoyoToon 新版扁平材质 JSON（顶层 floats/colors/vectors/textures）。"""
+    if not isinstance(data, Mapping):
+        return False
+    has_payload = any(k in data for k in ("floats", "colors", "vectors", "textures"))
+    if not has_payload:
+        return False
+    shader = data.get("shader")
+    return isinstance(shader, (str, Mapping)) or ("floats" in data and "textures" in data)
+
+
+def _xy(value, default: tuple[float, float], label: str) -> dict:
+    if value is None:
+        return {"X": default[0], "Y": default[1]}
+    if isinstance(value, Mapping) and ("X" in value or "x" in value) and ("Y" in value or "y" in value):
+        x = value["X"] if "X" in value else value["x"]
+        y = value["Y"] if "Y" in value else value["y"]
+        return {"X": _number(x, label), "Y": _number(y, label)}
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return {"X": _number(value[0], label), "Y": _number(value[1], label)}
+    raise MaterialFormatError(f"{label}: expected 2D vector (tiling/offset)")
+
+
 class MaterialData:
     """One material JSON, including its exact raw fields and texture metadata.
 
@@ -170,19 +193,24 @@ class MaterialData:
                 data = json.load(handle)
         except (json.JSONDecodeError, UnicodeError) as exc:
             raise MaterialFormatError(f"{self.path}: invalid material JSON: {exc}") from exc
-        if not isinstance(data, dict) or "m_SavedProperties" not in data:
+        self.raw = data
+        self.stem = Path(self.path).stem
+        prefix = self.path + ": "
+        if not isinstance(data, dict):
+            raise MaterialFormatError(f"{self.path}: not a Unity material JSON")
+        if "m_SavedProperties" not in data:
+            if _is_flat_material_json(data):
+                self._init_flat(data, prefix)
+                return
             raise MaterialFormatError(f"{self.path}: not a Unity material JSON")
         props = data["m_SavedProperties"]
         if props is None:
             props = {}
         if not isinstance(props, Mapping):
             raise MaterialFormatError(f"{self.path}: m_SavedProperties must be a dictionary")
-        self.raw = data
-        self.stem = Path(self.path).stem
         self.name = data.get("m_Name") or self.stem
         shader = data.get("m_Shader")
         self.shader = shader.get("Name", "") if isinstance(shader, Mapping) else ""
-        prefix = self.path + ": "
         self.floats = {
             key: _number(value, prefix + key)
             for key, value in _pairs(props.get("m_Floats"), prefix + "m_Floats").items()
@@ -228,6 +256,71 @@ class MaterialData:
                         "state": "missing",
                         "reason": "non-null texture reference has no Name",
                     }
+
+    def _init_flat(self, data: Mapping, prefix: str) -> None:
+        """解析 HoyoToon 新版扁平材质 JSON（floats/colors/vectors/textures 列表格式）。"""
+        raw_name = data.get("name")
+        self.name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else self.stem
+        shader = data.get("shader")
+        if isinstance(shader, Mapping):
+            self.shader = str(shader.get("Name", "") or "")
+        elif isinstance(shader, str):
+            self.shader = shader
+        else:
+            self.shader = ""
+        self.floats = {
+            key: _number(value, prefix + key)
+            for key, value in _pairs(data.get("floats"), prefix + "floats").items()
+        }
+        self.colors = {
+            key: _rgba(value, prefix + key)
+            for key, value in _pairs(data.get("colors"), prefix + "colors").items()
+        }
+        for key, value in _pairs(data.get("vectors"), prefix + "vectors").items():
+            # 与 Unity m_Colors 语义对齐：同名颜色优先保留 colors 原值。
+            if key not in self.colors:
+                self.colors[key] = _rgba(value, prefix + key)
+        self.texenvs = {}
+        self.textures = {}
+        self.references = {}
+        self.resolution = {}
+        self.unresolved = {}
+        raw_textures = data.get("textures")
+        if raw_textures is None:
+            return
+        if not isinstance(raw_textures, (list, tuple)):
+            raise MaterialFormatError(f"{prefix}textures must be a list of slot entries")
+        for entry in raw_textures:
+            if not isinstance(entry, Mapping):
+                raise MaterialFormatError(f"{prefix}textures entry must be a dictionary")
+            slot = entry.get("slot")
+            if not isinstance(slot, str) or not slot.strip():
+                raise MaterialFormatError(f"{prefix}textures entry missing non-empty string 'slot'")
+            slot = slot.strip()
+            if slot in self.texenvs:
+                raise MaterialFormatError(f"{prefix}duplicate texture slot {slot!r}")
+            name = entry.get("name")
+            if name is not None and not isinstance(name, str):
+                raise MaterialFormatError(f"{prefix}{slot}: texture name must be a string")
+            file_ref = entry.get("file")
+            if file_ref is not None and not isinstance(file_ref, str):
+                raise MaterialFormatError(f"{prefix}{slot}: texture file must be a string")
+            name = (name or "").strip()
+            file_ref = (file_ref or "").strip()
+            scale = _xy(entry.get("tiling"), (1.0, 1.0), prefix + slot + ".tiling")
+            offset = _xy(entry.get("offset"), (0.0, 0.0), prefix + slot + ".offset")
+            is_empty = bool(entry.get("empty")) or (not name and not file_ref)
+            if is_empty:
+                m_texture = {"Name": "", "IsNull": True}
+                self.texenvs[slot] = {"m_Texture": m_texture, "m_Scale": scale, "m_Offset": offset}
+                continue
+            tex_name = name or Path(file_ref).stem
+            m_texture = {"Name": tex_name, "IsNull": False}
+            if file_ref:
+                m_texture["File"] = file_ref
+            self.texenvs[slot] = {"m_Texture": m_texture, "m_Scale": scale, "m_Offset": offset}
+            self.references[slot] = dict(m_texture)
+            self.textures[slot] = tex_name
 
     def get(self, key, default=None):
         if key in self.floats:
@@ -850,16 +943,23 @@ def resolve_catalog(root) -> dict:
             if name:
                 # A present but broken/ambiguous explicit name is never silently
                 # replaced with a different inferred atlas.
+                file_ref = raw.get("File") if isinstance(raw, Mapping) else None
+                file_ref = file_ref.strip() if isinstance(file_ref, str) and file_ref.strip() else ""
                 try:
                     resolved = index.find(name)
+                    used_ref = name
+                    if not resolved and file_ref:
+                        resolved = index.find(file_ref)
+                        if resolved:
+                            used_ref = file_ref
                 except AmbiguousTextureError as exc:
                     candidates = list(exc.candidates)
                     reason = "explicit Name is ambiguous"
                 else:
                     if resolved:
-                        material.textures[prop] = name
+                        material.textures[prop] = used_ref
                         material.resolution[prop] = {
-                            "method": "explicit", "path": resolved, "reference": name,
+                            "method": "explicit", "path": resolved, "reference": used_ref,
                         }
                         continue
                     reason = "explicit Name was not found in the texture index"

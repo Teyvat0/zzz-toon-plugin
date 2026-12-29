@@ -371,6 +371,96 @@ class BindingTests(unittest.TestCase):
                 self.assertIsInstance(result["index"], resources.TextureIndex)
 
 
+class FlatMaterialJsonTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def write_json(self, rel, payload):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8-sig")
+        return path
+
+    def image(self, rel):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"dummy png bytes")
+        return str(path.resolve())
+
+    def test_flat_material_parses_params_and_resolves_explicit_textures(self):
+        main_png = self.image("textures/Hero_Body_D.png")
+        light_png = self.image("textures/Hero_Body_N.png")
+        data_png = self.image("textures/Hero_Body_M.png")
+        mask_png = self.image("textures/Hero_Body_A.png")
+        fallback_png = self.image("textures/sub/Alt_MatCap.png")
+        # 同名文件制造 stem 冲突，确保 file 相对路径回退可精确命中。
+        self.image("textures/other/Alt_MatCap.png")
+        path = self.write_json("materials/MAT_Hero_Body_1_UI.json", {
+            "name": "MAT_Hero_Body_1_UI",
+            "shader": "miHoYo/Character/NapAvatarUI",
+            "keywords": ["_MATCAP_ON"],
+            "floats": {"_Cutoff": 0.5, "_Cull": 2},
+            "colors": {"_Color": [1.0, 0.5, 0.25, 1.0], "_Shared": [0.1, 0.2, 0.3, 1.0]},
+            "vectors": {"_Shared": [0.9, 0.8, 0.7, 1.0], "_RimVec": [0.0, 1.0, 0.0, 0.5]},
+            "textures": [
+                {"slot": "_ChannelMixTex", "role": "Extra", "tiling": [1, 1], "offset": [0, 0], "empty": True},
+                {"slot": "_MainTex", "role": "BaseColor", "name": "Hero_Body_D",
+                 "file": "textures/Hero_Body_D.png", "tiling": [2, 3], "offset": [0.1, -0.2], "empty": False},
+                {"slot": "_LightTex", "role": "Lightmap", "name": "Hero_Body_N",
+                 "file": "textures/Hero_Body_N.png", "tiling": [1, 1], "offset": [0, 0], "empty": False},
+                {"slot": "_OtherDataTex", "role": "Other", "name": "Hero_Body_M",
+                 "file": "textures/Hero_Body_M.png", "empty": False},
+                {"slot": "_OtherDataTex2", "role": "Other2", "name": "Hero_Body_A",
+                 "file": "textures/Hero_Body_A.png", "empty": False},
+                {"slot": "_MatCapTex", "role": "MatCap", "name": "MissingStemName",
+                 "file": "textures/sub/Alt_MatCap.png", "empty": False},
+            ],
+        })
+        raw_material = resources.MaterialData(path)
+        self.assertEqual(raw_material.name, "MAT_Hero_Body_1_UI")
+        self.assertEqual(raw_material.shader, "miHoYo/Character/NapAvatarUI")
+        self.assertEqual(raw_material.get("_Cutoff"), 0.5)
+        self.assertEqual(raw_material.get("_Color"), (1.0, 0.5, 0.25, 1.0))
+        self.assertEqual(raw_material.get("_Shared"), (0.1, 0.2, 0.3, 1.0))
+        self.assertEqual(raw_material.get("_RimVec"), (0.0, 1.0, 0.0, 0.5))
+        self.assertEqual(raw_material.texenvs["_MainTex"]["m_Scale"], {"X": 2.0, "Y": 3.0})
+        self.assertEqual(raw_material.texenvs["_MainTex"]["m_Offset"], {"X": 0.1, "Y": -0.2})
+        self.assertTrue(raw_material.texenvs["_ChannelMixTex"]["m_Texture"]["IsNull"])
+        self.assertNotIn("_ChannelMixTex", raw_material.references)
+        self.assertNotIn("_ChannelMixTex", raw_material.textures)
+
+        result = resources.resolve_catalog(self.root)
+        self.assertEqual(result["errors"], [])
+        mat = result["materials"][0]
+        self.assertEqual(mat.resolution["_MainTex"]["path"], main_png)
+        self.assertEqual(mat.resolution["_LightTex"]["path"], light_png)
+        self.assertEqual(mat.resolution["_OtherDataTex"]["path"], data_png)
+        self.assertEqual(mat.resolution["_OtherDataTex2"]["path"], mask_png)
+        self.assertEqual(mat.resolution["_MatCapTex"]["method"], "explicit")
+        self.assertEqual(mat.resolution["_MatCapTex"]["path"], fallback_png)
+        self.assertEqual(mat.textures["_MatCapTex"], "textures/sub/Alt_MatCap.png")
+
+    def test_invalid_flat_and_empty_json_still_rejected(self):
+        cases = {
+            "empty.json": {},
+            "unrelated.json": {"foo": 1},
+            "no_slot.json": {"shader": "Toon", "textures": [{"name": "A", "empty": False}]},
+            "bad_textures_type.json": {"shader": "Toon", "textures": {"_MainTex": "A"}},
+            "dup_slot.json": {"shader": "Toon", "textures": [
+                {"slot": "_MainTex", "empty": True},
+                {"slot": "_MainTex", "empty": True},
+            ]},
+            "bad_color.json": {"shader": "Toon", "colors": {"_Color": [1.0, 2.0]}},
+        }
+        for filename, payload in cases.items():
+            with self.subTest(filename=filename):
+                p = self.write_json(filename, payload)
+                with self.assertRaises(resources.MaterialFormatError):
+                    resources.MaterialData(p)
+
+
 class LocalAssetRegressionTests(unittest.TestCase):
     """Read-only integration evidence; names here are fixtures, never rules."""
     def setUp(self):

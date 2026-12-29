@@ -15,7 +15,84 @@ from ..shader import special_surfaces, toon_surface, viewport_preview
 from ..shader.outline_geometry import SHELL_ATTRIBUTE
 
 
-def culling_policy(source, surface, *, role, preserve_source_texture=False, override='AUTO'):
+_OPEN_SHEET_ROLES = frozenset({'body', 'hair', 'wing', 'stocking', 'weapon'})
+_OPEN_SHEET_MIN_BOUNDARY_EDGES = 4
+
+
+def mesh_has_open_boundary(verts, poly_loops, *, min_boundary_edges=_OPEN_SHEET_MIN_BOUNDARY_EDGES,
+                           quantize=10000.0) -> bool:
+    """判定材质槽网格是否为存在开放边界的单层薄片（归并重合点以排除 UV 接缝）。"""
+    import numpy as np
+
+    if verts is None or len(verts) == 0 or not poly_loops:
+        return False
+    arr = np.asarray(verts, dtype=np.float64).reshape(-1, 3)
+    if len(arr) < 3 or not np.isfinite(arr).all():
+        return False
+    qpos = np.rint(arr * float(quantize)).astype(np.int64)
+    _, inv = np.unique(qpos, axis=0, return_inverse=True)
+    # np.unique in NumPy 2.x may preserve 2D shape on return_inverse; flatten safely.
+    inv = np.asarray(inv, dtype=np.int64).reshape(-1)
+    edge_pairs = []
+    for loop in poly_loops:
+        n = len(loop)
+        if n < 3:
+            continue
+        for k in range(n):
+            u = int(inv[loop[k]])
+            v = int(inv[loop[(k + 1) % n]])
+            if u != v:
+                edge_pairs.append((u, v) if u < v else (v, u))
+    if not edge_pairs:
+        return False
+    edges = np.asarray(edge_pairs, dtype=np.int64)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    boundary = int(np.sum(counts == 1))
+    return boundary >= int(min_boundary_edges)
+
+
+def _local_slot_indices(mesh, slot_idx, material=None):
+    mats = list(getattr(mesh, 'materials', ()) or ())
+    if material is not None and mats:
+        mat_ptr = material.as_pointer() if hasattr(material, 'as_pointer') else None
+        matched = {
+            idx for idx, m in enumerate(mats)
+            if m is not None and (m is material or (mat_ptr is not None and hasattr(m, 'as_pointer') and m.as_pointer() == mat_ptr))
+        }
+        if matched:
+            return matched
+    if getattr(mesh, 'polygons', None):
+        used = {int(p.material_index) for p in mesh.polygons}
+        if int(slot_idx) in used:
+            return {int(slot_idx)}
+        if len(used) == 1 and len(mats) == 1:
+            return used
+    return {int(slot_idx)}
+
+
+def slot_has_open_sheet(mesh_parts, slot_idx, *, material=None,
+                        min_boundary_edges=_OPEN_SHEET_MIN_BOUNDARY_EDGES) -> bool:
+    """检查目标材质槽在任一分部网格中是否包含开放边界的单层薄片。"""
+    import numpy as np
+
+    if not mesh_parts:
+        return False
+    for ob in mesh_parts:
+        mesh = getattr(ob, 'data', None)
+        if mesh is None or not getattr(mesh, 'vertices', None) or not getattr(mesh, 'polygons', None):
+            continue
+        target_slots = _local_slot_indices(mesh, slot_idx, material=material)
+        poly_loops = [tuple(int(i) for i in p.vertices) for p in mesh.polygons if int(p.material_index) in target_slots]
+        if not poly_loops:
+            continue
+        buf = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.vertices.foreach_get('co', buf)
+        if mesh_has_open_boundary(buf.reshape(-1, 3), poly_loops, min_boundary_edges=min_boundary_edges):
+            return True
+    return False
+
+
+def culling_policy(source, surface, *, role, preserve_source_texture=False, override='AUTO', open_sheet=False):
     """MMD preview raster policy; not a claim about Unity/game pass precedence."""
     native = getattr(source, 'mmd_material', None)
     double = getattr(native, 'is_double_sided', None)
@@ -31,11 +108,22 @@ def culling_policy(source, surface, *, role, preserve_source_texture=False, over
         reason = 'inferred source overlay retains native culling'
     else:
         reason = 'direct JSON/semantic MMD preview surface policy'
+    if (
+        override not in ('ON', 'OFF')
+        and enabled is True
+        and not old
+        and double is True
+        and role in _OPEN_SHEET_ROLES
+        and open_sheet is True
+    ):
+        enabled = False
+        reason = 'open-sheet mesh with native PMX double-sided keeps double-sided'
     if override in ('ON', 'OFF'):
         enabled, reason = override == 'ON', 'user override ' + override
     return {'enabled': enabled, 'reason': reason, 'native_backface_culling': old,
             'native_double_sided': double, 'detached_backface_culling': bool(surface.use_backface_culling),
-            'inferred_source_overlay': bool(preserve_source_texture)}
+            'inferred_source_overlay': bool(preserve_source_texture),
+            'open_sheet': bool(open_sheet)}
 
 
 # eye_shadow_tint_input re-exported from ..core.queries
@@ -159,7 +247,7 @@ def _mask_aovs(tree, surface_factor, only=None):
 
 def attach(source, surface, outline, owner, *, role, preserve_source_texture=False, use_source_alpha=True,
            emissive_from_base=False, cull='AUTO', blend_mode='HASHED', viewport_eye=False,
-           special='NONE', second_uv=''):
+           special='NONE', second_uv='', open_sheet=False):
     """Commit only predecoded/prehashed inputs; restore local original links on error."""
     if source.get('zzz_owner'):
         raise RuntimeError('原材质已有渲染挂接: ' + source.name)
@@ -340,7 +428,8 @@ def attach(source, surface, outline, owner, *, role, preserve_source_texture=Fal
         # remain; current/future native Morph relinks reach the exposed INPUTs.
         for link in list(out.inputs['Surface'].links): tree.links.remove(link)
         tree.links.new(wrapper.outputs['Shader'], out.inputs['Surface'])
-        raster = culling_policy(source, surface, role=role, preserve_source_texture=preserve_source_texture, override=cull)
+        raster = culling_policy(source, surface, role=role, preserve_source_texture=preserve_source_texture,
+                                override=cull, open_sheet=open_sheet)
         target_blend = 'BLEND' if blend_mode in ('BLEND', 'BLENDED') else 'HASHED'
         if special == 'GLASS' and not is_shadow and 'Additional Band' in core.inputs:
             target_blend = 'HASHED'

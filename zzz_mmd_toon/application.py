@@ -153,8 +153,8 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
         for row, source, surface, outline, info in pending:
             special = row.get('special_surface', 'NONE')
             second_uv = ''
+            mesh_parts = [ob for ob in parts.values() if ob.get('zzz_source_slot') == row['slot']]
             if special == 'CLOTH_BACK':
-                mesh_parts = [ob for ob in parts.values() if ob.get('zzz_source_slot') == row['slot']]
                 second_uv, uv_reason = special_surfaces.resolve_backface_uv(mesh_parts, row['slot'], material=source)
                 if not second_uv:
                     info.setdefault('limits', []).append(f'织物背面 UV 回退主 UV（{uv_reason}）')
@@ -164,6 +164,13 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
             info['special_surface'] = special
             use_blend = bool(row.get('sparse_alpha_blend') or info.get('additive') or row['role'] == 'fx')
             target_blend = 'BLEND' if use_blend else 'HASHED'
+            is_open_sheet = (
+                mode != 'PMX_STYLIZED'
+                and row.get('cull', 'AUTO') == 'AUTO'
+                and row['role'] in game_bridge._OPEN_SHEET_ROLES
+                and bool(mesh_parts)
+                and game_bridge.slot_has_open_sheet(mesh_parts, row['slot'], material=source)
+            )
             # 记录具备皮肤剪影平滑资格的身体槽（须在 surface 释放前提取 _OtherDataTex 引用）
             if (
                 row['role'] == 'body'
@@ -210,6 +217,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                     blend_mode=target_blend,
                     viewport_eye=bool(groups['LightHead'].get('zzz_viewport_eye')),
                     special=special, second_uv=second_uv,
+                    open_sheet=is_open_sheet,
                 )
                 source['zzz_source_slot'] = row['slot']
                 source['source_json'] = info['resource_json']

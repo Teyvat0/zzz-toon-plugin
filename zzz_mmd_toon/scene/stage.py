@@ -12,6 +12,7 @@ from mathutils import Vector
 
 from ..core import characters
 from ..core import capabilities
+from ..core import node_layout
 from ..core.queries import scene_compositor_tree, set_image_format
 from ..shader import backend as shader_backend
 from . import light_rig, lighting, renderer, stage_presets
@@ -194,6 +195,426 @@ def _set_world_background(scene, color_rgb, strength=1.0):
     if bg is not None:
         bg.inputs[0].default_value = (float(color_rgb[0]), float(color_rgb[1]), float(color_rgb[2]), 1.0)
         bg.inputs[1].default_value = float(strength)
+
+
+def _clear_node_tree_drivers(tree):
+    ad = getattr(tree, 'animation_data', None)
+    if ad is None:
+        return
+    for fc in list(getattr(ad, 'drivers', ())):
+        try:
+            ad.drivers.remove(fc)
+        except Exception:
+            pass
+
+
+def _ensure_exclusive_world(scene):
+    world = getattr(scene, 'world', None)
+    if world is None:
+        world = bpy.data.worlds.new('ZZZ_World')
+        scene.world = world
+    elif getattr(world, 'users', 1) > 1 and hasattr(world, 'copy'):
+        world = world.copy()
+        scene.world = world
+    if not world.use_nodes:
+        world.use_nodes = True
+    return world
+
+
+def _reset_world_to_solid(scene, color_rgb, strength=1.0):
+    """清理动态滚动 World 节点与驱动器，还原为标准单色 Background -> OutputWorld。"""
+    world = getattr(scene, 'world', None)
+    if world is None:
+        return None
+    world = _ensure_exclusive_world(scene)
+    tree = world.node_tree
+    if tree is None:
+        return None
+    _clear_node_tree_drivers(tree)
+    tree.nodes.clear()
+    n, l = tree.nodes, tree.links
+    bg = n.new('ShaderNodeBackground')
+    bg.name = 'Background'
+    bg.inputs[0].default_value = (float(color_rgb[0]), float(color_rgb[1]), float(color_rgb[2]), 1.0)
+    bg.inputs[1].default_value = float(strength)
+    out = n.new('ShaderNodeOutputWorld')
+    out.name = 'World Output'
+    l.new(bg.outputs[0], out.inputs[0])
+    if 'zzz_stage_world_mode' in world:
+        del world['zzz_stage_world_mode']
+    if 'zzz_stage_owner' in world:
+        del world['zzz_stage_owner']
+    if hasattr(tree, 'update_tag'):
+        tree.update_tag()
+    return world
+
+
+def _add_aspect_driver(value_node, scene):
+    drv = value_node.outputs[0].driver_add('default_value').driver
+    drv.type = 'SCRIPTED'
+    var_w = drv.variables.new()
+    var_w.name = 'w'
+    var_w.type = 'SINGLE_PROP'
+    var_w.targets[0].id_type = 'SCENE'
+    var_w.targets[0].id = scene
+    var_w.targets[0].data_path = 'render.resolution_x'
+    var_h = drv.variables.new()
+    var_h.name = 'h'
+    var_h.type = 'SINGLE_PROP'
+    var_h.targets[0].id_type = 'SCENE'
+    var_h.targets[0].id = scene
+    var_h.targets[0].data_path = 'render.resolution_y'
+    drv.expression = 'w / max(h, 1)'
+    return drv
+
+
+def _add_frame_driver(value_node, expression):
+    drv = value_node.outputs[0].driver_add('default_value').driver
+    drv.type = 'SCRIPTED'
+    drv.expression = expression
+    return drv
+
+
+def _world_frame(tree, label, color):
+    """创建世界节点树中文分区框（本地辅助，不修改共享布局模块）。"""
+    fr = tree.nodes.new('NodeFrame')
+    fr.label = label
+    fr.location = (0.0, 0.0)
+    fr.shrink = True
+    fr.use_custom_color = True
+    fr.color = color
+    return fr
+
+
+def _build_scrolling_world(scene, owner, stage_rgb, accent_rgb):
+    """构建纯程序化 15° 无限斜向滚动暗工业 World 节点树（零贴图、保留角色外溢 Bloom）。"""
+    world = _ensure_exclusive_world(scene)
+    tree = world.node_tree
+    if tree is None:
+        return None
+    _clear_node_tree_drivers(tree)
+    tree.nodes.clear()
+    n, l = tree.nodes, tree.links
+
+    fr1 = _world_frame(tree, '1. 视口宽高比校正与 15° 旋转', (0.18, 0.24, 0.34))
+    fr2 = _world_frame(tree, '2. 暗工业底色与正向斜纹滚动', (0.20, 0.26, 0.28))
+    fr3 = _world_frame(tree, '3. 反向几何细光丝与背景输出', (0.26, 0.22, 0.30))
+
+    # 1. Window UV 居中 -> X 乘宽高比驱动 -> 绕 Z 轴旋转 15°
+    tex = n.new('ShaderNodeTexCoord')
+    tex.name = 'ZZZ_ScrollTexCoord'
+    tex.label = '视口窗口坐标 (Window)'
+    tex.location = (-1200, 0)
+    tex.parent = fr1
+
+    sep_win = n.new('ShaderNodeSeparateXYZ')
+    sep_win.label = '拆分 Window XY'
+    sep_win.location = (-1020, 0)
+    sep_win.parent = fr1
+    l.new(tex.outputs['Window'], sep_win.inputs['Vector'])
+
+    sub_x = n.new('ShaderNodeMath')
+    sub_x.label = 'X 居中 (-0.5)'
+    sub_x.operation = 'SUBTRACT'
+    sub_x.location = (-840, 120)
+    sub_x.inputs[1].default_value = 0.5
+    sub_x.parent = fr1
+    l.new(sep_win.outputs['X'], sub_x.inputs[0])
+
+    sub_y = n.new('ShaderNodeMath')
+    sub_y.label = 'Y 居中 (-0.5)'
+    sub_y.operation = 'SUBTRACT'
+    sub_y.location = (-840, -60)
+    sub_y.inputs[1].default_value = 0.5
+    sub_y.parent = fr1
+    l.new(sep_win.outputs['Y'], sub_y.inputs[0])
+
+    aspect_val = n.new('ShaderNodeValue')
+    aspect_val.name = 'ZZZ_ScrollAspectRatio'
+    aspect_val.label = '宽高比驱动 (W/H)'
+    aspect_val.location = (-840, 280)
+    aspect_val.parent = fr1
+    aspect_val.outputs[0].default_value = (
+        float(scene.render.resolution_x) / max(float(scene.render.resolution_y), 1.0)
+    )
+    _add_aspect_driver(aspect_val, scene)
+
+    mul_x = n.new('ShaderNodeMath')
+    mul_x.label = 'X 乘宽高比防拉伸'
+    mul_x.operation = 'MULTIPLY'
+    mul_x.location = (-660, 140)
+    mul_x.parent = fr1
+    l.new(sub_x.outputs[0], mul_x.inputs[0])
+    l.new(aspect_val.outputs[0], mul_x.inputs[1])
+
+    comb_uv = n.new('ShaderNodeCombineXYZ')
+    comb_uv.label = '合成等比坐标'
+    comb_uv.location = (-480, 40)
+    comb_uv.inputs['Z'].default_value = 0.0
+    comb_uv.parent = fr1
+    l.new(mul_x.outputs[0], comb_uv.inputs['X'])
+    l.new(sub_y.outputs[0], comb_uv.inputs['Y'])
+
+    vec_rot = n.new('ShaderNodeVectorRotate')
+    vec_rot.name = 'ZZZ_ScrollRotate15'
+    vec_rot.label = '绕 Z 轴旋转 15°'
+    vec_rot.location = (-300, 40)
+    vec_rot.rotation_type = 'Z_AXIS'
+    vec_rot.inputs['Center'].default_value = (0.0, 0.0, 0.0)
+    vec_rot.inputs['Angle'].default_value = math.radians(15.0)
+    vec_rot.parent = fr1
+    l.new(comb_uv.outputs['Vector'], vec_rot.inputs['Vector'])
+
+    sep_rot = n.new('ShaderNodeSeparateXYZ')
+    sep_rot.label = '拆分旋转后 XY'
+    sep_rot.location = (-120, 40)
+    sep_rot.parent = fr1
+    l.new(vec_rot.outputs['Vector'], sep_rot.inputs['Vector'])
+
+    # 2. 层 1：暗工业底色渐变（受 ZZZ_ScrollBgBase 热改色控制）
+    base_rgb = n.new('ShaderNodeRGB')
+    base_rgb.name = 'ZZZ_ScrollBgBase'
+    base_rgb.label = '底色 (热改色)'
+    base_rgb.location = (-120, 320)
+    base_rgb.parent = fr2
+    base_rgb.outputs[0].default_value = (float(stage_rgb[0]), float(stage_rgb[1]), float(stage_rgb[2]), 1.0)
+
+    grad_map = n.new('ShaderNodeMapRange')
+    grad_map.label = '底色明暗渐变'
+    grad_map.location = (60, 260)
+    grad_map.clamp = True
+    grad_map.inputs['From Min'].default_value = -0.8
+    grad_map.inputs['From Max'].default_value = 0.8
+    grad_map.inputs['To Min'].default_value = 0.65
+    grad_map.inputs['To Max'].default_value = 1.35
+    grad_map.parent = fr2
+    l.new(sep_rot.outputs['Y'], grad_map.inputs['Value'])
+
+    grad_mix = n.new('ShaderNodeMix')
+    grad_mix.name = 'ZZZ_ScrollBaseGrad'
+    grad_mix.label = '叠加底色渐变'
+    grad_mix.data_type = 'RGBA'
+    grad_mix.blend_type = 'MULTIPLY'
+    grad_mix.clamp_factor = True
+    grad_mix.location = (260, 300)
+    grad_mix.inputs[0].default_value = 1.0
+    grad_mix.parent = fr2
+    l.new(base_rgb.outputs[0], grad_mix.inputs[6])
+    l.new(grad_map.outputs['Result'], grad_mix.inputs[7])
+
+    # 3. 层 2：正向滚动斜纹带（#frame * 0.0045）
+    scroll_fwd = n.new('ShaderNodeValue')
+    scroll_fwd.name = 'ZZZ_ScrollOffsetFwd'
+    scroll_fwd.label = '正向滚动 (帧×0.0045)'
+    scroll_fwd.location = (-120, -140)
+    scroll_fwd.outputs[0].default_value = 0.0
+    scroll_fwd.parent = fr2
+    _add_frame_driver(scroll_fwd, 'frame * 0.0045')
+
+    fwd_add = n.new('ShaderNodeMath')
+    fwd_add.label = 'Y 偏移（正向）'
+    fwd_add.operation = 'ADD'
+    fwd_add.location = (60, -80)
+    fwd_add.parent = fr2
+    l.new(sep_rot.outputs['Y'], fwd_add.inputs[0])
+    l.new(scroll_fwd.outputs[0], fwd_add.inputs[1])
+
+    fwd_comb = n.new('ShaderNodeCombineXYZ')
+    fwd_comb.label = '合成正向条纹坐标'
+    fwd_comb.location = (240, -60)
+    fwd_comb.inputs['Z'].default_value = 0.0
+    fwd_comb.parent = fr2
+    l.new(sep_rot.outputs['X'], fwd_comb.inputs['X'])
+    l.new(fwd_add.outputs[0], fwd_comb.inputs['Y'])
+
+    wave_bands = n.new('ShaderNodeTexWave')
+    wave_bands.name = 'ZZZ_ScrollWaveBands'
+    wave_bands.label = '宽幅斜纹带'
+    wave_bands.location = (420, -20)
+    wave_bands.wave_type = 'BANDS'
+    wave_bands.bands_direction = 'Y'
+    wave_bands.wave_profile = 'SIN'
+    wave_bands.inputs['Scale'].default_value = 2.4
+    wave_bands.inputs['Distortion'].default_value = 0.0
+    wave_bands.inputs['Detail'].default_value = 0.0
+    wave_bands.parent = fr2
+    l.new(fwd_comb.outputs['Vector'], wave_bands.inputs['Vector'])
+
+    band_mask = n.new('ShaderNodeMapRange')
+    band_mask.label = '斜纹带软遮罩'
+    band_mask.location = (620, -20)
+    band_mask.clamp = True
+    band_mask.inputs['From Min'].default_value = 0.40
+    band_mask.inputs['From Max'].default_value = 0.62
+    band_mask.inputs['To Min'].default_value = 0.0
+    band_mask.inputs['To Max'].default_value = 0.42
+    band_mask.parent = fr2
+    l.new(wave_bands.outputs['Factor'], band_mask.inputs['Value'])
+
+    band_lift = n.new('ShaderNodeMix')
+    band_lift.name = 'ZZZ_ScrollBandLift'
+    band_lift.label = '斜纹亮带提亮'
+    band_lift.data_type = 'RGBA'
+    band_lift.blend_type = 'MULTIPLY'
+    band_lift.clamp_factor = True
+    band_lift.location = (620, 200)
+    band_lift.inputs[0].default_value = 1.0
+    band_lift.parent = fr2
+    l.new(base_rgb.outputs[0], band_lift.inputs[6])
+    band_lift.inputs[7].default_value = (1.75, 1.82, 1.95, 1.0)
+
+    mix_layer2 = n.new('ShaderNodeMix')
+    mix_layer2.name = 'ZZZ_ScrollLayer2Mix'
+    mix_layer2.label = '融合宽幅斜纹带'
+    mix_layer2.data_type = 'RGBA'
+    mix_layer2.blend_type = 'MIX'
+    mix_layer2.clamp_factor = True
+    mix_layer2.location = (840, 220)
+    mix_layer2.parent = fr2
+    l.new(band_mask.outputs['Result'], mix_layer2.inputs[0])
+    l.new(grad_mix.outputs[2], mix_layer2.inputs[6])
+    l.new(band_lift.outputs[2], mix_layer2.inputs[7])
+
+    # 4. 层 3：反向滚动几何细光丝（#frame * -0.0025，accent 强度 <= 0.35 不抢人物不过曝 Bloom）
+    scroll_rev = n.new('ShaderNodeValue')
+    scroll_rev.name = 'ZZZ_ScrollOffsetRev'
+    scroll_rev.label = '反向滚动 (帧×-0.0025)'
+    scroll_rev.location = (-120, -340)
+    scroll_rev.outputs[0].default_value = 0.0
+    scroll_rev.parent = fr3
+    _add_frame_driver(scroll_rev, 'frame * -0.0025')
+
+    rev_add = n.new('ShaderNodeMath')
+    rev_add.label = 'Y 偏移（反向）'
+    rev_add.operation = 'ADD'
+    rev_add.location = (60, -300)
+    rev_add.parent = fr3
+    l.new(sep_rot.outputs['Y'], rev_add.inputs[0])
+    l.new(scroll_rev.outputs[0], rev_add.inputs[1])
+
+    rev_comb = n.new('ShaderNodeCombineXYZ')
+    rev_comb.label = '合成细光丝坐标'
+    rev_comb.location = (240, -300)
+    rev_comb.inputs['Z'].default_value = 0.0
+    rev_comb.parent = fr3
+    l.new(sep_rot.outputs['X'], rev_comb.inputs['X'])
+    l.new(rev_add.outputs[0], rev_comb.inputs['Y'])
+
+    wave_fine = n.new('ShaderNodeTexWave')
+    wave_fine.name = 'ZZZ_ScrollWaveFine'
+    wave_fine.label = '高频细光丝条纹'
+    wave_fine.location = (420, -300)
+    wave_fine.wave_type = 'BANDS'
+    wave_fine.bands_direction = 'Y'
+    wave_fine.wave_profile = 'TRI'
+    wave_fine.inputs['Scale'].default_value = 14.0
+    wave_fine.inputs['Distortion'].default_value = 0.0
+    wave_fine.inputs['Detail'].default_value = 0.0
+    wave_fine.parent = fr3
+    l.new(rev_comb.outputs['Vector'], wave_fine.inputs['Vector'])
+
+    fine_mask = n.new('ShaderNodeMapRange')
+    fine_mask.label = '锐化细光丝遮罩'
+    fine_mask.location = (620, -300)
+    fine_mask.clamp = True
+    fine_mask.inputs['From Min'].default_value = 0.93
+    fine_mask.inputs['From Max'].default_value = 0.985
+    fine_mask.inputs['To Min'].default_value = 0.0
+    fine_mask.inputs['To Max'].default_value = 1.0
+    fine_mask.parent = fr3
+    l.new(wave_fine.outputs['Factor'], fine_mask.inputs['Value'])
+
+    pulse_wave = n.new('ShaderNodeTexWave')
+    pulse_wave.name = 'ZZZ_ScrollFinePulse'
+    pulse_wave.label = '光丝纵向脉冲调制'
+    pulse_wave.location = (420, -540)
+    pulse_wave.wave_type = 'BANDS'
+    pulse_wave.bands_direction = 'X'
+    pulse_wave.wave_profile = 'SIN'
+    pulse_wave.inputs['Scale'].default_value = 1.6
+    pulse_wave.inputs['Distortion'].default_value = 0.0
+    pulse_wave.inputs['Detail'].default_value = 0.0
+    pulse_wave.parent = fr3
+    l.new(rev_comb.outputs['Vector'], pulse_wave.inputs['Vector'])
+
+    pulse_mask = n.new('ShaderNodeMapRange')
+    pulse_mask.label = '脉冲强度映射'
+    pulse_mask.location = (620, -540)
+    pulse_mask.clamp = True
+    pulse_mask.inputs['From Min'].default_value = 0.25
+    pulse_mask.inputs['From Max'].default_value = 0.90
+    pulse_mask.inputs['To Min'].default_value = 0.25
+    pulse_mask.inputs['To Max'].default_value = 1.0
+    pulse_mask.parent = fr3
+    l.new(pulse_wave.outputs['Factor'], pulse_mask.inputs['Value'])
+
+    fine_mul = n.new('ShaderNodeMath')
+    fine_mul.label = '合成细光丝遮罩'
+    fine_mul.operation = 'MULTIPLY'
+    fine_mul.location = (820, -380)
+    fine_mul.parent = fr3
+    l.new(fine_mask.outputs['Result'], fine_mul.inputs[0])
+    l.new(pulse_mask.outputs['Result'], fine_mul.inputs[1])
+
+    fine_scale = n.new('ShaderNodeMath')
+    fine_scale.name = 'ZZZ_ScrollAccentStrength'
+    fine_scale.label = '点缀亮度限幅 (0.28)'
+    fine_scale.operation = 'MULTIPLY'
+    fine_scale.location = (980, -380)
+    fine_scale.inputs[1].default_value = 0.28
+    fine_scale.parent = fr3
+    l.new(fine_mul.outputs[0], fine_scale.inputs[0])
+
+    accent_node = n.new('ShaderNodeRGB')
+    accent_node.name = 'ZZZ_ScrollBgAccent'
+    accent_node.label = '点缀光丝色 (热改色)'
+    accent_node.location = (820, -140)
+    accent_node.parent = fr3
+    accent_node.outputs[0].default_value = (float(accent_rgb[0]), float(accent_rgb[1]), float(accent_rgb[2]), 1.0)
+
+    mix_layer3 = n.new('ShaderNodeMix')
+    mix_layer3.name = 'ZZZ_ScrollLayer3Add'
+    mix_layer3.label = '叠加细光丝层'
+    mix_layer3.data_type = 'RGBA'
+    mix_layer3.blend_type = 'ADD'
+    mix_layer3.clamp_factor = True
+    mix_layer3.clamp_result = True
+    mix_layer3.location = (1140, 120)
+    mix_layer3.parent = fr3
+    l.new(fine_scale.outputs[0], mix_layer3.inputs[0])
+    l.new(mix_layer2.outputs[2], mix_layer3.inputs[6])
+    l.new(accent_node.outputs[0], mix_layer3.inputs[7])
+
+    # 5. 输出到 Background (Strength=1.0) -> OutputWorld
+    bg = n.new('ShaderNodeBackground')
+    bg.name = 'Background'
+    bg.label = '世界背景着色'
+    bg.location = (1340, 120)
+    bg.inputs[1].default_value = 1.0
+    bg.parent = fr3
+    l.new(mix_layer3.outputs[2], bg.inputs[0])
+
+    out = n.new('ShaderNodeOutputWorld')
+    out.name = 'World Output'
+    out.label = '世界背景输出'
+    out.location = (1540, 120)
+    l.new(bg.outputs[0], out.inputs[0])
+
+    node_layout.layout_tree(tree, frame_order=[fr1, fr2, fr3], x_gap=110.0, y_pad=64.0, frame_gap=150.0)
+    # 兜底确保 OutputWorld 始终位于最右侧且不与背景节点重叠
+    others_right = max(
+        (float(nd.location[0]) + float(getattr(nd, 'width', 180.0) or 180.0)
+         for nd in tree.nodes if nd not in (out, fr1, fr2, fr3)),
+        default=0.0,
+    )
+    if float(out.location[0]) < others_right + 110.0:
+        out.location = (others_right + 150.0, float(bg.location[1]))
+
+    world['zzz_stage_world_mode'] = 'ZZZ_SCROLLING_BG'
+    world['zzz_stage_owner'] = owner
+    if hasattr(tree, 'update_tag'):
+        tree.update_tag()
+    return world
 
 
 def _make_cyc_material(owner, name, color_rgb, roughness=0.92, metallic=0.0):
@@ -523,7 +944,12 @@ def apply_stage(context, scene, preset_key, *, stage_color=None, accent_color=No
     scene.render.film_transparent = bool(preset['film_transparent'])
     if scene.world is not None and scene.world.users > 1:
         scene.world = scene.world.copy()
-    _set_world_background(scene, preset['world_color'], preset['world_strength'])
+    if preset['id'] == 'ZZZ_SCROLLING_BG':
+        _build_scrolling_world(scene, owner, scol, acol)
+    elif scene.world is not None and scene.world.get('zzz_stage_world_mode') == 'ZZZ_SCROLLING_BG':
+        _reset_world_to_solid(scene, preset['world_color'], preset['world_strength'])
+    else:
+        _set_world_background(scene, preset['world_color'], preset['world_strength'])
 
     min_v, max_v, center_xy, ground_z, height = character_bounds(scene, owner)
     span_xy = max(max_v.x - min_v.x, max_v.y - min_v.y)
@@ -533,7 +959,7 @@ def apply_stage(context, scene, preset_key, *, stage_color=None, accent_color=No
     cx, cy = center_xy
 
     created = []
-    if preset['id'] != 'NONE' and preset['id'] != 'TRANSPARENT':
+    if preset['id'] not in {'NONE', 'TRANSPARENT', 'ZZZ_SCROLLING_BG'}:
         col = ensure_stage_collection(scene, owner)
         if preset['id'] == 'SOLID_SHADOW':
             radius = 2.6 * stage_radius_scale
@@ -620,6 +1046,31 @@ def update_stage_look(scene, *, stage_color=None, accent_color=None, shadow_stre
             emit = mat.node_tree.nodes.get('ZZZ_StageAccentEmit')
             if emit is not None:
                 emit.inputs['Color'].default_value = (float(accent_color[0]), float(accent_color[1]), float(accent_color[2]), 1.0)
+
+    world = getattr(scene, 'world', None)
+    if (world is not None
+            and world.get('zzz_stage_world_mode') == 'ZZZ_SCROLLING_BG'
+            and world.get('zzz_stage_owner') in (None, owner)
+            and getattr(world, 'use_nodes', False)
+            and world.node_tree is not None):
+        wnodes = world.node_tree.nodes
+        changed = False
+        if stage_color is not None:
+            base_node = wnodes.get('ZZZ_ScrollBgBase')
+            if base_node is not None:
+                base_node.outputs[0].default_value = (
+                    float(stage_color[0]), float(stage_color[1]), float(stage_color[2]), 1.0
+                )
+                changed = True
+        if accent_color is not None:
+            acc_node = wnodes.get('ZZZ_ScrollBgAccent')
+            if acc_node is not None:
+                acc_node.outputs[0].default_value = (
+                    float(accent_color[0]), float(accent_color[1]), float(accent_color[2]), 1.0
+                )
+                changed = True
+        if changed and hasattr(world.node_tree, 'update_tag'):
+            world.node_tree.update_tag()
 
     if shadow_strength is not None:
         val = max(0.0, float(shadow_strength))

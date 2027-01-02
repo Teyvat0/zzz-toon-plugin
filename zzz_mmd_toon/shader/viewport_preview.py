@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """仅视口使用的眼透近似与播放状态控制。"""
+import threading
 import bpy
 from ..core import node_layout
 from .toon_lib import G
@@ -13,6 +14,37 @@ EYE_NODE_LABEL = '写入视口眼区'
 
 def refresh_settings(settings, _context):
     settings.id_data.update_tag()
+
+
+def _safe_preview_fringe_refresh(scene, depsgraph=None):
+    """主线程安全触发一次光栅刘海预览更新；渲染线程与无配置场景直接跳过。"""
+    if scene is None or threading.current_thread() is not threading.main_thread():
+        return False
+    try:
+        from . import fringe_depth
+        if not fringe_depth.has_config(scene):
+            return False
+        dg = depsgraph
+        if dg is None:
+            ctx = getattr(bpy, 'context', None)
+            if ctx is None or not hasattr(ctx, 'evaluated_depsgraph_get'):
+                return False
+            ctx_scene = getattr(ctx, 'scene', None)
+            if ctx_scene is not None and ctx_scene != scene:
+                return False
+            dg = ctx.evaluated_depsgraph_get()
+        if dg is None:
+            return False
+        fringe_depth.update_preview(scene, dg)
+        return True
+    except (AttributeError, RuntimeError, ValueError, ReferenceError):
+        return False
+
+
+def refresh_fringe_mode(settings, _context):
+    scene = settings.id_data
+    scene.update_tag()
+    _safe_preview_fringe_refresh(scene)
 
 
 def driven_toggle(tree, scene, properties):
@@ -64,8 +96,11 @@ def playback_begin(scene, _depsgraph=None):
 def playback_end(scene, _depsgraph=None):
     settings = getattr(scene, 'zzz_toon', None)
     if settings is not None:
+        was_fast = bool(getattr(settings, 'fast_preview', False))
         settings.preview_playing = False
         scene.update_tag()
+        if was_fast:
+            _safe_preview_fringe_refresh(scene, _depsgraph)
 
 
 def reset_playback(_):

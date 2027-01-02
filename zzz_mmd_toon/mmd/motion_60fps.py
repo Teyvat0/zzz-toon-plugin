@@ -3,6 +3,8 @@
 import base64
 import json
 import math
+from pathlib import Path
+import re
 from statistics import median
 import time
 import uuid
@@ -760,6 +762,309 @@ def restore_scene_to_30fps(context, *, include_camera=True):
             'fps': scene.render.fps, 'frame_end': scene.frame_end}
 
 
+SPECIAL_DANCE_BONES = ('上半身1', '上半身2', 'グルーブ', '腰', '全ての親')
+_POSE_BONE_PATH_RE = re.compile(r'pose\.bones\[(?:"((?:[^"\\]|\\.)+)"|\'((?:[^\'\\]|\\.)+)\')\]')
+
+
+def _extract_pose_bone_name(data_path):
+    if not data_path:
+        return None
+    m = _POSE_BONE_PATH_RE.search(data_path)
+    if not m:
+        return None
+    raw = m.group(1) if m.group(1) is not None else m.group(2)
+    return raw.replace('\\"', '"').replace("\\'", "'").replace('\\\\', '\\')
+
+
+def inspect_special_dance_tracks(scene, roots=None):
+    """只读诊断动作 FCurve 引用的特殊舞蹈骨骼缺失或上半身1/2 叠加风险。"""
+    if roots is None:
+        roots = _scene_roots(scene) or [None]
+    warnings = []
+    seen = set()
+
+    def _warn(msg):
+        if msg not in seen:
+            seen.add(msg)
+            warnings.append(msg)
+
+    for root in roots:
+        arms, _ = _find_character_objects(scene, root)
+        for arm in arms:
+            arm_name = getattr(arm, 'name', 'Armature')
+            pose_bones = getattr(getattr(arm, 'pose', None), 'bones', None) or ()
+            present = set()
+            jp_by_name = {}
+            for pb in pose_bones:
+                pb_name = getattr(pb, 'name', '')
+                if pb_name:
+                    present.add(pb_name)
+                name_j = getattr(getattr(pb, 'mmd_bone', None), 'name_j', '') or ''
+                if name_j:
+                    present.add(name_j)
+                    jp_by_name[pb_name] = name_j
+            ad = getattr(arm, 'animation_data', None)
+            if ad is None:
+                continue
+            keyed_special = set()
+            for act, _, _ in _iter_ad_actions(ad):
+                for fc in action_fcurves(act):
+                    bname = _extract_pose_bone_name(getattr(fc, 'data_path', ''))
+                    if not bname:
+                        continue
+                    canonical = jp_by_name.get(bname, bname)
+                    if canonical in SPECIAL_DANCE_BONES:
+                        if bname not in present and canonical not in present:
+                            _warn(f'{arm_name} 缺少动作引用的特殊舞蹈骨「{canonical}」')
+                        elif getattr(fc, 'keyframe_points', ()):
+                            keyed_special.add(canonical)
+            if '上半身1' in keyed_special and '上半身2' in keyed_special:
+                _warn(f'{arm_name} 同时包含「上半身1」与「上半身2」关键帧，可能存在叠加旋转风险')
+    return warnings
+
+
+def _collect_nla_holders(scene, *, include_camera=True):
+    """收集场景中所有含非空 NLA 条带的 holder（去重）。"""
+    holders = []
+    seen = set()
+
+    def _add(holder, kind):
+        if holder is None:
+            return
+        ad = getattr(holder, 'animation_data', None)
+        if ad is None:
+            return
+        tracks = [t for t in getattr(ad, 'nla_tracks', ()) or () if getattr(t, 'strips', ())]
+        if not tracks:
+            return
+        key = _id_key(holder)
+        if key in seen:
+            return
+        seen.add(key)
+        holders.append((holder, kind, tracks))
+
+    for root in _scene_roots(scene) or [None]:
+        arms, meshes = _find_character_objects(scene, root)
+        _add(root, 'root')
+        for arm in arms:
+            _add(arm, 'armature')
+        for ob in meshes:
+            _add(ob, 'mesh')
+            data = getattr(ob, 'data', None)
+            if data is not None:
+                _add(getattr(data, 'shape_keys', None), 'shapekey')
+                for mat in getattr(data, 'materials', ()) or ():
+                    if mat is not None:
+                        _add(mat, 'material')
+                        if getattr(mat, 'use_nodes', False):
+                            _add(getattr(mat, 'node_tree', None), 'material_tree')
+
+    if include_camera:
+        cameras = []
+        if getattr(scene, 'camera', None) is not None:
+            cameras.append(scene.camera)
+        for ob in getattr(scene, 'objects', ()) or ():
+            if any(_id_key(ob) == _id_key(cam) for cam in cameras):
+                continue
+            if getattr(ob, 'mmd_type', None) == 'CAMERA' or (
+                    getattr(ob, 'type', None) == 'CAMERA'
+                    and getattr(ob, 'parent', None) is not None
+                    and getattr(ob.parent, 'mmd_type', None) == 'CAMERA'):
+                cameras.append(ob)
+        stack = list(cameras)
+        visited = set()
+        while stack:
+            obj = stack.pop()
+            if obj is None or getattr(obj, 'mmd_type', None) == 'ROOT' or getattr(obj, 'type', None) == 'ARMATURE':
+                continue
+            ptr = _id_key(obj)
+            if ptr in visited:
+                continue
+            visited.add(ptr)
+            _add(obj, 'camera')
+            stack.append(getattr(obj, 'parent', None))
+            for constraint in getattr(obj, 'constraints', ()) or ():
+                stack.extend((getattr(constraint, 'target', None), getattr(constraint, 'pole_target', None)))
+        for cam_ob in cameras:
+            if getattr(cam_ob, 'data', None) is not None:
+                _add(cam_ob.data, 'camera_data')
+
+    return holders
+
+
+def _is_lossless_single_strip(ad, tracks):
+    """判定 holder 的 NLA 是否满足无损单条提升条件（不破坏原始关键帧）。"""
+    if len(tracks) != 1 or getattr(ad, 'action', None) is not None:
+        return False
+    strips = list(getattr(tracks[0], 'strips', ()) or ())
+    if len(strips) != 1:
+        return False
+    strip = strips[0]
+    if getattr(strip, 'action', None) is None or getattr(strip, 'mute', False):
+        return False
+    scale = float(getattr(strip, 'scale', 1.0))
+    repeat = float(getattr(strip, 'repeat', 1.0))
+    use_reverse = bool(getattr(strip, 'use_reverse', False))
+    f_start = float(getattr(strip, 'frame_start', 0.0))
+    af_start = float(getattr(strip, 'action_frame_start', 0.0))
+    f_end = getattr(strip, 'frame_end', None)
+    af_end = getattr(strip, 'action_frame_end', None)
+    if f_end is not None and af_end is not None and abs(float(f_end) - float(af_end)) >= 1e-6:
+        return False
+    return (
+        abs(scale - 1.0) < 1e-6
+        and abs(repeat - 1.0) < 1e-6
+        and not use_reverse
+        and abs(f_start - af_start) < 1e-6
+    )
+
+
+def _read_channel_value(holder, data_path, array_index):
+    try:
+        val = holder.path_resolve(data_path)
+    except Exception:
+        return None, False
+    if isinstance(val, (int, float, bool)):
+        return float(val), True
+    try:
+        return float(val[array_index]), False
+    except Exception:
+        return None, False
+
+
+def merge_nla_to_actions(context, *, include_camera=True, backup_filepath=None):
+    """将场景内含 NLA 条带的动画无损提升或采样烘焙为标准 Action，并保留合并前 .blend 回退点。"""
+    scene = context.scene
+    cache = _point_cache(scene)
+    if cache is not None and getattr(cache, 'is_baked', False):
+        raise RuntimeError('刚体缓存已烘焙，请先清理烘焙后再合并 NLA 条带')
+
+    candidates = _collect_nla_holders(scene, include_camera=include_camera)
+    if not candidates:
+        return {'status': 'no_nla', 'merged_holders': 0, 'promoted': 0, 'baked': 0, 'backup_path': None}
+
+    backup_path = None
+    data_filepath = getattr(getattr(bpy, 'data', None), 'filepath', '') or ''
+    if backup_filepath:
+        backup_path = str(backup_filepath)
+    elif data_filepath:
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        backup_path = str(Path(data_filepath).parent / f'ZZZ_NLA合并前_{stamp}.blend')
+    if backup_path:
+        bpy.ops.wm.save_as_mainfile(filepath=backup_path, copy=True)
+
+    promoted = 0
+    bake_items = []
+    for holder, kind, tracks in candidates:
+        ad = holder.animation_data
+        if _is_lossless_single_strip(ad, tracks):
+            strip = tracks[0].strips[0]
+            ad.action = strip.action
+            if hasattr(ad, 'action_slot') and getattr(strip, 'action_slot', None) is not None:
+                try:
+                    ad.action_slot = strip.action_slot
+                except Exception:
+                    pass
+            for tr in list(tracks):
+                ad.nla_tracks.remove(tr)
+            promoted += 1
+        else:
+            strips = [s for t in tracks for s in t.strips if getattr(s, 'action', None) is not None]
+            if not strips:
+                continue
+            s_min = min(float(getattr(s, 'frame_start', scene.frame_start)) for s in strips)
+            s_max = max(float(getattr(s, 'frame_end', scene.frame_end)) for s in strips)
+            f_start = int(math.floor(min(float(scene.frame_start), s_min)))
+            f_end = int(math.ceil(max(float(scene.frame_end), s_max)))
+            channels = {}
+            for act, _, _ in _iter_ad_actions(ad):
+                for fc in action_fcurves(act):
+                    dp = getattr(fc, 'data_path', '')
+                    idx = int(getattr(fc, 'array_index', 0))
+                    if dp:
+                        channels.setdefault((dp, idx), {'is_scalar': False, 'values': []})
+            if not channels:
+                continue
+            bake_items.append((holder, kind, tracks, f_start, f_end, channels))
+
+    baked = 0
+    if bake_items:
+        global_start = min(item[3] for item in bake_items)
+        global_end = max(item[4] for item in bake_items)
+        prev_frame = getattr(scene, 'frame_current', scene.frame_start)
+        prev_subframe = getattr(scene, 'frame_subframe', 0.0)
+        try:
+            for frame in range(global_start, global_end + 1):
+                if hasattr(scene, 'frame_set'):
+                    scene.frame_set(frame)
+                for holder, _, _, f_start, f_end, channels in bake_items:
+                    if frame < f_start or frame > f_end:
+                        continue
+                    for (dp, idx), info in channels.items():
+                        val, is_scalar = _read_channel_value(holder, dp, idx)
+                        if val is None:
+                            continue
+                        info['is_scalar'] = is_scalar
+                        info['values'].append((float(frame), val))
+        finally:
+            if hasattr(scene, 'frame_set'):
+                scene.frame_set(prev_frame, subframe=prev_subframe)
+
+        for holder, kind, tracks, f_start, f_end, channels in bake_items:
+            valid_channels = [(k, info) for k, info in channels.items() if info['values']]
+            if not valid_channels:
+                continue
+            ad = holder.animation_data
+            holder_name = getattr(holder, 'name', kind)
+            new_action = bpy.data.actions.new(f'ZZZ_NLA_{holder_name}')
+            new_action['zzz_merged_from_nla'] = True
+            for tr in list(tracks):
+                ad.nla_tracks.remove(tr)
+            ad.action = new_action
+            if hasattr(holder, 'keyframe_insert'):
+                for (dp, idx), info in valid_channels:
+                    f0 = int(round(info['values'][0][0]))
+                    try:
+                        if info['is_scalar']:
+                            holder.keyframe_insert(data_path=dp, frame=f0)
+                        else:
+                            holder.keyframe_insert(data_path=dp, index=idx, frame=f0)
+                    except Exception:
+                        continue
+                fc_map = {}
+                for fc in action_fcurves(new_action):
+                    fc_map[(getattr(fc, 'data_path', ''), int(getattr(fc, 'array_index', 0)))] = fc
+                for (dp, idx), info in valid_channels:
+                    fc = fc_map.get((dp, 0 if info['is_scalar'] else idx)) or fc_map.get((dp, idx))
+                    if fc is None:
+                        continue
+                    pts = info['values']
+                    existing = len(fc.keyframe_points)
+                    if len(pts) > existing:
+                        fc.keyframe_points.add(len(pts) - existing)
+                    flat = []
+                    for f_val, y_val in pts:
+                        flat.extend((f_val, y_val))
+                    if hasattr(fc.keyframe_points, 'foreach_set'):
+                        fc.keyframe_points.foreach_set('co', flat)
+                    else:
+                        for kp, (f_val, y_val) in zip(fc.keyframe_points, pts):
+                            kp.co[0], kp.co[1] = f_val, y_val
+                    for kp in fc.keyframe_points:
+                        kp.interpolation = 'LINEAR'
+                    fc.update()
+            baked += 1
+
+    clear_inspect_cache()
+    return {
+        'status': 'merged',
+        'merged_holders': promoted + baked,
+        'promoted': promoted,
+        'baked': baked,
+        'backup_path': backup_path,
+    }
+
+
 def inspect_motion_status(context, *, include_camera=True):
     scene = context.scene
     cache = getattr(getattr(scene, 'rigidbody_world', None), 'point_cache', None)
@@ -811,6 +1116,7 @@ def inspect_motion_status(context, *, include_camera=True):
         'physics_built': physics_built,
         'has_batch': has_batch,
         'timebase_mismatch': timebase_mismatch,
+        'special_bone_warnings': inspect_special_dance_tracks(scene, roots),
     }
     _INSPECT_CACHE[scene_ptr] = (sig, now, result)
     return dict(result)

@@ -114,7 +114,7 @@ class AuditP0P1RegressionTests(unittest.TestCase):
         self.assertIn("ob.get('zzz_source_slot', ob.get('zzz_slot', -1))", pm_src)
 
         og_src = (ROOT / 'zzz_mmd_toon/shader/outline_geometry.py').read_text(encoding='utf-8')
-        self.assertIn('def attach(ob, slot_specs, light_group, owner, camera=None):', og_src)
+        self.assertIn('def attach(ob, slot_specs, light_group, owner, camera=None, *, scene=None):', og_src)
 
         ns_src = (ROOT / 'zzz_mmd_toon/mmd/native_split.py').read_text(encoding='utf-8')
         self.assertIn("if name == 'custom_normal' and typ == 'INT16_2D'", ns_src)

@@ -1,13 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """渲染场景装配模块：角色模型挂接、头部参考坐标系绑定、眼透层同步与自动取景。"""
+import json
 import math
 import re
 import bpy
 from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
-from ..core import characters
-from ..core.constants import is_additive_overlay
+from ..core import characters, queries
+from ..core.constants import (
+    EYE_AUTO_EXCLUDED_PROP,
+    EYE_LAYER_MAX_SAMPLES,
+    EYE_SLEEP_EPSILON,
+    MANAGED_EYE_SAMPLES_PROP,
+    PAUSED_EYE_PROP,
+    is_additive_overlay,
+)
 
 UNPROVEN_OVERLAY_COLLECTION = 'ZZZ_加法叠层_未证明_'
 from ..core.queries import head_bone
@@ -47,8 +55,254 @@ def set_overlay_visibility(scene, visible):
     return shared
 
 
+def _outgoing_links(comp_tree, node):
+    links = getattr(comp_tree, 'links', None)
+    if links is not None:
+        return [lk for lk in links if lk.from_node == node]
+    out = []
+    for socket in getattr(node, 'outputs', ()):
+        out.extend(getattr(socket, 'links', ()))
+    return out
+
+
+def _can_sleep_eye_layer(scene, comp_tree, layer_name, expected_node_name):
+    """判定指定眼部视图层是否满足自动休眠条件。"""
+    if comp_tree is None or comp_tree.get('zzz_role') != 'ZZZ_Compositor':
+        return False
+    if getattr(getattr(getattr(scene, 'render', None), 'image_settings', None), 'file_format', '') == 'OPEN_EXR_MULTILAYER':
+        return False
+    matched = [
+        n for n in comp_tree.nodes
+        if n.type == 'R_LAYERS' and n.scene == scene and n.layer == layer_name
+    ]
+    if len(matched) != 1:
+        return False
+    out_links = _outgoing_links(comp_tree, matched[0])
+    if not out_links:
+        return False
+    target_node = None
+    for lk in out_links:
+        to_node = getattr(lk, 'to_node', None)
+        if to_node is None or getattr(to_node, 'type', None) != 'GROUP' or to_node.name != expected_node_name:
+            return False
+        target_node = to_node
+    if target_node is None:
+        return False
+    inputs = getattr(target_node, 'inputs', None)
+    if inputs is None:
+        return False
+    for socket_name in ('EyeOpacity', 'BrowOpacity'):
+        sock = inputs.get(socket_name)
+        if sock is None or getattr(sock, 'is_linked', False):
+            return False
+        try:
+            value = float(sock.default_value)
+        except (TypeError, ValueError, AttributeError):
+            return False
+        if not math.isfinite(value) or value > EYE_SLEEP_EPSILON:
+            return False
+    return True
+
+
+def sync_eye_layer_sleep(scene):
+    """按眼透权重自动休眠/唤醒受管眼部视图层，不越权修改用户手工关闭的层。"""
+    result = {'paused': [], 'resumed': []}
+    if scene is None or getattr(scene, 'view_layers', None) is None:
+        return result
+    pairs = []
+    if characters.REGISTRY in scene:
+        try:
+            for member in characters.list_characters(scene):
+                if member.error:
+                    continue
+                try:
+                    layer_name = json.loads(member.root['zzz_run']).get('eye_layer', 'Eye')
+                except (ValueError, KeyError, TypeError):
+                    layer_name = 'Eye'
+                node_name = 'ZZZ_EyeThrough' if member.owner == scene.get('zzz_owner') else f'ZZZ_EyeThrough_{member.owner}'
+                pairs.append((layer_name, node_name))
+        except (ValueError, RuntimeError, ReferenceError):
+            pass
+    elif characters.REGISTRY not in scene:
+        pairs.append(('Eye', 'ZZZ_EyeThrough'))
+    comp_tree = queries.scene_compositor_tree(scene)
+    for layer_name, node_name in pairs:
+        layer = scene.view_layers.get(layer_name)
+        if layer is None:
+            continue
+        if _can_sleep_eye_layer(scene, comp_tree, layer_name, node_name):
+            if layer.use:
+                layer.use = False
+                layer[PAUSED_EYE_PROP] = True
+                result['paused'].append(layer_name)
+        elif bool(layer.get(PAUSED_EYE_PROP)):
+            layer.use = True
+            del layer[PAUSED_EYE_PROP]
+            result['resumed'].append(layer_name)
+    return result
+
+
+def _plugin_sun_ptrs():
+    ptrs = set()
+    node_groups = getattr(getattr(bpy, 'data', None), 'node_groups', ())
+    for tree in node_groups:
+        if not getattr(tree, 'name', '').startswith('ZZZ_LightHead'):
+            continue
+        for key in ('zzz_main_light', 'zzz_default_light', 'zzz_face_light'):
+            sun = queries._valid_sun(tree.get(key))
+            if sun is not None:
+                ptrs.add(sun.as_pointer() if hasattr(sun, 'as_pointer') else id(sun))
+    return ptrs
+
+
+def _iter_col_objects(col):
+    visited = set()
+    stack = [col]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in visited:
+            continue
+        visited.add(id(cur))
+        yield from getattr(cur, 'objects', ())
+        stack.extend(getattr(cur, 'children', ()))
+
+
+def _is_bullet_collection(scene, col):
+    name = getattr(col, 'name', '')
+    if name.startswith('ZZZ_Bullet'):
+        return True
+    rbw = getattr(scene, 'rigidbody_world', None)
+    if rbw is None:
+        return False
+    return col in (getattr(rbw, 'collection', None), getattr(rbw, 'constraints', None))
+
+
+def _is_eye_external_collection(col, plugin_sun_ptrs):
+    if col is None:
+        return False
+    if col.get('zzz_owner') or col.get('zzz_light_link') or col.get('zzz_collection_role'):
+        return False
+    name = getattr(col, 'name', '')
+    if name in ('Collection', 'Eye', 'Hair') or name.startswith('ZZZ_'):
+        return False
+    for ob in _iter_col_objects(col):
+        if bool(ob.get('zzz_owner')):
+            return False
+        ptr = ob.as_pointer() if hasattr(ob, 'as_pointer') else id(ob)
+        if ptr in plugin_sun_ptrs:
+            return False
+    return True
+
+
+def _load_col_record(scene, key):
+    raw = scene.get(key)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k): [str(x) for x in v if isinstance(x, str)]
+        for k, v in data.items() if isinstance(k, str) and isinstance(v, list)
+    }
+
+
+def _eye_layer_optimize_enabled(scene):
+    settings = getattr(scene, 'zzz_toon', None)
+    if settings is None:
+        return True
+    return bool(getattr(settings, 'eye_layer_optimize', True))
+
+
+def sync_eye_layer_samples(scene):
+    """在启用眼透层自动提速时，将未手工改写的受管眼层采样封顶至 EYE_LAYER_MAX_SAMPLES。"""
+    if scene is None or getattr(scene, 'view_layers', None) is None:
+        return 0
+    optimize = _eye_layer_optimize_enabled(scene)
+    main_spp = int(getattr(getattr(scene, 'eevee', None), 'taa_render_samples', 64) or 64)
+    target_names = [
+        vl.name for vl in scene.view_layers
+        if vl.name == 'Eye' or vl.name.startswith('ZZZ_Eye_')
+    ]
+    changed = 0
+    for name in target_names:
+        layer = scene.view_layers.get(name)
+        if layer is None or not hasattr(layer, 'samples'):
+            continue
+        cur = int(layer.samples)
+        managed = layer.get(MANAGED_EYE_SAMPLES_PROP)
+        if optimize and main_spp > EYE_LAYER_MAX_SAMPLES:
+            if cur == 0 or (managed is not None and int(managed) == cur):
+                if cur != EYE_LAYER_MAX_SAMPLES:
+                    layer.samples = EYE_LAYER_MAX_SAMPLES
+                    changed += 1
+                layer[MANAGED_EYE_SAMPLES_PROP] = EYE_LAYER_MAX_SAMPLES
+        elif managed is not None and int(managed) == cur:
+            layer.samples = 0
+            del layer[MANAGED_EYE_SAMPLES_PROP]
+            changed += 1
+    return changed
+
+
+def _sync_eye_external_and_physics_exclusions(scene, targets):
+    """同步 Eye 视图层的物理/归档集合排除及可选外部场景集合自动排除。"""
+    optimize = _eye_layer_optimize_enabled(scene)
+    sun_ptrs = _plugin_sun_ptrs() if optimize else set()
+    auto_rec = _load_col_record(scene, EYE_AUTO_EXCLUDED_PROP)
+    manual_rec = _load_col_record(scene, 'zzz_eye_excluded_cols')
+    changed = 0
+    for layer_name, _owner in targets:
+        layer = scene.view_layers.get(layer_name)
+        if layer is None:
+            continue
+        lc_children = list(layer.layer_collection.children)
+        for top in lc_children:
+            col = top.collection
+            if _is_bullet_collection(scene, col):
+                if not top.exclude:
+                    top.exclude = True
+                    changed += 1
+                continue
+            if optimize and _is_eye_external_collection(col, sun_ptrs):
+                col_name = getattr(col, 'name', '')
+                if not top.exclude:
+                    top.exclude = True
+                    changed += 1
+                    bucket = auto_rec.setdefault(layer_name, [])
+                    if col_name not in bucket:
+                        bucket.append(col_name)
+        if not optimize and layer_name in auto_rec:
+            locked = set(manual_rec.get(layer_name, ()))
+            lc_map = {getattr(lc.collection, 'name', ''): lc for lc in lc_children}
+            for col_name in auto_rec.pop(layer_name):
+                if col_name in locked:
+                    continue
+                lc = lc_map.get(col_name)
+                if lc is not None and lc.exclude:
+                    lc.exclude = False
+                    changed += 1
+        pending = list(lc_children)
+        while pending:
+            item = pending.pop()
+            role = item.collection.get('zzz_collection_role')
+            if role in {'physics', 'archive'}:
+                if not item.exclude:
+                    item.exclude = True
+                    changed += 1
+            else:
+                pending.extend(item.children)
+    if auto_rec:
+        scene[EYE_AUTO_EXCLUDED_PROP] = json.dumps(auto_rec, ensure_ascii=False)
+    elif EYE_AUTO_EXCLUDED_PROP in scene:
+        del scene[EYE_AUTO_EXCLUDED_PROP]
+    return changed
+
+
 def sync_eye_layer(scene):
-    """同步所有角色的 Eye 视图层：排除未证明叠层、舞台环境与其他角色容器。
+    """同步所有角色的 Eye 视图层：排除未证明叠层、舞台环境、物理/归档与其他角色容器。
 
     髮+ 之类是头发的不透明重复壳，若留在这条「去头发」通道里，眼透叠回来的
     就是「头发盖眼的自己」，效果等于没有；多人同场时各角色专属眼层也须排除
@@ -100,6 +354,9 @@ def sync_eye_layer(scene):
                     changed += 1
             else:
                 pending.extend(item.children)
+    changed += _sync_eye_external_and_physics_exclusions(scene, targets)
+    sync_eye_layer_samples(scene)
+    sync_eye_layer_sleep(scene)
     return changed
 
 

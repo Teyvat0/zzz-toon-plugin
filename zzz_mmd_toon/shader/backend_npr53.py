@@ -4,10 +4,9 @@ from ..core import capabilities
 from . import toon_build_npr53, toon_maps, toon_outline, toon_surface
 
 _EEVEE53_DEFAULT_TRUE = (
-    'use_fast_gi',
     'use_shadows',
-    'use_raytracing',
     'use_volume_custom_range',
+    'use_taa_reprojection',
 )
 _EEVEE53_FAST_TOGGLES = ('use_raytracing', 'use_fast_gi')
 
@@ -100,30 +99,33 @@ class NPR53Backend:
                 setattr(sun_data, attr, val)
 
     @staticmethod
-    def configure_eevee(scene, *, fast_mode=False, init_defaults=False):
-        """配置 Blender 5.3 EEVEE（仅操作 5.3 存在的属性）。"""
+    def configure_eevee(scene, *, fast_mode=False, init_defaults=False, enable_raytracing=False):
+        """配置 Blender 5.3 EEVEE（仅操作 5.3 存在的属性，纯卡通 Emission 默认关闭高开销 RT/GI）。"""
         e = scene.eevee
         if init_defaults:
             for attr in _EEVEE53_DEFAULT_TRUE:
                 if hasattr(e, attr):
                     setattr(e, attr, True)
+            for attr in _EEVEE53_FAST_TOGGLES:
+                if hasattr(e, attr):
+                    setattr(e, attr, bool(enable_raytracing))
             if hasattr(e, 'fast_gi_quality'):
                 e.fast_gi_quality = 0.0
             for attr, val in (
                 ('shadow_pool_size', '1024'),
-                ('shadow_ray_count', 2),
-                ('shadow_step_count', 12),
+                ('shadow_ray_count', 1),
+                ('shadow_step_count', 8),
                 ('shadow_resolution_scale', 1.0),
-                ('use_shadow_jitter_viewport', True),
+                ('use_shadow_jitter_viewport', False),
             ):
                 if hasattr(e, attr):
                     setattr(e, attr, val)
             return
-        flag = not bool(fast_mode)
+        flag = bool(enable_raytracing) and not bool(fast_mode)
         for attr in _EEVEE53_FAST_TOGGLES:
             if hasattr(e, attr):
                 setattr(e, attr, flag)
         if hasattr(e, 'shadow_ray_count'):
-            e.shadow_ray_count = 1 if fast_mode else 2
+            e.shadow_ray_count = 1
         if hasattr(e, 'shadow_step_count'):
-            e.shadow_step_count = 8 if fast_mode else 12
+            e.shadow_step_count = 6 if fast_mode else 8

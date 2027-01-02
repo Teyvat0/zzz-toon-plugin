@@ -8,7 +8,7 @@ import bpy
 from bpy.props import IntProperty, StringProperty
 
 from ..core import characters, queries, validation
-from ..scene import art_grade, look_profiles, preview_studio
+from ..scene import art_grade, look_profiles, preview_studio, renderer
 
 LABELS = {
     'Hair Mode': '高光 0 自动 / 1 球面 / 2 丝带 / 3 关闭',
@@ -24,12 +24,12 @@ LABELS = {
     'Deep Tint': '深阴影', 'Eye Front Min': '眼透正面阈值', 'Eye Look Up': '仰视透出',
     'Eye Look Down': '俯视透出', 'EyeDistance': '眼透最大距离', 'EyeWhiteProtection': '眼白保护', 'EyeFalloff': '眼睛衰减', 'BrowFalloff': '眉毛衰减',
     'Mode': '0 关闭 / 1 柔和 / 2 硬 / 3 主光 / 4 双侧', 'Left Color': '左侧颜色',
-    'Right Color': '右侧颜色', 'Pixel Width': '像素线宽（0 使用画幅比例）',
+    'Right Color': '右侧颜色', 'Width': '边缘光宽度', 'Pixel Width': '像素线宽（0 使用画幅比例）',
     'Strict View Plane': '视平面挤出比例', 'Part Width': '该槽描边倍率',
     'Highlights': '高光', 'Midtones': '中间调', 'Shadows': '阴影', 'Compression': '高亮压缩',
     'Highlight Tint': '高光颜色', 'Midtone Tint': '中间调颜色', 'Shadow Tint': '阴影颜色',
     'Skin Protection': '肤色保护', 'Background': '背景亮度', 'Vignette': '暗角',
-    'Sharpen': '锐化', 'Compare': '前后比较',
+    'Chromatic': '镜头色散', 'Sharpen': '锐化', 'Compare': '前后比较',
     'Additional Band': '附加明暗段', 'Material Anisotropy': '方向性光泽', 'Glossiness': '光滑度', 'Spec Size': '高光范围',
     'Spec Soft': '高光过渡', 'Spec Color': '高光颜色', 'Chrome': '金属反射',
     'MatCap Alpha': 'MatCap 混合', 'Reflection Tint': '反射颜色',
@@ -163,6 +163,7 @@ class ZZZ_OT_look_action(bpy.types.Operator):
                 eye, brow, front = {'自然': (.30, .20, .30), '强化': (.56, .44, .25),
                                     '仅正面': (.30, .20, .73), '关闭': (0., 0., .30)}[name]
                 settings.eye_opacity, settings.brow_opacity = eye, brow
+                renderer.sync_eye_layer_sleep(scene)
                 for _, _, core in look_profiles.material_cores(scene):
                     if 'Eye Front Min' in core.inputs:
                         core.inputs['Eye Front Min'].default_value = front
@@ -545,6 +546,10 @@ class ZZZ_PT_look_profiles(bpy.types.Panel):
                         erow = box.row(align=True)
                         for key in ('自然', '强化', '仅正面', '关闭'):
                             _action(erow, key, 'EYE', key)
+                    elif group == 'ZZZ_RimStyle':
+                        rim_node = comp.nodes.get('Group')
+                        if rim_node is not None and getattr(rim_node, 'node_tree', None) is not None:
+                            _sockets(box, rim_node, ('Width',))
                     elif group == art_grade.GROUP:
                         grid = box.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
                         for key in art_grade.PRESETS:

@@ -154,7 +154,30 @@ _NODE_TYPE_LABELS = {
     'CompositorNodeRGB': '常量颜色',
     'CompositorNodeValToRGB': '渐变映射',
     'CompositorNodeInvert': '反相',
+    'CompositorNodeImageInfo': '图像尺寸信息',
+    'CompositorNodeLensdist': '镜头色散',
+    'CompositorNodeEllipseMask': '椭圆暗角遮罩',
+    'CompositorNodeNormal': '法线点乘',
+    'GeometryNodeIsViewport': '仅视口求值',
+    'GeometryNodeInputActiveCamera': '读取活动相机',
+    'ShaderNodeVectorRotate': '向量旋转',
+    'ShaderNodeTexWave': '程序化条纹波',
+    'ShaderNodeTexChecker': '棋盘格纹理',
+    'ShaderNodeBackground': '世界背景着色',
+    'ShaderNodeOutputWorld': '世界背景输出',
 }
+
+
+def make_frame(tree, label, color=None):
+    """创建中文分区 NodeFrame，配合 layout_tree(..., frame_order=...) 分阶段防重叠排布。"""
+    fr = tree.nodes.new('NodeFrame')
+    fr.location = (0.0, 0.0)
+    fr.shrink = True
+    fr.label = label
+    if color is not None:
+        fr.use_custom_color = True
+        fr.color = color
+    return fr
 
 
 def estimate_node_size(node):
@@ -302,7 +325,8 @@ def layout_tree(
             if fr is not None:
                 frame_rank[fr] = r
 
-    _END_TYPES = ('NodeGroupOutput', 'ShaderNodeOutputMaterial', 'CompositorNodeComposite', 'CompositorNodeViewer')
+    _END_TYPES = ('NodeGroupOutput', 'ShaderNodeOutputMaterial', 'ShaderNodeOutputWorld',
+                  'CompositorNodeComposite', 'CompositorNodeViewer')
 
     def stage_of(n):
         if n.bl_idname in _END_TYPES:

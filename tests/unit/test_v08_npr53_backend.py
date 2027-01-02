@@ -137,10 +137,13 @@ class NPR53BackendUnitTests(unittest.TestCase):
         self.assertEqual(mat.surface_render_method, 'BLENDED')
         self.assertEqual(b.get_surface_blend_mode(mat), 'BLENDED')
 
-        scene = types.SimpleNamespace(eevee=types.SimpleNamespace(use_fast_gi=False, use_shadows=False, use_raytracing=False))
+        scene = types.SimpleNamespace(eevee=types.SimpleNamespace(use_fast_gi=True, use_shadows=False, use_raytracing=True))
         b.configure_eevee(scene, init_defaults=True)
-        self.assertTrue(scene.eevee.use_fast_gi)
+        self.assertFalse(scene.eevee.use_fast_gi)
         self.assertTrue(scene.eevee.use_shadows)
+        self.assertFalse(scene.eevee.use_raytracing)
+        b.configure_eevee(scene, init_defaults=True, enable_raytracing=True)
+        self.assertTrue(scene.eevee.use_fast_gi)
         self.assertTrue(scene.eevee.use_raytracing)
 
     def test_backend_facade_lists_implemented_npr53(self):
@@ -207,13 +210,13 @@ class NPR53BackendUnitTests(unittest.TestCase):
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 9, 5))
+        self.assertEqual(bl_info['version'], (0, 9, 6))
         wf_tree = ast.parse((ROOT / 'zzz_mmd_toon' / 'workflow.py').read_text(encoding='utf-8'))
         wf_ver = next(
             ast.literal_eval(n.value) for n in wf_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
         )
-        self.assertEqual(wf_ver, '0.9.5')
+        self.assertEqual(wf_ver, '0.9.6')
 
     def test_additive_overlay_names_are_dropped_not_blocking(self):
         # Trailing '+' is an additive duplicate pass (髮+). It has no game
@@ -345,15 +348,15 @@ class NPR53BackendUnitTests(unittest.TestCase):
         b = backend_npr53.NPR53Backend()
         b.configure_eevee(sc, init_defaults=True)
         self.assertEqual(eevee.shadow_pool_size, '1024')
-        self.assertEqual(eevee.shadow_ray_count, 2)
-        self.assertEqual(eevee.shadow_step_count, 12)
+        self.assertEqual(eevee.shadow_ray_count, 1)
+        self.assertEqual(eevee.shadow_step_count, 8)
         self.assertEqual(eevee.shadow_resolution_scale, 1.0)
-        self.assertTrue(eevee.use_shadow_jitter_viewport)
+        self.assertFalse(eevee.use_shadow_jitter_viewport)
 
         b.configure_eevee(sc, fast_mode=True)
-        self.assertEqual((eevee.shadow_ray_count, eevee.shadow_step_count), (1, 8))
+        self.assertEqual((eevee.shadow_ray_count, eevee.shadow_step_count), (1, 6))
         b.configure_eevee(sc, fast_mode=False)
-        self.assertEqual((eevee.shadow_ray_count, eevee.shadow_step_count), (2, 12))
+        self.assertEqual((eevee.shadow_ray_count, eevee.shadow_step_count), (1, 8))
 
         sun = types.SimpleNamespace(
             angle=0.009, shadow_filter_radius=1.0, shadow_maximum_resolution=0.001,

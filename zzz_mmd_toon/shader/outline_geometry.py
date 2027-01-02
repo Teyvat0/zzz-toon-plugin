@@ -13,6 +13,7 @@ from ..core.constants import (
 from ..core.queries import gn_mod_input_data_path, gn_mod_set_input
 from .toon_lib import G
 from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND, VIEW_PLANE_FACTOR, HAIR_Z_OFFSET
+from . import viewport_preview
 
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'
 GLOBAL_SCALE_SOCKET = 'Global Scale'
@@ -161,7 +162,18 @@ def _small_islands(nodes, links, frame):
     return small.outputs[0]
 
 
-def attach(ob, slot_specs, light_group, owner, camera=None):
+def _frame(tree, label, color):
+    """创建带统一配色的中文 NodeFrame 分区框（不改动任何计算逻辑）。"""
+    fr = tree.nodes.new('NodeFrame')
+    fr.label = label
+    fr.location = (0.0, 0.0)
+    fr.shrink = True
+    fr.use_custom_color = True
+    fr.color = color
+    return fr
+
+
+def attach(ob, slot_specs, light_group, owner, camera=None, *, scene=None):
     tree = bpy.data.node_groups.new('ZZZ_PerFace_' + ob.name, 'GeometryNodeTree')
     tree['zzz_owner'] = owner
     tree['zzz_outline_policy'] = 'per original face material index; same material/live Morph alpha'
@@ -194,6 +206,12 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     material_index = nodes.new('GeometryNodeInputMaterialIndex')
     pos = nodes.new('GeometryNodeInputPosition')
     cam_obj = camera or getattr(bpy.context.scene, 'camera', None)
+    if scene is not None:
+        target_scene = scene
+    elif cam_obj is not None and getattr(cam_obj, 'data', None) is not None:
+        target_scene = next((s for s in cam_obj.users_scene if s.get('zzz_owner') == owner), bpy.context.scene)
+    else:
+        target_scene = None
     camera_node = nodes.new('GeometryNodeObjectInfo'); camera_node.transform_space = 'RELATIVE'
     if cam_obj is not None:
         if hasattr(bpy.types, 'GeometryNodeInputActiveCamera'):
@@ -237,19 +255,42 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     has_width_mask = bool(attrs is not None and attrs.get(FBX_OUTLINE_WIDTH_MASK_ATTR) is not None)
     has_zoff_mask = bool(attrs is not None and attrs.get(FBX_OUTLINE_ZOFFSET_MASK_ATTR) is not None)
 
+    has_active_slots = any(spec['enabled'] and spec['width'] > 0 for spec in slot_specs.values())
+    fast_bypass_out = None
+    if (has_active_slots
+            and target_scene is not None
+            and hasattr(bpy.types, 'GeometryNodeIsViewport')
+            and hasattr(bpy.types, 'GeometryNodeSwitch')):
+        playing_out = viewport_preview.driven_toggle(tree, target_scene, ('fast_preview', 'preview_playing'))
+        is_vp = g.n('GeometryNodeIsViewport', label='仅视口求值').outputs[0]
+        fast_bypass_out = g.math('GREATER_THAN', g.math('MULTIPLY', is_vp, playing_out), 0.5)
+
+    fr_common = _frame(tree, '1. 光照属性与相机画幅缩放', (0.18, 0.24, 0.34))
+    frame_order = [fr_common]
+    for node in nodes:
+        if node.bl_idname != 'NodeFrame' and node not in (out, join):
+            node.parent = fr_common
+
+    slot_colors = ((0.20, 0.26, 0.28), (0.26, 0.22, 0.30), (0.24, 0.26, 0.20), (0.28, 0.22, 0.24))
     emitted = []
     for slot, spec in sorted(slot_specs.items()):
         # Generate shells even when initial native alpha is zero: a later native
         # MaterialMorph can reveal the surface, and its outline must then exist.
         if not spec['enabled'] or spec['width'] <= 0:
             continue
-        choose = nodes.new('FunctionNodeCompare'); choose.data_type = 'INT'; choose.operation = 'EQUAL'
-        in_a = next((s for s in choose.inputs if s.name == 'A' and s.enabled), choose.inputs[0])
-        in_b = next((s for s in choose.inputs if s.name == 'B' and s.enabled), choose.inputs[1])
-        links.new(material_index.outputs['Material Index'], in_a); in_b.default_value = int(slot)
-        separate = nodes.new('GeometryNodeSeparateGeometry'); separate.domain = 'FACE'
-        links.new(original, separate.inputs['Geometry']); links.new(choose.outputs['Result'], separate.inputs['Selection'])
-        shell_geo = separate.outputs['Selection']
+        slot_before = set(nodes)
+        is_single_slot = (len(getattr(getattr(ob, 'data', None), 'materials', ())) == 1 and int(slot) == 0)
+        if is_single_slot:
+            # 单材质槽分部跳过整网材质索引筛选拷贝，100% 数学等价
+            shell_geo = original
+        else:
+            choose = nodes.new('FunctionNodeCompare'); choose.data_type = 'INT'; choose.operation = 'EQUAL'
+            in_a = next((s for s in choose.inputs if s.name == 'A' and s.enabled), choose.inputs[0])
+            in_b = next((s for s in choose.inputs if s.name == 'B' and s.enabled), choose.inputs[1])
+            links.new(material_index.outputs['Material Index'], in_a); in_b.default_value = int(slot)
+            separate = nodes.new('GeometryNodeSeparateGeometry'); separate.domain = 'FACE'
+            links.new(original, separate.inputs['Geometry']); links.new(choose.outputs['Result'], separate.inputs['Selection'])
+            shell_geo = separate.outputs['Selection']
         ref_n_out = None
         if has_ref_smooth:
             shell_geo, ref_n_out = _capture_rebuilt_smooth_normal(nodes, links, shell_geo, pos.outputs['Position'])
@@ -261,7 +302,21 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         drop = nodes.new('GeometryNodeDeleteGeometry'); drop.domain = 'FACE'; drop.mode = 'ALL'
         links.new(smooth_shell.outputs[0], drop.inputs['Geometry'])
         links.new(_small_islands(nodes, links, ratio_frame), drop.inputs['Selection'])
-        flip = nodes.new('GeometryNodeFlipFaces'); links.new(drop.outputs['Geometry'], flip.inputs['Mesh'])
+        flip = nodes.new('GeometryNodeFlipFaces')
+        if fast_bypass_out is not None:
+            # 视口快速播放时跳过逐帧焊缝与碎面剔除，静止帧与 F12 渲染仍走完整焊接路径
+            fast_smooth = nodes.new('GeometryNodeSetShadeSmooth')
+            fast_smooth.inputs['Shade Smooth'].default_value = True
+            links.new(shell_geo, fast_smooth.inputs[0])
+            bypass_sw = nodes.new('GeometryNodeSwitch')
+            bypass_sw.input_type = 'GEOMETRY'
+            bypass_sw.label = '播放跳过焊缝'
+            links.new(fast_bypass_out, bypass_sw.inputs['Switch'])
+            links.new(drop.outputs['Geometry'], bypass_sw.inputs['False'])
+            links.new(fast_smooth.outputs[0], bypass_sw.inputs['True'])
+            links.new(bypass_sw.outputs['Output'], flip.inputs['Mesh'])
+        else:
+            links.new(drop.outputs['Geometry'], flip.inputs['Mesh'])
         normal = nodes.new('GeometryNodeInputNormal')
         extrude_dir = normal.outputs['Normal']
         if ref_n_out is not None:
@@ -346,6 +401,15 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
         links.new(flip.outputs['Mesh'], setpos.inputs['Geometry']); links.new(final_offset, setpos.inputs['Offset'])
         # Retain the selected faces' ORIGINAL material index and SAME material ID.
         links.new(mark(setpos.outputs['Geometry'], True), join.inputs['Geometry'])
+        fr_slot = _frame(
+            tree,
+            f'描边壳 · 槽 {int(slot)}（含播放快切）',
+            slot_colors[len(emitted) % len(slot_colors)],
+        )
+        for node in nodes:
+            if node not in slot_before and node.bl_idname != 'NodeFrame':
+                node.parent = fr_slot
+        frame_order.append(fr_slot)
         emitted.append({'slot': int(slot), 'material': spec['material'].name,
                         'width': float(spec['width']), 'role': spec['role'], 'live_alpha': True})
     links.new(join.outputs['Geometry'], out.inputs['Geometry'])
@@ -354,10 +418,10 @@ def attach(ob, slot_specs, light_group, owner, camera=None):
     base.label = '写入灯光与头部坐标系属性'
     join.label = '合并本体与描边外壳'
     camera_node.label = '读取当前相机变换'
-    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
+    node_layout.layout_tree(tree, frame_order=frame_order, x_gap=110.0, y_pad=64.0)
     mod = ob.modifiers.new('仿ZZZ渲染_逐面描边与灯光', 'NODES'); mod.node_group = tree
-    if cam_obj is not None and getattr(cam_obj, 'data', None) is not None:
-        _drive(ob, mod, tree, next((s for s in cam_obj.users_scene if s.get('zzz_owner') == owner), bpy.context.scene))
+    if cam_obj is not None and getattr(cam_obj, 'data', None) is not None and target_scene is not None:
+        _drive(ob, mod, tree, target_scene)
     ob['zzz_outline'] = bool(emitted)
     return {'source_mesh_unchanged': True, 'source_material_slots_unchanged': True,
             'shell_attribute': SHELL_ATTRIBUTE, 'slots': emitted,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Self-contained Goo 4.4 material backend for 仿ZZZ渲染.
+"""Self-contained Blender 5.3 native NPR material backend for 仿ZZZ渲染.
 
 The caller supplies appended, authorized algorithm groups through ``configure``.
 This module only creates NEW material/image datablocks. It never changes the
@@ -736,14 +736,14 @@ def _states(surface, md, role, alpha, diagnostics):
     }
     if role in _OPAQUE_DOUBLE_ROLES:
         diagnostics["limits"].append(
-            "Eye/mouth base layers use OPAQUE double-sided depth-tested Goo "
-            "states; transparent sorting is reserved for decals. "
+            "Eye/mouth base layers use OPAQUE double-sided depth-tested Blender 5.3 "
+            "native NPR states; transparent sorting is reserved for decals. "
             "Workflow may apply a separately audited explicit profile state."
         )
     if cull == 1:
         diagnostics["limits"].append(
-            "Unity front-face culling cannot be represented by Goo's backface "
-            "boolean; this source state needs explicit winding inspection."
+            "Unity front-face culling cannot be represented by Blender's backface "
+            "culling boolean; this source state needs explicit winding inspection."
         )
     if role in _BODY_ROLES:
         diagnostics["limits"].append(
@@ -753,7 +753,7 @@ def _states(surface, md, role, alpha, diagnostics):
     if any(key in md.floats for key in ("_SrcBlend", "_DstBlend", "_ZWrite", "_StencilComp")):
         diagnostics["limits"].append(
             "Unity blend factors/depth-write/stencil are preserved as metadata. "
-            "Goo blend_method is an approximation, not exact Unity render-state translation."
+            "Blender 5.3 native NPR render state is an approximation, not exact Unity render-state translation."
         )
 
 

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """程序化舞台、相机构图、灯光预设、渲染预设与 60fps 倍帧操作。"""
+from pathlib import Path
 import bpy
 from bpy.props import FloatProperty, StringProperty
 from ..core.ui_hooks import _POPULATING
-from ..mmd import motion_60fps
+from ..mmd import mmd_adapter, motion_60fps
 from ..scene import lighting, stage, stage_presets
 from ..shader import outline_geometry
 from . import live_tune
@@ -276,6 +277,120 @@ class ZZZ_OT_sync_outline_camera(bpy.types.Operator):
             if res.get('zoffset_fixed'):
                 msg += '（修正 %d 个异常深度偏移）' % res['zoffset_fixed']
             self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_merge_nla_to_actions(bpy.types.Operator):
+    bl_idname = 'zzz_toon.merge_nla_to_actions'
+    bl_label = '备份并合并 NLA 为标准 Action'
+    bl_description = '先保存合并前回退副本，再将场景内 NLA 条带无损提升或采样烘焙为标准 Action，便于安全 60fps 倍帧'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        settings = context.scene.zzz_toon
+        try:
+            res = motion_60fps.merge_nla_to_actions(
+                context, include_camera=settings.motion_include_camera
+            )
+            motion_60fps.clear_inspect_cache()
+            if res.get('status') == 'no_nla':
+                self.report({'INFO'}, '当前场景没有可合并的 NLA 条带')
+            else:
+                msg = '已合并 %d 个 NLA 目标（提升 %d / 烘焙 %d）' % (
+                    res.get('merged_holders', 0),
+                    res.get('promoted', 0),
+                    res.get('baked', 0),
+                )
+                if res.get('backup_path'):
+                    msg += ' · 回退副本: %s' % Path(res['backup_path']).name
+                self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_clean_physics(bpy.types.Operator):
+    bl_idname = 'zzz_toon.clean_physics'
+    bl_label = '清理物理'
+    bl_description = '自动清除旧刚体缓存并清理场景内全部已构建 MMD 角色的刚体物理'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        try:
+            res = mmd_adapter.clean_scene_physics(context)
+            motion_60fps.clear_inspect_cache()
+            status = res.get('status')
+            if status == 'nothing_to_clean':
+                self.report({'INFO'}, '当前没有已构建物理的角色需要清理')
+            elif status == 'cleaned':
+                self.report({'INFO'}, '已清理 %d 位角色物理（耗时 %.1fs）' % (
+                    res.get('cleaned_roles', 0), float(res.get('elapsed_sec', 0.0))))
+            else:
+                self.report({'WARNING'}, '物理清理未完全完成，请检查角色物理状态')
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_bake_physics(bpy.types.Operator):
+    bl_idname = 'zzz_toon.bake_physics'
+    bl_label = '烘焙缓存'
+    bl_description = '同步刚体缓存帧范围至当前场景帧范围，并烘焙全场景 MMD 物理缓存'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        try:
+            res = mmd_adapter.bake_scene_physics(context)
+            motion_60fps.clear_inspect_cache()
+            msg = '刚体缓存烘焙完成（帧 %d–%d，耗时 %.1fs）' % (
+                res.get('frame_start', context.scene.frame_start),
+                res.get('frame_end', context.scene.frame_end),
+                float(res.get('elapsed_sec', 0.0)),
+            )
+            if res.get('is_baked'):
+                self.report({'INFO'}, msg)
+            else:
+                self.report({'WARNING'}, msg + '（未检测到已烘焙标记）')
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+
+class ZZZ_OT_free_physics_bake(bpy.types.Operator):
+    bl_idname = 'zzz_toon.free_physics_bake'
+    bl_label = '清缓存'
+    bl_description = '安全清除当前场景刚体世界的点缓存烘焙结果'
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene)
+
+    def execute(self, context):
+        try:
+            res = mmd_adapter.free_scene_physics_bake(context)
+            motion_60fps.clear_inspect_cache()
+            status = res.get('status')
+            if status == 'no_world':
+                self.report({'INFO'}, '当前场景无刚体世界缓存')
+            elif status == 'freed':
+                self.report({'INFO'}, '已清除刚体物理烘焙缓存')
+            else:
+                self.report({'INFO'}, '当前刚体缓存未处于烘焙状态')
             return {'FINISHED'}
         except Exception as exc:
             self.report({'ERROR'}, str(exc))

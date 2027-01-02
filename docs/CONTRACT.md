@@ -1,4 +1,13 @@
-# v0.9.5 通用绝区零、纯 PMX、Blender 5.3 原生 NPR 与多人同场渲染合同
+# v0.9.6 通用绝区零、纯 PMX、Blender 5.3 原生 NPR 与多人同场渲染合同
+
+## v0.9.6 契约变更摘要
+
+- **高度归一化 3-tap 屏幕边缘光 v5**：合成器屏幕边缘光（`ZZZ_ScreenSpaceRim`）按输出高度归一化偏移，并采用 3-tap 邻域深度差采样，避免不同分辨率与画幅比例下边缘光粗细不一致或单侧偏移。
+- **可选镜头色散（`Chromatic`）**：后期合成链支持可选镜头色散强度参数 `Chromatic`，默认 `0.0`（关闭），保持既有渲染结果零变化；仅在用户显式开启时生效。
+- **关眼透自动休眠眼部视图层与精确放行校验**：当场景关闭眼透时，眼部专属视图层（`ZZZ_Eye_*`）自动休眠（跳过额外渲染开销）；校验层仅对受控状态做精确放行，不放宽拓扑与非白名单属性哈希。
+- **播放加速发影短路与视口临时跳过描边焊接**：视口播放加速期间自动短路实时光栅发影重算，并临时跳过描边几何焊接以提升播放帧率；停止播放与 F12 正式渲染仍恢复完整发影与描边焊接。
+- **纯程序化 15° 动态背景（`ZZZ_SCROLLING_BG`）**：新增纯程序化生成的 15° 倾斜滚动背景预设 `ZZZ_SCROLLING_BG`，不依赖任何外部图片或游戏解包资产。
+- **NLA 合并倍帧与物理闭环**：60fps 倍帧流程兼容 NLA 轨道合并缩放，并与场景物理构建/清理流程形成闭环校验，避免倍帧与刚体解算时基错位。
 
 ## v0.8.28 视口预览
 
@@ -20,7 +29,7 @@
 
 ## 用户要求与范围
 - 用户自行用 MMD Tools 导入 PMX，侧边栏**默认仍为「绝区零游戏资源」模式**（需选择对应角色的游戏 JSON / 贴图目录）；勾选「**纯 PMX 免资源**」后无需任何解包 JSON / DNMA 贴图，可直接对无解包资源的绝区零 PMX 及原神 / 星铁 / 鸣潮 / 通用 MMD 模型一键生成仿绝区零风格化渲染。
-- 两种模式共用同一套原生分材质（`native_split`）、原 Material ID / Diffuse & Alpha Morph 桥接（`game_bridge`）、屏幕等宽动态描边（`outline_geometry`）、前刘海眼/眉分离透出与 Goo 4.4 后期链（`ZZZ_EyeThrough` / 3D LUT / 屏幕 Rim / 3 级金字塔 MultiBloom）以及 `00/01/02` 完整文件回退和物理兼容。运行时代码依然**不包含**任何角色名白名单、专用 profile、模型路径或版权资产。
+- 两种模式共用同一套原生分材质（`native_split`）、原 Material ID / Diffuse & Alpha Morph 桥接（`game_bridge`）、屏幕等宽动态描边（`outline_geometry`）、前刘海眼/眉分离透出与 Blender 5.3 原生 NPR 后期链（`ZZZ_EyeThrough` / 3D LUT / 屏幕 Rim v5 / 3 级金字塔 MultiBloom / 可选 `Chromatic` 色散）以及 `00/01/02` 完整文件回退和物理兼容。运行时代码依然**不包含**任何角色名白名单、专用 profile、模型路径或版权资产。
 - **有资源模式（`GAME_JSON`）边界零退化**：API 默认 `mode='GAME_JSON'`，资源目录缺失/无效仍整体阻断，单个材质槽证据不足保留 MMD 原材质（`keep_original`），`zzz_mapping.json` 手选机制不变。
 - **纯 PMX 免资源模式（`PMX_STYLIZED`）边界**：按材质名（中/日/英/UE `MI_`/鸣潮拼音）、贴图/`mmd_sphere_tex`/`mmd_toon_tex` 及该槽实际 UV 落区的源贴图 Alpha 分布自动识别语义域（含不写眼透 AOV 的 `face_decal` 贴花域）与 9 类质感预设（`cloth`/`skin`/`leather`/`stocking`/`metal`/`weapon`/`hair`/`emissive`/`fx`）；脸部支持自适应纯数学 SDF（按当前模型鼻尖/UV 锚点实时合成 512×512 Non-Color 图像）、UV 无关 3D 头部椭球平滑法线（`ZZZ_Toon_Core.Face Normal Mix`）及可选自定义 SDF 外挂。该模式用于免资源快速风格化近似，不声称等同于对应游戏原 Shader 或游戏解包参数的逐项还原。
 
@@ -35,13 +44,13 @@
 - 原生物理独立显式构建已有刚体 / 关节；构建前另存最近 **`02_原生物理构建前回退.blend`**（可带序号，含新增动作），物理失败使用最新 `02`。构建不代表缓存烘焙、无穿模、任意跳帧一致或任意舞蹈认证，不清理用户缓存。
 - 唯一输出目录、禁止覆盖输入 / 既有工程 / 回退点。重复配置严格验证后才 no-op，不叠加节点 / 修改器 / 物理，不重算基线掩盖改动；旧版本必须从原工程或 `00` 开始。源 / 渲染场景共享分部模型数据，切场景不撤销分离或桥接；打开完整文件回退会放弃未保存状态。
 
-## 可验证的 Goo 视觉策略
+## 可验证的 Blender 5.3 原生 NPR 视觉策略
 - 新 `render_policy = mmd-npr53.v1` 与 mesh schema 分开验证；旧 0.2.1 ~ 0.7.0 配置不得自动重采样 shader 基线。必须从原 PMX / `00` 重新配置。
-- **v0.8.0 Blender 5.3 原生 NPR 与丝袜/武器/FX 合同**：支持 Blender 5.3 EEVEE 原生 NPR（`LightEvaluation` / `ShadowRaycast` / `LightInfo` / `LightAccumulation` + `compositing_node_group`）与 Goo 4.4 旧后端自动分派（Goo 4.4 自 v0.8 起冻结、不再测试）；新增 `stocking`（视角菲涅尔透肉曲线）、`weapon`（高对比金属与刃口自发光）、`fx`（加色与透明混合路径协同 HDR Bloom、自动关闭投影与描边）三大独立域与预设。
-- **v0.8.1 修复口径**：5.3 接触阴影改由近场 `AmbientOcclusion`（`only_local`，距离 `0.02 × Model Scale`）提供，强度由新输入 `Contact Strength` 控制（0 = 关闭，回到旧的无接触阴影行为）；`ShadowRaycast.Softness` 提升为输入 `Shadow Softness`（默认 2.0）。`ZZZ_Toon_Core` 对外输入 75 → 77。
-- **v0.6.0 舞台与透明通道合同**：合成器末尾通过 `CompositorNodeSetAlpha`（`ZZZ_PreserveAlpha`, `REPLACE_ALPHA`）从渲染层回传 Alpha 通道，使 `TRANSPARENT` 舞台仅靠切换 `scene.render.film_transparent = True` 即可输出纯净透明底 PNG，不破坏 `validation.scene_gate` 合成器拓扑哈希。所有程序化舞台地面/背景/展示台/独立投影灯与可选防穿透碰撞地板统一使用 `zzz_stage_owner` 与 `zzz_stage_role` 属性，收口于 `ZZZ_舞台_<owner[:8]>`（且对 `Eye` ViewLayer `exclude = True`），严禁携带 `zzz_owner`。
-- **v0.6.0 MMD 30→60fps 安全倍帧合同**：同步 ×2 缩放骨架、`ShapeKey`、根/材质 Morph 与可选相机/父级空物体 `Action`（含 1 帧硬切镜自动 `CONSTANT` 保护与可逆 30fps 还原），标记 `zzz_scaled_60fps` 防止二次误倍帧；若角色已构建物理则显式提示用户先 Clean Physics 再于 60fps 下重 Build。
-- **v0.6.0 公共脸部 SDF 兜底与自选支持**：插件 `assets/face_sdf/` 内置 4 张通用脸部 SDF 模板（`Female_Face_Lightmap` / `_02` / `_03`、`Male_Face_01_Lightmap`）。角色目录优先使用自身贴图；若 Face JSON 仅引用跨包公共资产而本地缺 `_LightTex`，自动按 `Name` / `m_PathID` 命中对应内置公共 SDF（未命中的未知特殊脸型回退自适应纯数学 Face SDF），且允许在「材质映射」中手动切换内置预设或指定本地自定义 SDF 文件。
+- **Blender 5.3 原生 NPR 与丝袜/武器/FX 合同**：主线统一运行于官方 Blender 5.3+ EEVEE 原生 NPR（`LightEvaluation` / `ShadowRaycast` / `LightInfo` / `LightAccumulation` + `compositing_node_group`）；旧 Goo Engine 4.4 架构已自 v0.8 起冻结、仅作历史归档参考（不再维护或纳入现行主线）。新增 `stocking`（视角菲涅尔透肉曲线，默认在游戏资源模式关闭透肉、纯 PMX 预设按需开启）、`weapon`（高对比金属与刃口自发光）、`fx`（加色与透明混合路径协同 HDR Bloom、自动关闭投影与描边）三大独立域与预设。
+- **v0.8.1 修复口径**：5.3 接触阴影改由近场 `AmbientOcclusion`（`only_local`，距离 `0.02 × Model Scale`）提供，强度由新输入 `Contact Strength` 控制（0 = 关闭，回到旧的无接触阴影行为）；`ShadowRaycast.Softness` 提升为输入 `Shadow Softness`（默认 2.0）。`ZZZ_Toon_Core` 对外基础端口 78 个（另附插件专属 `NPR_EXTENSION_INPUTS` 35 个扩展端口）。
+- **v0.6.0（历史归档）舞台与透明通道合同**：合成器末尾通过 `CompositorNodeSetAlpha`（`ZZZ_PreserveAlpha`, `REPLACE_ALPHA`）从渲染层回传 Alpha 通道，使 `TRANSPARENT` 舞台仅靠切换 `scene.render.film_transparent = True` 即可输出纯净透明底 PNG，不破坏 `validation.scene_gate` 合成器拓扑哈希。所有程序化舞台地面/背景/展示台/独立投影灯与可选防穿透碰撞地板统一使用 `zzz_stage_owner` 与 `zzz_stage_role` 属性，收口于 `ZZZ_舞台_<owner[:8]>`（且对 `Eye` ViewLayer `exclude = True`），严禁携带 `zzz_owner`。
+- **v0.6.0（历史归档）MMD 30→60fps 安全倍帧合同**：同步 ×2 缩放骨架、`ShapeKey`、根/材质 Morph 与可选相机/父级空物体 `Action`（含 1 帧硬切镜自动 `CONSTANT` 保护与可逆 30fps 还原），标记 `zzz_scaled_60fps` 防止二次误倍帧；若角色已构建物理则显式提示用户先 Clean Physics 再于 60fps 下重 Build。
+- **v0.6.0（历史归档）公共脸部 SDF 兜底与自选支持**：插件 `assets/face_sdf/` 内置 4 张既有公共脸部 SDF 回退贴图（`Female_Face_Lightmap` / `_02` / `_03`、`Male_Face_01_Lightmap`）。角色目录优先使用自身贴图；若 Face JSON 仅引用跨包公共资产而本地缺 `_LightTex`，自动按 `Name` / `m_PathID` 命中对应内置回退贴图（未命中的未知特殊脸型回退自适应纯数学 Face SDF），且允许在「材质映射」中手动切换内置预设或指定本地自定义 SDF 文件。资产清单与替换规划见[资产来源说明](ASSET_ATTRIBUTION.md)。
 - 背面剔除保留原材质已开启值与 PMX 单面要求；直接 JSON 表面的明确 `_Cull=2` 不被 `_DoubleSided=1` 取消，眼 / 口 / 贴花域仍用其双面预览策略；借参数的独立叠层保留自己的原生剔除。不是角色 / 槽位特例，也不声称原游戏或所有 Unity pass 剔除等效。
 - `eye_shadow` / `eye_shadow_texture` 改为有色 Transparent BSDF，分别保留常量覆盖 / 独立解析 atlas Alpha，再乘原生实例 Alpha；不执行黑色 Forward、描边或 AOV。原 Diffuse Morph 继续以比值驱动透射色；Alpha=0 白色透射。
 - **声明式受控热调白名单（`zzz_editable_inputs` / `zzz_editable_image_nodes`）**：仅放行白名单中**未连接且有有限安全上下界**的控件数值调节——覆盖 `EyeShadowTint`（RGBA 0..1）、几何描边 `Global Scale`（0.05..5.0）、合成器 `EyeOpacity`/`BrowOpacity`（0..1）、`Brightness`（边缘光 0..10）、3D LUT `Strength`/`Exposure`/`Mode`（及打包验证过的 `ZZZ_ExternalLUT` 1024×32 Non-Color 槽）、多级 Bloom `Enabled`/`Threshold`/`Intensity`；白名单元数据本身与所有节点/连线/非白名单输入仍由 `validation` 严格哈希锁死。
@@ -50,7 +59,7 @@
 - 渲染不内嵌模板 `.blend`。运行时由 `toon_surface`（v8）与 `toon_outline`（v6）构建：`ZZZ_Toon_Core`（四阶段 13 子模块 + 3D 头部椭球兜底）、`ZZZ_Toon_Maps`、`ZZZ_BaseTint`、`ZZZ_AlphaMul`、`ZZZ_Toon_Outline`，全部带 `zzz_owner` 多角色隔离。
 - 新增仿游戏着色通道：`Albedo Purify` 非皮肤反照率色彩提纯、JSON `_AlbedoSmoothness` / `_Glossiness` / `_HighlightShape[1..5]` / `_ShapeSoftness[1..5]`、金属漫反射能量压暗（默认 `0.96`）、`_Emission` 与 `_EmissionColor[1..5]`（配合 `_UseMatCapMask` 复用 `_OtherDataTex2.b` 分段映射）、面部中心高光 `Face Spec`、可选 `Eye_E` / `_EyeColorMap` 叠加与受光动态描边因子。
 - **前刘海定向眼透与眼/眉分离**：`ZZZ_Toon_Core` 计算 `Hair Front` 遮罩（前刘海前方为 1、后脑勺/马尾归 0，零代理网格实时跟随头部骨）；`renderer.attach_model` 按语义域将眼/眉分部入 `Eye` 集合、头发入 `Hair` 集合（`Eye` ViewLayer 排除头发与描边壳遮挡，并输出 `Eye` 与 `Eyebrow` 双 VALUE AOV）；`renderer_rim.ZZZ_EyeThrough` 分别控制 `EyeOpacity` 与 `BrowOpacity`。
-- **Goo 4.4 原生后期链（`compositor_post.py`）**：链路顺序为 `眼/眉透 → 角色 3D LUT → 屏幕 Rim → 多级 Bloom → Avatar 合成`（仅对角色 Avatar 掩码区域生效）。3D LUT 支持关闭、纯 NumPy 实时生成的 `1024×32` 浮点 EXR 内置 LUT（零游戏版权文件）、以及外部 `1024×32` `.dds` (RGBA16F/32F/8) / `.exr` / `.png`；采样采用 8 角 `CompositorNodeMapUV(NEAREST)` 精确三线性插值避免边界导数串色。停用 EEVEE 单层 Bloom，改用 `ZZZ_MultiBloom` 软膝 3 级金字塔。
+- **Blender 5.3 原生后期链（`compositor_post.py`）**：链路顺序为 `眼/眉透 → 角色 3D LUT → 屏幕 Rim v5 → 多级 Bloom → 可选镜头色散（Chromatic，默认 0.0）→ Avatar 合成`（仅对角色 Avatar 掩码区域生效）。3D LUT 支持关闭、纯 NumPy 实时生成的 `1024×32` 浮点 EXR 内置 LUT（零游戏版权文件）、以及外部 `1024×32` `.dds` (RGBA16F/32F/8) / `.exr` / `.png`；采样采用 8 角 `CompositorNodeMapUV(NEAREST)` 精确三线性插值避免边界导数串色。停用 EEVEE 单层 Bloom，改用 `ZZZ_MultiBloom` 软膝 3 级金字塔。
 - 描边：`toon_outline.ZZZ_Toon_Outline` 结合受光半兰伯特与 `DARK_K` (0.35)；`outline_geometry` 保留 `WIDTH_K` / `SMALL_ISLAND` / `WELD` 及焊后壳体平滑法线（不修改源网格自定义法线），并暴露 `Global Scale`。
 - 主光与独立面部主光：`ZZZ_LightHead` 实时输出 `LightDirectionWS` 与 `FaceLightDirectionWS`（默认跟随主光，可在侧栏或「实时外观微调」单独指定面部 `Sun`）。
 - 逐槽背面剔除覆盖与 `normal_audit` 保留原材质法线审计保持不变。

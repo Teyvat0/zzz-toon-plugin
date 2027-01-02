@@ -20,7 +20,7 @@ LUT_WIDTH = LUT_SIZE * LUT_SIZE
 LUT_HEIGHT = LUT_SIZE
 LOG_MIN = -8.0
 LOG_MAX = 4.5
-VERSION = '10'
+VERSION = '11'
 
 _EDITABLE_LUT = json.dumps({
     'Strength': {'type': 'FLOAT', 'min': 0.0, 'max': 1.0},
@@ -322,6 +322,28 @@ def blur_relative_node(tree, src_sock, factor_xy):
     return blur.outputs[0]
 
 
+def switch_color_node(tree, cond_sock, off_sock, on_sock, label=None):
+    """Blender 5.3 真惰性条件切换节点（关闭分支零求值开销），旧版回退 Mix。"""
+    if is_comp_v5() and hasattr(bpy.types, 'CompositorNodeSwitch'):
+        sw = tree.nodes.new('CompositorNodeSwitch')
+        if label:
+            sw.label = label
+        if isinstance(cond_sock, (int, float, bool)):
+            sw.inputs['Switch'].default_value = bool(cond_sock)
+        else:
+            tree.links.new(cond_sock, sw.inputs['Switch'])
+        for sock_name, val in (('Off', off_sock), ('On', on_sock)):
+            if isinstance(val, tuple):
+                sw.inputs[sock_name].default_value = val
+            elif isinstance(val, (int, float)):
+                f = float(val)
+                sw.inputs[sock_name].default_value = (f, f, f, 1.0)
+            else:
+                tree.links.new(val, sw.inputs[sock_name])
+        return sw.outputs['Image']
+    return mix_rgb_node(tree, 'MIX', cond_sock, off_sock, on_sock)
+
+
 def set_alpha_replace_node(tree, image_sock, alpha_sock, name='ZZZ_PreserveAlpha'):
     set_alpha = tree.nodes.new('CompositorNodeSetAlpha')
     set_alpha.name = name
@@ -364,6 +386,12 @@ def external_lut_image(node):
     return image
 
 
+def _parent_new(tree, before, frame):
+    for node in tree.nodes:
+        if node not in before and node is not frame and node.bl_idname not in ('NodeFrame', 'NodeGroupOutput'):
+            node.parent = frame
+
+
 def build_lut_group(owner=None):
     """构建 Blender 5.3 精确三线性 3D LUT 合成器节点组。"""
     tree, cached = _find_or_create_group(LUT_GROUP, owner, VERSION)
@@ -385,6 +413,8 @@ def build_lut_group(owner=None):
             sock.min_value, sock.max_value = lo, hi
 
     N, L = tree.nodes, tree.links
+    f1 = node_layout.make_frame(tree, '1. Log2 色彩空间编码', (0.20, 0.30, 0.42))
+    before = set(N)
     gin, gout = N.new('NodeGroupInput'), N.new('NodeGroupOutput')
     I = gin.outputs
 
@@ -428,7 +458,10 @@ def build_lut_group(owner=None):
     r_u = _encode_ch(sep.outputs[0])
     g_u = _encode_ch(sep.outputs[1])
     b_u = _encode_ch(sep.outputs[2])
+    _parent_new(tree, before, f1)
 
+    f2 = node_layout.make_frame(tree, '2. 八角三线性 LUT 采样', (0.28, 0.36, 0.24))
+    before = set(N)
     rf = _m(tree, 'MULTIPLY', r_u, LUT_SIZE - 1.0)
     gf = _m(tree, 'MULTIPLY', g_u, LUT_SIZE - 1.0)
     bf = _m(tree, 'MULTIPLY', b_u, LUT_SIZE - 1.0)
@@ -474,10 +507,15 @@ def build_lut_group(owner=None):
     c0 = _mix_rgb(tree, 'MIX', g_frac, c00, c10)
     c1 = _mix_rgb(tree, 'MIX', g_frac, c01, c11)
     lut_rgb = _mix_rgb(tree, 'MIX', b_frac, c0, c1)
+    _parent_new(tree, before, f2)
 
+    f3 = node_layout.make_frame(tree, '3. 曝光对比与强弱混合', (0.42, 0.30, 0.22))
+    before = set(N)
     active = _m(tree, 'GREATER_THAN', I['Mode'], 0.5)
     eff_strength = _m(tree, 'MULTIPLY', I['Strength'], active, clamp=True)
-    final = _mix_rgb(tree, 'MIX', eff_strength, I['Image'], lut_rgb)
+    lut_on = _m(tree, 'MULTIPLY', active, _m(tree, 'GREATER_THAN', I['Strength'], 1e-4))
+    lut_mixed = _mix_rgb(tree, 'MIX', eff_strength, I['Image'], lut_rgb)
+    final = switch_color_node(tree, lut_on, I['Image'], lut_mixed, label='关闭 LUT 时短路 8 角采样')
     c_sep = separate_xyz_node(tree)
     L.new(final, c_sep.inputs[0])
     c_comb = combine_xyz_node(tree)
@@ -487,8 +525,11 @@ def build_lut_group(owner=None):
         c_pow = _m(tree, 'POWER', c_norm, I['Contrast'])
         c_out = _m(tree, 'MULTIPLY', c_pow, 0.18)
         L.new(c_out, c_comb.inputs[ch])
-    L.new(c_comb.outputs[0], gout.inputs['Image'])
-    node_layout.layout_tree(tree, x_gap=100.0, y_pad=64.0)
+    contrast_on = _m(tree, 'GREATER_THAN', _m(tree, 'ABSOLUTE', _m(tree, 'SUBTRACT', I['Contrast'], 1.0)), 1e-4)
+    out_img = switch_color_node(tree, contrast_on, final, c_comb.outputs[0], label='Contrast=1 时短路幂次')
+    L.new(out_img, gout.inputs['Image'])
+    _parent_new(tree, before, f3)
+    node_layout.layout_tree(tree, frame_order=[f1, f2, f3], x_gap=100.0, y_pad=64.0)
     return tree
 
 
@@ -569,6 +610,8 @@ def build_bloom_group(owner=None):
             sock.min_value, sock.max_value = lo, hi
 
     N, L = tree.nodes, tree.links
+    f1 = node_layout.make_frame(tree, '1. 亮部提取与软膝', (0.20, 0.30, 0.42))
+    before = set(N)
     gin, gout = N.new('NodeGroupInput'), N.new('NodeGroupOutput')
     I = gin.outputs
 
@@ -591,30 +634,42 @@ def build_bloom_group(owner=None):
     contrib = _m(tree, 'MAXIMUM', _m(tree, 'SUBTRACT', lum, I['Threshold']), soft_term)
     weight = _m(tree, 'DIVIDE', _m(tree, 'MAXIMUM', contrib, 0.0), _m(tree, 'MAXIMUM', lum, 1e-4))
     bright = _mix_rgb(tree, 'MULTIPLY', 1.0, I['Image'], weight)
+    _parent_new(tree, before, f1)
 
+    f2 = node_layout.make_frame(tree, '2. 四层/三级模糊金字塔', (0.28, 0.36, 0.24))
+    before = set(N)
     radius = I['Radius']
     ref_img = I['Image']
-    l1 = _bloom_level(tree, bright, 0.5, 0.85, radius, ref_img)
-    l2 = _bloom_level(tree, bright, 0.25, 2.20, radius, ref_img)
-    l3 = _bloom_level(tree, bright, 0.125, 5.20, radius, ref_img)
-    l4 = _bloom_level(tree, bright, 0.0625, 11.50, radius, ref_img)
+    # 链式 1/2 逐级下采样金字塔，保持以原图高度为基准的等效模糊半径，大幅降低 4K 带宽
+    d1 = scale_relative_node(tree, bright, 0.5)
+    b1 = _blur_height_scaled(tree, d1, 0.85 * 0.5, radius, ref_sock=ref_img)
+    d2 = scale_relative_node(tree, d1, 0.5)
+    b2 = _blur_height_scaled(tree, d2, 2.20 * 0.25, radius, ref_sock=ref_img)
+    d3 = scale_relative_node(tree, d2, 0.5)
+    b3 = _blur_height_scaled(tree, d3, 5.20 * 0.125, radius, ref_sock=ref_img)
+    d4 = scale_relative_node(tree, d3, 0.5)
+    b4 = _blur_height_scaled(tree, d4, 11.50 * 0.0625, radius, ref_sock=ref_img)
+    _parent_new(tree, before, f2)
 
-    # 经典 3 级金字塔（紧致光晕）
-    c1 = _mix_rgb(tree, 'MULTIPLY', 1.0, l1, 0.50)
-    c2 = _mix_rgb(tree, 'MULTIPLY', 1.0, l2, 0.35)
-    c3 = _mix_rgb(tree, 'MULTIPLY', 1.0, l3, 0.20)
-    classic_pyramid = _mix_rgb(tree, 'ADD', 1.0, c1, _mix_rgb(tree, 'ADD', 1.0, c2, c3))
+    f3 = node_layout.make_frame(tree, '3. 权重融合与着色输出', (0.42, 0.30, 0.22))
+    before = set(N)
+    # 低分辨率自底向上合并，最终仅执行 1 次 ×2 上采样回全分辨率
+    c3 = _mix_rgb(tree, 'MULTIPLY', 1.0, b3, 0.20)
+    cls_d2 = _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'MULTIPLY', 1.0, b2, 0.35), scale_relative_node(tree, c3, 2.0))
+    cls_d1 = _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'MULTIPLY', 1.0, b1, 0.50), scale_relative_node(tree, cls_d2, 2.0))
 
-    # 游戏 4 层宽核（贴边亮芯 + 近距光环 + 偏外扩空气宽晕）
-    n1 = _mix_rgb(tree, 'MULTIPLY', 1.0, l1, 0.18)
-    n2 = _mix_rgb(tree, 'MULTIPLY', 1.0, l2, 0.24)
-    n3 = _mix_rgb(tree, 'MULTIPLY', 1.0, l3, 0.32)
-    n4 = _mix_rgb(tree, 'MULTIPLY', 1.0, l4, 0.26)
-    wide_tail = _mix_rgb(tree, 'MULTIPLY', 1.0, _mix_rgb(tree, 'ADD', 1.0, n3, n4), I['SoftGlow'])
-    nap_pyramid = _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'ADD', 1.0, n1, n2), wide_tail)
+    n4 = _mix_rgb(tree, 'MULTIPLY', 1.0, b4, 0.26)
+    tail_d3 = _mix_rgb(
+        tree, 'MULTIPLY', 1.0,
+        _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'MULTIPLY', 1.0, b3, 0.32), scale_relative_node(tree, n4, 2.0)),
+        I['SoftGlow'],
+    )
+    mid_d2 = _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'MULTIPLY', 1.0, b2, 0.24), scale_relative_node(tree, tail_d3, 2.0))
+    nap_d1 = _mix_rgb(tree, 'ADD', 1.0, _mix_rgb(tree, 'MULTIPLY', 1.0, b1, 0.18), scale_relative_node(tree, mid_d2, 2.0))
 
     is_game = _m(tree, 'GREATER_THAN', I['Mode'], 0.5)
-    pyramid_raw = _mix_rgb(tree, 'MIX', is_game, classic_pyramid, nap_pyramid)
+    merged_d1 = switch_color_node(tree, is_game, cls_d1, nap_d1, label='切换 3/4 层金字塔')
+    pyramid_raw = scale_relative_node(tree, merged_d1, 2.0)
     pyramid = _mix_rgb(tree, 'MULTIPLY', 1.0, pyramid_raw, I['Tint'])
 
     # 绝区零实机 Bloom 高光软压（x < 0.3 线性，x >= 0.3 立方根柔和压缩，在 0.3 处 C0 连续防高 HDR 死白）
@@ -631,11 +686,13 @@ def build_bloom_group(owner=None):
         L.new(mapped, p_comb.inputs[ch])
     soft_pyramid = p_comb.outputs[0]
 
-    on = _m(tree, 'GREATER_THAN', I['Enabled'], 0.5)
-    eff_int = _m(tree, 'MULTIPLY', I['Intensity'], on)
-    scaled = _mix_rgb(tree, 'MULTIPLY', 1.0, soft_pyramid, eff_int)
-    lit = _mix_rgb(tree, 'ADD', 1.0, I['Image'], scaled)
-    L.new(lit, gout.inputs['Image'])
-    L.new(scaled, gout.inputs['Glow'])
-    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
+    bloom_active = _m(tree, 'MULTIPLY', _m(tree, 'GREATER_THAN', I['Enabled'], 0.5), _m(tree, 'GREATER_THAN', I['Intensity'], 1e-4))
+    scaled = _mix_rgb(tree, 'MULTIPLY', 1.0, soft_pyramid, I['Intensity'])
+    glow_out = switch_color_node(tree, bloom_active, (0.0, 0.0, 0.0, 1.0), scaled, label='关闭 Bloom 时短路金字塔')
+    lit = _mix_rgb(tree, 'ADD', 1.0, I['Image'], glow_out)
+    img_out = switch_color_node(tree, bloom_active, I['Image'], lit, label='关闭 Bloom 时直通原图')
+    L.new(img_out, gout.inputs['Image'])
+    L.new(glow_out, gout.inputs['Glow'])
+    _parent_new(tree, before, f3)
+    node_layout.layout_tree(tree, frame_order=[f1, f2, f3], x_gap=110.0, y_pad=64.0)
     return tree

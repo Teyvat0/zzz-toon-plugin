@@ -59,7 +59,7 @@ from .workflow_members import (
     upgrade_character_scene,
 )
 
-VERSION = '0.9.5'
+VERSION = '0.9.6'
 
 
 def scan(context, resource_dir='', *, mode='GAME_JSON', force=False, use_shared_mapping=True):

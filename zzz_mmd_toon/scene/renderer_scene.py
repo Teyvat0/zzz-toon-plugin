@@ -27,6 +27,8 @@ def _settings(scene):
     r, e = scene.render, scene.eevee
     r.resolution_x, r.resolution_y, r.resolution_percentage, r.fps = 1280, 960, 100, 30
     r.use_sequencer, r.use_compositing, r.film_transparent = False, True, False
+    if hasattr(r, 'compositor_device'):
+        r.compositor_device = 'GPU'
     queries.set_image_format(r.image_settings, 'PNG', 'RGBA')
     scene.view_settings.view_transform = 'Standard'
     shader_backend.configure_eevee(scene, init_defaults=True)

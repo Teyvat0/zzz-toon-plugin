@@ -11,12 +11,20 @@ EYE_THROUGH_GROUP = 'ZZZ_EyeThrough'
 DEFAULT_EYE_OPACITY = 0.30
 DEFAULT_BROW_OPACITY = 0.20
 RIM_WIDTH, RIM_FADEOUT = 6.0, 1.5   # soft ~3 px inner band
-VERSION = '4'
-EYE_VERSION = '5'
+VERSION = '5'
+EYE_VERSION = '6'
 
 
 def _math(tree, op, a=None, b=None, clamp=False):
     return compositor_post.math_node(tree, op, a=a, b=b, clamp=clamp)
+
+
+def _parent_new(tree, before, frame):
+    for node in tree.nodes:
+        if (node not in before and node is not frame
+                and node.bl_idname not in ('NodeFrame', 'NodeGroupOutput',
+                                           'CompositorNodeComposite', 'CompositorNodeViewer')):
+            node.parent = frame
 
 
 def rim_group(owner=None):
@@ -25,9 +33,10 @@ def rim_group(owner=None):
     if cached:
         return tree
     tree['zzz_editable_inputs'] = json.dumps({
-        'Brightness': {'type': 'FLOAT', 'min': 0.0, 'max': 10.0}
+        'Brightness': {'type': 'FLOAT', 'min': 0.0, 'max': 10.0},
+        'Width': {'type': 'FLOAT', 'min': 0.0, 'max': 12.0},
     }, sort_keys=True)
-    spec = (('Normal', 'NodeSocketVector', 0, -10000, 10000), ('Width', 'NodeSocketFloat', 1, 0, 10),
+    spec = (('Normal', 'NodeSocketVector', 0, -10000, 10000), ('Width', 'NodeSocketFloat', 1, 0, 12),
             ('Threshold', 'NodeSocketFloat', .01, 0, 1), ('Fadeout', 'NodeSocketFloat', .2, 0, 10),
             ('Brightness', 'NodeSocketFloat', 1, 0, 10), ('Depth', 'NodeSocketFloat', 0, -3.4e38, 3.4e38))
     tree.interface.new_socket(name='Value', in_out='OUTPUT', socket_type='NodeSocketFloat')
@@ -37,39 +46,99 @@ def rim_group(owner=None):
         if kind == 'NodeSocketFloat':
             item.default_value = default
     nodes, links = tree.nodes, tree.links
+    before = set(nodes)
     gin, gout = nodes.new('NodeGroupInput'), nodes.new('NodeGroupOutput')
     I = gin.outputs
     M = lambda op, a=None, b=None, c=False: _math(tree, op, a, b, c)
-    sep = compositor_post.separate_xyz_node(tree); links.new(I['Normal'], sep.inputs[0])
-    x, y = sep.outputs[0], sep.outputs[1]
-    length = M('SQRT', M('MAXIMUM', M('ADD', M('MULTIPLY', x, x), M('MULTIPLY', y, y)), 0.0))
-    dx = M('DIVIDE', M('MULTIPLY', M('DIVIDE', x, length), I['Width']), I['Depth'])
-    dy = M('DIVIDE', M('MULTIPLY', M('DIVIDE', y, length), I['Width']), I['Depth'])
-    vec = compositor_post.combine_xyz_node(tree); vec.inputs[2].default_value = 0.
     is_v5 = compositor_post.is_comp_v5()
     if is_v5:
-        links.new(M('MULTIPLY', dx, -1.0), vec.inputs[0])
-        links.new(M('MULTIPLY', dy, -1.0), vec.inputs[1])
+        f1 = node_layout.make_frame(tree, '1. 画幅高度归一化与法线偏移', (0.20, 0.30, 0.42))
+        sep = compositor_post.separate_xyz_node(tree); links.new(I['Normal'], sep.inputs[0])
+        x, y = sep.outputs[0], sep.outputs[1]
+        length = M('SQRT', M('MAXIMUM', M('ADD', M('MULTIPLY', x, x), M('MULTIPLY', y, y)), 0.0))
+        info = nodes.new('CompositorNodeImageInfo')
+        links.new(I['Depth'], info.inputs['Image'])
+        dim_sep = compositor_post.separate_xyz_node(tree)
+        links.new(info.outputs['Dimensions'], dim_sep.inputs[0])
+        height_scale = M('DIVIDE', M('MAXIMUM', dim_sep.outputs[1], 1.0), 1080.0)
+
+        safe_len = M('MAXIMUM', length, 1e-5)
+        safe_depth = M('MAXIMUM', I['Depth'], 1e-4)
+        safe_fade = M('MAXIMUM', I['Fadeout'], 1e-4)
+        ux = M('DIVIDE', x, safe_len)
+        uy = M('DIVIDE', y, safe_len)
+        step = M('DIVIDE', M('MULTIPLY', I['Width'], height_scale), safe_depth)
+        ox = M('MULTIPLY', ux, step)
+        oy = M('MULTIPLY', uy, step)
+        # 切向单位像素偏移 (-uy, ux) * height_scale，用于 3 tap 切向抗锯齿
+        tx = M('MULTIPLY', M('MULTIPLY', uy, -1.0), height_scale)
+        ty = M('MULTIPLY', ux, height_scale)
+        _parent_new(tree, before, f1)
+
+        f2 = node_layout.make_frame(tree, '2. 三点切向采样与越描边深度探测', (0.28, 0.36, 0.24))
+        before = set(nodes)
+
+        def _sample_depth(dx_sock, dy_sock):
+            vec = compositor_post.combine_xyz_node(tree)
+            vec.inputs[2].default_value = 0.0
+            links.new(dx_sock, vec.inputs[0])
+            links.new(dy_sock, vec.inputs[1])
+            disp = nodes.new('CompositorNodeDisplace')
+            if 'Extension X' in disp.inputs:
+                disp.inputs['Extension X'].default_value = 'Extend'
+            if 'Extension Y' in disp.inputs:
+                disp.inputs['Extension Y'].default_value = 'Extend'
+            links.new(I['Depth'], disp.inputs[0])
+            links.new(vec.outputs[0], disp.inputs[1])
+            dot = nodes.new('ShaderNodeVectorMath')
+            dot.operation = 'DOT_PRODUCT'
+            dot.inputs[1].default_value = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+            links.new(disp.outputs[0], dot.inputs[0])
+            return dot.outputs['Value']
+
+        thr2 = M('MULTIPLY', I['Threshold'], 1.5)
+        edges = []
+        for s in (0.0, 0.6, -0.6):
+            if s == 0.0:
+                sx, sy = ox, oy
+            else:
+                sx = M('ADD', ox, M('MULTIPLY', tx, s))
+                sy = M('ADD', oy, M('MULTIPLY', ty, s))
+            lit1 = _sample_depth(M('MULTIPLY', sx, -1.0), M('MULTIPLY', sy, -1.0))
+            lit2 = _sample_depth(M('MULTIPLY', sx, -2.0), M('MULTIPLY', sy, -2.0))
+            jump1 = M('SUBTRACT', lit1, I['Depth'])
+            jump2 = M('SUBTRACT', lit2, I['Depth'])
+            e1 = M('DIVIDE', M('MULTIPLY', M('SUBTRACT', jump1, I['Threshold']), 10.0), safe_fade, True)
+            # 仅在近点疑似落在后推描边壳上时触发 2× 越描边补偿
+            on_outline = M('MULTIPLY', M('GREATER_THAN', jump1, 0.0005), M('LESS_THAN', jump1, I['Threshold']))
+            e2 = M('DIVIDE', M('MULTIPLY', M('SUBTRACT', jump2, thr2), 10.0), safe_fade, True)
+            edges.append(M('MAXIMUM', e1, M('MULTIPLY', e2, on_outline)))
+        _parent_new(tree, before, f2)
+
+        f3 = node_layout.make_frame(tree, '3. 边缘融合与亮度输出', (0.42, 0.30, 0.22))
+        before = set(nodes)
+        edge = M('DIVIDE', M('ADD', M('ADD', edges[0], edges[1]), edges[2]), 3.0)
+        links.new(M('MULTIPLY', edge, I['Brightness']), gout.inputs[0])
+        _parent_new(tree, before, f3)
+        node_layout.layout_tree(tree, frame_order=[f1, f2, f3], x_gap=110.0, y_pad=64.0)
     else:
+        sep = compositor_post.separate_xyz_node(tree); links.new(I['Normal'], sep.inputs[0])
+        x, y = sep.outputs[0], sep.outputs[1]
+        length = M('SQRT', M('MAXIMUM', M('ADD', M('MULTIPLY', x, x), M('MULTIPLY', y, y)), 0.0))
+        dx = M('DIVIDE', M('MULTIPLY', M('DIVIDE', x, length), I['Width']), I['Depth'])
+        dy = M('DIVIDE', M('MULTIPLY', M('DIVIDE', y, length), I['Width']), I['Depth'])
+        vec = compositor_post.combine_xyz_node(tree); vec.inputs[2].default_value = 0.
         links.new(dx, vec.inputs[0]); links.new(dy, vec.inputs[1])
-    disp = nodes.new('CompositorNodeDisplace')
-    if not is_v5:
+        disp = nodes.new('CompositorNodeDisplace')
         disp.inputs[2].default_value = -1.; disp.inputs[3].default_value = -1.
-    links.new(I['Depth'], disp.inputs[0]); links.new(vec.outputs[0], disp.inputs[1])
-    if is_v5:
-        dot = nodes.new('ShaderNodeVectorMath')
-        dot.operation = 'DOT_PRODUCT'
-        dot.inputs[1].default_value = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
-        links.new(disp.outputs[0], dot.inputs[0])
-        lit = dot.outputs['Value']
-    else:
+        links.new(I['Depth'], disp.inputs[0]); links.new(vec.outputs[0], disp.inputs[1])
         dot = nodes.new('CompositorNodeNormal'); dot.outputs[0].default_value = (-1., -1., -1.)
         links.new(disp.outputs[0], dot.inputs[0])
         lit = M('MULTIPLY', dot.outputs[1], 0.57735)
-    edge = M('SUBTRACT', lit, M('ADD', I['Threshold'], I['Depth']))
-    value = M('DIVIDE', M('MULTIPLY', edge, 10.), I['Fadeout'])
-    links.new(M('MULTIPLY', M('MAXIMUM', M('MINIMUM', value, 1.), 0.), I['Brightness']), gout.inputs[0])
-    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
+        edge = M('SUBTRACT', lit, M('ADD', I['Threshold'], I['Depth']))
+        value = M('DIVIDE', M('MULTIPLY', edge, 10.), I['Fadeout'])
+        links.new(M('MULTIPLY', M('MAXIMUM', M('MINIMUM', value, 1.), 0.), I['Brightness']), gout.inputs[0])
+        node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
     return tree
 
 
@@ -114,6 +183,8 @@ def eye_through_group(owner=None, *, depth=False):
         if lo is not None:
             item.min_value, item.max_value = lo, hi
     nodes, links = tree.nodes, tree.links
+    f1 = node_layout.make_frame(tree, '1. 深度排序与衰减', (0.20, 0.30, 0.42))
+    before = set(nodes)
     gin, gout = nodes.new('NodeGroupInput'), nodes.new('NodeGroupOutput')
     I = gin.outputs
     clip = lambda s: _math(tree, 'MAXIMUM', _math(tree, 'MINIMUM', s, 1.0), 0.0)
@@ -127,6 +198,11 @@ def eye_through_group(owner=None, *, depth=False):
         ordered = m('MULTIPLY', m('GREATER_THAN', delta, .0001), m('GREATER_THAN', I['BodyDepth'], 0.))
         fade = clip(m('MULTIPLY', m('SUBTRACT', 1., m('DIVIDE', delta, I['EyeDistance'])), 4.))
         h = m('MULTIPLY', h, m('MULTIPLY', ordered, fade))
+    _parent_new(tree, before, f1)
+
+    f2 = node_layout.make_frame(tree, '2. 眼白保护与遮罩权重', (0.28, 0.36, 0.24))
+    before = set(nodes)
+    if depth:
         components = compositor_post.separate_xyz_node(tree)
         links.new(I['EyeImage'], components.inputs[0])
         white = m('MINIMUM', components.outputs[0], m('MINIMUM', components.outputs[1], components.outputs[2]))
@@ -140,8 +216,16 @@ def eye_through_group(owner=None, *, depth=False):
         mask = m('MAXIMUM', eye_weight, brow_weight)
     else:
         mask = _math(tree, 'MULTIPLY', h, _math(tree, 'MAXIMUM', e, b, True), True)
-    links.new(compositor_post.mix_rgb_node(tree, 'MIX', mask, I['BodyImage'], I['EyeImage']), gout.inputs['Image'])
-    node_layout.layout_tree(tree, x_gap=110.0, y_pad=64.0)
+    _parent_new(tree, before, f2)
+
+    f3 = node_layout.make_frame(tree, '3. 前刘海眼眉合成', (0.42, 0.30, 0.22))
+    before = set(nodes)
+    blended = compositor_post.mix_rgb_node(tree, 'MIX', mask, I['BodyImage'], I['EyeImage'])
+    eye_active = _math(tree, 'GREATER_THAN', _math(tree, 'MAXIMUM', I['EyeOpacity'], I['BrowOpacity']), 1e-4)
+    out_eye = compositor_post.switch_color_node(tree, eye_active, I['BodyImage'], blended, label='关眼透时零开销直通')
+    links.new(out_eye, gout.inputs['Image'])
+    _parent_new(tree, before, f3)
+    node_layout.layout_tree(tree, frame_order=[f1, f2, f3], x_gap=110.0, y_pad=64.0)
     return tree
 
 
@@ -165,6 +249,8 @@ def rim_style_group(owner):
         socket.default_value = default
         if label == 'Mode':
             socket.min_value, socket.max_value = 0., 4.
+    f1 = node_layout.make_frame(tree, '1. 四档边缘光样式计算', (0.20, 0.30, 0.42))
+    before = set(tree.nodes)
     inputs = tree.nodes.new('NodeGroupInput').outputs
     normal = compositor_post.separate_xyz_node(tree)
     tree.links.new(inputs['Normal'], normal.inputs[0])
@@ -181,12 +267,17 @@ def rim_style_group(owner):
     lit = mix('MULTIPLY', 1., edge, inputs['LitRim'])
     color = mix('MIX', sides, inputs['Left Color'], inputs['Right Color'])
     dual = mix('MIX', _math(tree, 'MULTIPLY', edge, .3, True), black, color)
+    _parent_new(tree, before, f1)
+
+    f2 = node_layout.make_frame(tree, '2. 模式选择输出', (0.42, 0.30, 0.22))
+    before = set(tree.nodes)
     selected = black
     for index, look in enumerate((soft, hard, lit, dual), 1):
         active = _math(tree, 'LESS_THAN', _math(tree, 'ABSOLUTE', _math(tree, 'SUBTRACT', inputs['Mode'], index)), .49)
         selected = mix('MIX', active, selected, look)
     tree.links.new(selected, tree.nodes.new('NodeGroupOutput').inputs['Color'])
-    node_layout.layout_tree(tree)
+    _parent_new(tree, before, f2)
+    node_layout.layout_tree(tree, frame_order=[f1, f2])
     return tree
 
 
@@ -227,6 +318,8 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     if owner:
         tree['zzz_owner'] = owner
     N, L = tree.nodes, tree.links
+    f1 = node_layout.make_frame(tree, '1. 双层渲染输入与眼眉透出', (0.20, 0.30, 0.42))
+    before = set(N)
     def rl(name):
         node = N.new('CompositorNodeRLayers'); node.scene = scene; node.layer = name
         return node
@@ -244,7 +337,10 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     if is_v5:
         L.new(body.outputs['Depth'], et.inputs['BodyDepth'])
         L.new(eye.outputs['Depth'], et.inputs['EyeDepth'])
+    _parent_new(tree, before, f1)
 
+    f2 = node_layout.make_frame(tree, '2. 屏幕边缘光与风格', (0.28, 0.36, 0.24))
+    before = set(N)
     group = N.new('CompositorNodeGroup'); group.node_tree = rim_group(owner); group.name = 'Group'
     group.inputs['Width'].default_value, group.inputs['Fadeout'].default_value = RIM_WIDTH, RIM_FADEOUT
     group.inputs['Threshold'].default_value, group.inputs['Brightness'].default_value = .01, 1.
@@ -268,7 +364,10 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     # 先在线性 HDR 空间合并角色与屏幕边缘光，提取未被 LUT 压缩的自发光/高光辉光
     hdr_avatar = mix('ADD', None, et.outputs['Image'], rim)
     pre_bloom = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], hdr_avatar)
+    _parent_new(tree, before, f2)
 
+    f3 = node_layout.make_frame(tree, '3. 多级 Bloom 与 3D LUT', (0.36, 0.26, 0.42))
+    before = set(N)
     bloom = N.new('CompositorNodeGroup'); bloom.node_tree = compositor_post.build_bloom_group(owner)
     bloom.name = compositor_post.BLOOM_GROUP
     bloom.inputs['Enabled'].default_value = 1.0
@@ -287,13 +386,17 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     lut.inputs['Contrast'].default_value = 1.12
     lut.inputs['Mode'].default_value = 1.0
     L.new(hdr_avatar, lut.inputs['Image'])
+    _parent_new(tree, before, f3)
 
+    f4 = node_layout.make_frame(tree, '4. 后期分级与透明外溢输出', (0.42, 0.30, 0.22))
+    before = set(N)
     base_comp = mix('MIX', body.outputs['Avatar'], body.outputs['Image'], lut.outputs['Image'])
     if grade is not None:
         for target, src in (('Avatar Image', lut.outputs['Image']), ('Background Image', body.outputs['Image']),
                             ('Original Image', pre_bloom), ('Avatar Mask', body.outputs['Avatar'])):
             L.new(src, grade.inputs[target])
         base_comp = grade.outputs['Image']
+        grade.parent = f4
     final = mix('ADD', None, base_comp, bloom.outputs['Glow'])
     # 透明底渲染时保留角色剪影外溢的 Bloom 光晕 Alpha；关闭 Bloom 或不透明背景时退化为原 body.Alpha
     glow_sep = compositor_post.separate_xyz_node(tree)
@@ -302,6 +405,7 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     bloom_alpha = _math(tree, 'MULTIPLY', glow_sum, 1.0 / 3.0)
     out_alpha = _math(tree, 'ADD', body.outputs['Alpha'], bloom_alpha, clamp=True)
     set_alpha = compositor_post.set_alpha_replace_node(tree, final, out_alpha, name='ZZZ_PreserveAlpha')
+    _parent_new(tree, before, f4)
     if is_v5:
         out, view = N.new('NodeGroupOutput'), N.new('CompositorNodeViewer')
     else:
@@ -316,7 +420,7 @@ def chain(scene, eye_opacity=None, brow_opacity=None):
     set_alpha.label = '保留人物与 Bloom 外溢 Alpha'
     out.label = '最终合成输出'
     view.label = '实时查看器'
-    node_layout.layout_tree(tree, x_gap=130.0, y_pad=72.0)
+    node_layout.layout_tree(tree, frame_order=[f1, f2, f3, f4], x_gap=130.0, y_pad=72.0)
     return tree
 
 def member_aov(owner, channel):

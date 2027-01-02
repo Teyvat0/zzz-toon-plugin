@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """舞台/构图/灯光出图预设面板与 60fps 舞蹈倍帧面板。"""
 import bpy
-from ..mmd import motion_60fps
+from ..mmd import mmd_adapter, motion_60fps
 from ..scene import lighting, stage, stage_presets
 from . import live_tune
 from .panels_main import _wrapped
@@ -22,7 +22,11 @@ class ZZZ_PT_stage(bpy.types.Panel):
         box = layout.box()
         box.label(text='舞台与地面（可选）', icon='MESH_GRID')
         box.prop(settings, 'stage_preset', text='预设')
-        if settings.stage_preset not in ('NONE', 'TRANSPARENT'):
+        if settings.stage_preset == 'ZZZ_SCROLLING_BG':
+            row_col = box.row(align=True)
+            row_col.prop(settings, 'stage_color', text='底色')
+            row_col.prop(settings, 'stage_accent_color', text='点缀色')
+        elif settings.stage_preset not in ('NONE', 'TRANSPARENT'):
             row_col = box.row(align=True)
             row_col.prop(settings, 'stage_color', text='主色')
             if settings.stage_preset == 'ZZZ_PEDESTAL':
@@ -130,11 +134,12 @@ class ZZZ_PT_motion_60fps(bpy.types.Panel):
         if info['has_nla']:
             warn_nla = box.box()
             warn_nla.alert = True
-            _wrapped(warn_nla, context, '检测到 NLA 条带：请导入 VMD 时取消勾选 Use NLA，再执行倍帧。', 'ERROR', limit=3)
+            _wrapped(warn_nla, context, '检测到 NLA 条带：请合并为标准 Action，或导入 VMD 时取消勾选 Use NLA 再执行倍帧。', 'ERROR', limit=3)
+            warn_nla.operator('zzz_toon.merge_nla_to_actions', text='备份并合并 NLA 为标准 Action', icon='NLA')
         elif info['physics_baked']:
             warn_bake = box.box()
             warn_bake.alert = True
-            _wrapped(warn_bake, context, '刚体缓存已烘焙：请先在 MMD Tools 清理物理烘焙后再倍帧。', 'ERROR', limit=3)
+            _wrapped(warn_bake, context, '刚体缓存已烘焙：请先清理物理烘焙后再倍帧。', 'ERROR', limit=3)
         elif info['timebase_mismatch']:
             warn_fps = box.box()
             warn_fps.alert = not info['has_batch']
@@ -142,6 +147,11 @@ class ZZZ_PT_motion_60fps(bpy.types.Panel):
                 _wrapped(warn_fps, context, '帧率被新导入的 VMD 改回 %dfps：点下方倍帧会自动同步回 60fps 并补倍新动作。' % info['fps'], 'INFO', limit=3)
             else:
                 _wrapped(warn_fps, context, '当前场景为 %dfps（需标准 30fps）：请先在输出属性设回 30fps 或重新导入 VMD。' % info['fps'], 'ERROR', limit=3)
+        special_warnings = info.get('special_bone_warnings') or ()
+        if special_warnings:
+            warn_bone = box.box()
+            for msg in special_warnings[:3]:
+                _wrapped(warn_bone, context, str(msg), 'INFO', limit=3)
         layout.prop(settings, 'motion_include_camera')
         row = layout.row(align=True)
         row.scale_y = 1.25
@@ -150,19 +160,32 @@ class ZZZ_PT_motion_60fps(bpy.types.Panel):
         if info['physics_built']:
             warn = layout.box()
             warn.alert = True
-            _wrapped(warn, context, '检测到已构建 MMD 物理：倍帧后请前往 MMD Tools 先点 Clean Physics，再在 60fps 下重新 Build 并烘焙缓存！', 'ERROR', limit=4)
+            _wrapped(warn, context, '检测到已构建 MMD 物理：倍帧后请先点下方「清理物理」，再在 60fps 下「极速构建」并「烘焙缓存」！', 'ERROR', limit=4)
 
         pbox = layout.box()
         pbox.label(text='极速物理构建（替代 MMD Tools Build）', icon='PHYSICS')
+        pstat = mmd_adapter.inspect_physics_status(context.scene)
+        rb_count = pstat['total_rigids'] or sum(
+            1 for o in context.scene.objects if getattr(o, 'mmd_type', '') == 'RIGID_BODY'
+        )
+        bake_label = '已烘焙(%d–%d)' % (pstat['cache_start'], pstat['cache_end']) if pstat['is_baked'] else '未烘焙'
+        pbox.label(
+            text='已构建 %d/%d 角色 · 刚体 %d · %s' % (
+                pstat['built_roles'], pstat['roles'], rb_count, bake_label),
+            icon='CHECKMARK' if (pstat['built_roles'] > 0 and pstat['is_baked']) else 'INFO',
+        )
         prow = pbox.row(align=True)
         prow.prop(settings, 'physics_ncc_scale', text='倍率')
         prow.operator('zzz_toon.set_ncc_scale', text='0.8流畅',
                       depress=(abs(settings.physics_ncc_scale - 0.8) < 0.05)).scale = 0.8
         prow.operator('zzz_toon.set_ncc_scale', text='1.5完整',
                       depress=(abs(settings.physics_ncc_scale - 1.5) < 0.05)).scale = 1.5
-        rb_count = sum(1 for o in context.scene.objects if getattr(o, 'mmd_type', '') == 'RIGID_BODY')
         if rb_count > 400 and settings.physics_ncc_scale > 1.0:
             _wrapped(pbox, context, f'检测到 {rb_count} 个刚体，建议切「0.8流畅」倍率加速构建与烘焙。', 'INFO', limit=3)
         pbtn = pbox.row(align=True)
         pbtn.scale_y = 1.25
-        pbtn.operator('zzz_toon.fast_build_physics', text='一键极速构建物理', icon='PHYSICS')
+        pbtn.operator('zzz_toon.clean_physics', text='清理物理', icon='TRASH')
+        pbtn.operator('zzz_toon.fast_build_physics', text='极速构建', icon='PHYSICS')
+        pbtn_cache = pbox.row(align=True)
+        pbtn_cache.operator('zzz_toon.bake_physics', text='烘焙缓存', icon='REC')
+        pbtn_cache.operator('zzz_toon.free_physics_bake', text='清缓存', icon='X')

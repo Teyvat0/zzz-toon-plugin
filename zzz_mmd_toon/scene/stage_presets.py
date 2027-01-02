@@ -58,6 +58,18 @@ STAGE_PRESETS = {
         'shadow_strength': 0.55,
         'needs_shadow_sun': True,
     },
+    'ZZZ_SCROLLING_BG': {
+        'id': 'ZZZ_SCROLLING_BG',
+        'label': '绝区零动态斜纹',
+        'desc': '纯程序化 15° 无限斜向滚动暗工业背景，保留角色外溢 Bloom 且非 16:9 等比不拉伸',
+        'film_transparent': False,
+        'world_color': (0.032, 0.035, 0.044),
+        'world_strength': 1.0,
+        'stage_color': (0.045, 0.050, 0.064),
+        'accent_color': (0.82, 1.0, 0.12),
+        'shadow_strength': 0.0,
+        'needs_shadow_sun': False,
+    },
     'TRANSPARENT': {
         'id': 'TRANSPARENT',
         'label': '透明背景（Alpha）',
@@ -72,7 +84,7 @@ STAGE_PRESETS = {
     },
 }
 
-STAGE_PRESET_ORDER = ('NONE', 'STUDIO_CYC', 'ZZZ_PEDESTAL', 'SOLID_SHADOW', 'TRANSPARENT')
+STAGE_PRESET_ORDER = ('NONE', 'STUDIO_CYC', 'ZZZ_PEDESTAL', 'ZZZ_SCROLLING_BG', 'SOLID_SHADOW', 'TRANSPARENT')
 STAGE_PRESET_ITEMS = tuple((k, STAGE_PRESETS[k]['label'], STAGE_PRESETS[k]['desc']) for k in STAGE_PRESET_ORDER)
 
 ASPECT_RATIOS = {

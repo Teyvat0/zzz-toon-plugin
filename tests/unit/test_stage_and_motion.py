@@ -28,7 +28,8 @@ from zzz_mmd_toon.scene import stage_presets  # noqa: E402
 class TestStagePresets(unittest.TestCase):
     def test_preset_catalogs_complete(self):
         self.assertEqual(set(stage_presets.STAGE_PRESET_ORDER), set(stage_presets.STAGE_PRESETS.keys()))
-        self.assertEqual(len(stage_presets.STAGE_PRESETS), 5)
+        self.assertEqual(len(stage_presets.STAGE_PRESETS), 6)
+        self.assertIn('ZZZ_SCROLLING_BG', stage_presets.STAGE_PRESETS)
         self.assertEqual(set(stage_presets.ASPECT_RATIO_ORDER), {'16:9', '9:16', '4:3', '1:1'})
         self.assertEqual(stage_presets.DEFAULT_ASPECT_RATIO, '16:9')
         self.assertEqual(set(stage_presets.FRAMING_PRESET_ORDER), {'FULL', 'HALF', 'CLOSEUP', 'HERO_45'})

@@ -433,3 +433,151 @@ def fast_build_physics(context, *, non_collision_distance_scale=1.5):
         'elapsed_sec': round(time.perf_counter() - t0, 2),
         'ncc_scale': scale,
     }
+
+
+def _iter_scene_physics_targets(scene):
+    """枚举场景内的 MMD 角色目标 (root, rig, owner)，兼容单人与多角色注册表。"""
+    targets = []
+    model_cls = None
+    try:
+        _, model_cls = native()
+    except Exception:
+        model_cls = None
+
+    roots = []
+    if characters.REGISTRY in scene:
+        for member in characters.list_characters(scene):
+            if not member.error and member.root is not None:
+                roots.append((member.root, member.owner))
+    if not roots:
+        for ob in getattr(scene, 'objects', ()) or ():
+            if getattr(ob, 'mmd_type', None) == 'ROOT':
+                roots.append((ob, ob.get('zzz_owner') or scene.get('zzz_owner')))
+
+    for root, owner in roots:
+        rig = model_cls(root) if model_cls is not None else None
+        targets.append((root, rig, owner))
+    return targets
+
+
+def inspect_physics_status(scene):
+    """只读统计场景物理构建与烘焙状态（供 UI 状态条与算子前置校验使用）。"""
+    targets = _iter_scene_physics_targets(scene)
+    built_roles = 0
+    total_rigids = 0
+    total_joints = 0
+    for root, rig, _ in targets:
+        mmd_root = getattr(root, 'mmd_root', None)
+        if getattr(mmd_root, 'is_built', False):
+            built_roles += 1
+        if rig is not None:
+            try:
+                total_rigids += len(list(rig.rigidBodies()))
+            except Exception:
+                pass
+            try:
+                total_joints += len(list(rig.joints()))
+            except Exception:
+                pass
+    world = getattr(scene, 'rigidbody_world', None)
+    cache = getattr(world, 'point_cache', None) if world is not None else None
+    default_start = int(getattr(scene, 'frame_start', 1))
+    default_end = int(getattr(scene, 'frame_end', 250))
+    return {
+        'roles': len(targets),
+        'built_roles': built_roles,
+        'total_rigids': total_rigids,
+        'total_joints': total_joints,
+        'is_baked': bool(getattr(cache, 'is_baked', False)) if cache is not None else False,
+        'cache_start': int(getattr(cache, 'frame_start', default_start)) if cache is not None else default_start,
+        'cache_end': int(getattr(cache, 'frame_end', default_end)) if cache is not None else default_end,
+        'world_enabled': bool(getattr(world, 'enabled', False)) if world is not None else False,
+    }
+
+
+def free_scene_physics_bake(context):
+    """安全清除刚体世界点缓存烘焙（使用 temp_override 兼容 Blender 5.3）。"""
+    scene = context.scene
+    world = getattr(scene, 'rigidbody_world', None)
+    cache = getattr(world, 'point_cache', None) if world is not None else None
+    if world is None or cache is None:
+        return {'status': 'no_world', 'was_baked': False, 'is_baked': False}
+    was_baked = bool(getattr(cache, 'is_baked', False))
+    with context.temp_override(scene=scene, point_cache=cache):
+        bpy.ops.ptcache.free_bake()
+    return {
+        'status': 'freed' if was_baked else 'already_free',
+        'was_baked': was_baked,
+        'is_baked': bool(getattr(cache, 'is_baked', False)),
+    }
+
+
+def clean_scene_physics(context):
+    """清理场景内全部已构建 MMD 角色的物理（若已烘焙先自动清除烘焙缓存）。"""
+    t0 = time.perf_counter()
+    scene = context.scene
+    world = getattr(scene, 'rigidbody_world', None)
+    cache = getattr(world, 'point_cache', None) if world is not None else None
+    if cache is not None and getattr(cache, 'is_baked', False):
+        free_scene_physics_bake(context)
+
+    targets = [
+        (root, rig, owner)
+        for root, rig, owner in _iter_scene_physics_targets(scene)
+        if getattr(getattr(root, 'mmd_root', None), 'is_built', False)
+    ]
+    if not targets:
+        return {
+            'status': 'nothing_to_clean',
+            'cleaned_roles': 0,
+            'elapsed_sec': round(time.perf_counter() - t0, 2),
+        }
+
+    cleaned = 0
+    for root, rig, owner in targets:
+        with _isolate_rig_build_view(context, scene, owner, rig=rig, root=root):
+            select_root(context, root)
+            bpy.ops.mmd_tools.clean_rig()
+        if not getattr(getattr(root, 'mmd_root', None), 'is_built', False):
+            cleaned += 1
+
+    return {
+        'status': 'cleaned' if cleaned else 'clean_incomplete',
+        'cleaned_roles': cleaned,
+        'elapsed_sec': round(time.perf_counter() - t0, 2),
+    }
+
+
+def bake_scene_physics(context):
+    """同步刚体缓存帧范围至场景帧范围并执行刚体物理烘焙。"""
+    t0 = time.perf_counter()
+    scene = context.scene
+    status = inspect_physics_status(scene)
+    if status['built_roles'] < 1:
+        raise RuntimeError('当前没有已构建物理的角色，请先执行「构建物理」')
+    world = getattr(scene, 'rigidbody_world', None)
+    cache = getattr(world, 'point_cache', None) if world is not None else None
+    if world is None or cache is None:
+        raise RuntimeError('渲染场景缺少刚体世界，请先完成角色配置并构建物理')
+
+    if getattr(cache, 'is_baked', False):
+        free_scene_physics_bake(context)
+
+    target_start = int(scene.frame_start)
+    target_end = int(scene.frame_end)
+    if target_start > int(cache.frame_end):
+        cache.frame_end = target_end
+    cache.frame_start = target_start
+    cache.frame_end = target_end
+    world.enabled = True
+
+    with context.temp_override(scene=scene, point_cache=cache):
+        res = bpy.ops.ptcache.bake(bake=True)
+    is_baked = bool(getattr(cache, 'is_baked', False))
+    return {
+        'status': 'baked' if (res == {'FINISHED'} and is_baked) else 'bake_finished',
+        'frame_start': int(cache.frame_start),
+        'frame_end': int(cache.frame_end),
+        'elapsed_sec': round(time.perf_counter() - t0, 2),
+        'is_baked': is_baked,
+    }

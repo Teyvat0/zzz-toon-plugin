@@ -197,6 +197,17 @@ zzz_mmd_toon/
 2. **双仓联动**：凡涉及 `ZZZ_Toon_Core / Maps / Outline` 拓扑或输入端口变更，须同步更新独立着色器仓 [zzz-toon-shader](https://github.com/Teyvat0/zzz-toon-shader) 并运行 `export.py` 自检。
 3. **发版底线**：每次合并前必须通过 `python -m unittest discover -s tests/unit`、`python build_release.py --check` 与 `release.py` 正则校验，并保留对应版本的实测 E2E 报告。
 
+## 十五、v0.9.6 已落地（2027-01）
+
+| 项 | 状态 | 备注 |
+| --- | --- | --- |
+| 屏幕边缘光 v5 与镜头色散 /「绝区零实机」预设 | 已完成 | `ZZZ_ScreenSpaceRim` v5（高度归一化 3-tap + 描边壳补偿 + 可调 `Width`），`ZZZ_ArtGrade` v2 新增默认关闭的 `Chromatic` 色散与「绝区零实机」预设 |
+| 关眼透自动休眠眼部视图层与精确放行校验 | 已完成 | 眼/眉透归零且满足 5 项安全约束时自动休眠受管眼层（不越权改动用户手工关闭层），UI 显示休眠提速提示 |
+| 播放性能提速与视口仅快速发影 | 已完成 | 播放期间短路 CPU 光栅发影与描边焊缝/碎面剔除，新增 `fringe_viewport_fast` 开关，静止帧与 F12 维持完整画质 |
+| 纯程序化 15° 动态滚动背景（`ZZZ_SCROLLING_BG`） | 已完成 | 宽高比等比缩放 + 正反向斜纹滚动 World 节点树，支持热调底色/点缀色与切换自动清理 |
+| NLA 一键备份合并、特殊舞蹈骨提示与物理闭环 | 已完成 | 支持无损提升/采样烘焙合并 NLA、特殊舞蹈骨只读预警及面板「清理物理 / 极速构建 / 烘焙缓存 / 清缓存」闭环 |
+| 独立着色器仓同步与资产来源说明 | 已完成 | 独立仓 `zzz-toon-shader` 对齐 v0.9.4 核心纯渲染升级，更新 `docs/CONTRACT.md` 并新增 `docs/ASSET_ATTRIBUTION.md` |
+
 ## 十四、v0.9.0 已落地（2026-12-13）
 
 | 项 | 状态 | 备注 |

@@ -5,7 +5,7 @@ import bpy
 from ..core import characters
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
 from ..core.ui_hooks import _POPULATING
-from ..scene import compositor_post, lighting, stage, stage_presets
+from ..scene import compositor_post, lighting, renderer, stage, stage_presets
 from ..shader import skin_smooth_gn
 from . import ui_text
 
@@ -328,7 +328,10 @@ def _set_eye_opacity(self, value):
     node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'EyeOpacity' in node.inputs:
         node.inputs['EyeOpacity'].default_value = val
+        renderer.sync_eye_layer_sleep(scene)
         _tag_compositor(scene)
+        if scene is not None and hasattr(scene, 'update_tag'):
+            scene.update_tag()
 
 
 def _get_brow_opacity(self):
@@ -346,7 +349,10 @@ def _set_brow_opacity(self, value):
     node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'BrowOpacity' in node.inputs:
         node.inputs['BrowOpacity'].default_value = val
+        renderer.sync_eye_layer_sleep(scene)
         _tag_compositor(scene)
+        if scene is not None and hasattr(scene, 'update_tag'):
+            scene.update_tag()
 
 
 def _get_comp_float(settings, node_name, sock_name, default, lo, hi):
@@ -371,6 +377,22 @@ def _get_rim_brightness(self):
 
 def _set_rim_brightness(self, value):
     _set_comp_float(self, 'Group', 'Brightness', value, 0.0, 10.0)
+
+
+def _get_rim_width(self):
+    return _get_comp_float(self, 'Group', 'Width', 6.0, 0.0, 12.0)
+
+
+def _set_rim_width(self, value):
+    _set_comp_float(self, 'Group', 'Width', value, 0.0, 12.0)
+
+
+def _get_chromatic(self):
+    return _get_comp_float(self, 'ZZZ_ArtGrade', 'Chromatic', 0.0, 0.0, 1.0)
+
+
+def _set_chromatic(self, value):
+    _set_comp_float(self, 'ZZZ_ArtGrade', 'Chromatic', value, 0.0, 1.0)
 
 
 def _get_lut_strength(self):
@@ -636,6 +658,15 @@ def _on_skin_smooth_change(self, context):
             enabled=bool(self.skin_smooth),
             strength=float(self.skin_smooth_strength),
         )
+
+
+def _on_eye_layer_optimize_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if scene is not None:
+        renderer.sync_eye_layer(scene)
+        scene.update_tag()
 
 
 def _on_render_preset_change(self, context):

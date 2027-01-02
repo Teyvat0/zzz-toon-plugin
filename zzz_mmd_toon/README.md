@@ -1,32 +1,38 @@
-# 仿ZZZ渲染 · MMD 0.9.5
+# 仿ZZZ渲染 · MMD 0.9.6
 
-用 Blender 5.3 把 PMX 模型渲染成《绝区零》风格。可以先配好一位角色，再把舞伴加入同一场景。
+用官方 Blender 5.3 把 PMX 模型一键渲染成《绝区零》风格。可以先配好一位角色，再把舞伴加入同一场景（支持 2–3 人同场）。
 
-[中文主页与效果图](https://github.com/Teyvat0/zzz-toon-plugin) · [English](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/docs/README.en.md) · [双人舞与操作演示](https://www.bilibili.com/video/BV1sdC2zYEFf/) · [下载更新](https://github.com/Teyvat0/zzz-toon-plugin/releases/latest)
+[完整中文保姆级教程与效果图](https://github.com/Teyvat0/zzz-toon-plugin) · [快速开始](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/docs/快速开始.md) · [English](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/docs/README.en.md) · [双人舞演示](https://www.bilibili.com/video/BV1sdC2zYEFf/) · [下载更新](https://github.com/Teyvat0/zzz-toon-plugin/releases/latest)
 
 ## 安装与第一张图
 
-1. 使用官方 **Blender 5.3**。安装并启用 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)。升级时先卸载旧版渲染插件。
-2. 在「编辑 → 偏好设置 → 插件 → 从磁盘安装」选择整个 `zzz_mmd_toon_*.zip`，无需解压。启用「仿ZZZ渲染 · MMD」。
-3. 用 MMD Tools 导入 PMX（常用比例 `0.08`），保存一次 `.blend`。在物体模式选中 MMD 根物体或骨架，在 3D 视图按 `N` 打开「仿ZZZ渲染」。
-4. 在「1 角色资源设置」选择对应外观的资源目录，里面应有 `Materials` 和 `Textures`。只有模型和自带贴图时勾选「纯 PMX 免资源」。
-5. 点「2 扫描材质」，处理「材质映射」顶部标红的槽，再点「3 一键配置并渲染」。新工程、预览图、报告和启用的回退点都在原工程旁的 **仿ZZZ渲染输出** 目录。
+1. 使用官方 **Blender 5.3**，安装并启用 [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)。升级本插件前请先卸载旧版并重启。
+2. 从最新发行版的 **Assets** 下载 `zzz_mmd_toon_*.zip`（不要下载 `Source code`，无需解压）。在「编辑 → 偏好设置 → 插件 → 从磁盘安装」选中 ZIP 并启用「仿ZZZ渲染 · MMD」。
+3. 用 MMD Tools 导入 PMX（比例 `0.08`，做物理时勾选 `Physics`），**先保存一次 `.blend`**。物体模式选中 MMD 根物体或骨架，按 `N` 打开「仿ZZZ渲染」。
+4. 在「1 角色资源设置」选择包含 `Materials` 与 `Textures` 的角色外观目录（或点「查找资源子目录」）；仅用模型自带贴图时勾选「纯 PMX 免资源（无需 JSON / 贴图目录）」。
+5. 点「2 扫描材质」，处理「材质映射」顶部标红的槽（用「高亮此材质槽 / 定位」核对，点「使用此 JSON」或「保留原材质」），再点「3 一键配置并渲染」。新工程、预览图、报告与回退点都在原工程旁的 **仿ZZZ渲染输出** 目录。
 
-> **铃和哲需要手动调整材质。** 游戏资源里的装饰件很多，部分槽位无法自动匹配。选中标红的槽，手动选择对应 JSON，或选择「保留 MMD 原材质」。
+> **铃和哲需要手动调整材质。** 游戏资源里装饰件较多，扫描后请检查标红槽，手动选择对应 JSON 或「保留原材质」。
 
-## 和舞伴一起跳
+## 调色、舞台与双人舞
 
-1. 在配好的渲染场景中直接导入第二个 PMX，调好站位。选中新角色的根物体，设置资源并扫描，点击「3 配置并加入当前场景」。
-2. 在「同场角色」点击名字，分别调眼透、刘海发影、面部补光和描边。两人共用相机、舞台、主光和后期。
-3. 分别导入角色 VMD，再按需导入相机 VMD。取消勾选 `Use NLA`。如需 60 fps，在「MMD 舞蹈 60fps」检查动作数，建议先整批倍帧，再构建物理，最后烘焙。已有烘焙时先清理缓存。
-4. 多人用「构建全场角色物理并另存」，单人用 MMD Tools 的 Build。复杂模型可能需要等待数十秒。已验证 2–3 人同场，暂不支持跨角色布料碰撞或直接合并两个已配置工程。
+1. **实时精调与后期**：切到 Rendered 视图打开「外观与眼透微调 → 视口实时合成预览」，按 `F12` 确认最终双层眼透；在「材质调色与外观预设 → 后期分级调色」可一键切换 **「绝区零实机」** 等 7 套风格，并用 `存 A / 用 A / 存 B / 用 B` 与 JSON 导出复用外观。
+2. **舞台与构图**：「舞台与出图」提供 6 套内置舞台（含 15° 无限滚动 **「绝区零动态斜纹」** 与「仿绝区零展示圆台」）、4 种画幅、自动构图/头部景深、5 套灯光氛围与「隔离外部场景」；透明底出视频请选 `PNG 序列帧`，切换相机后点「同步当前相机到描边」。
+3. **加入舞伴**：在配好的渲染场景直接导入第二/三位 PMX 并选中其根物体，扫描后点「3 配置并加入当前场景」。在「同场角色」点名字分别调眼透、发影、面部主光和描边。
+4. **动作、倍帧与物理闭环**：导入角色与相机 VMD（推荐取消 `Use NLA`；若已带 NLA，在「MMD 舞蹈 60fps」直接点「备份并合并 NLA 为标准 Action」）。先「一键 30 → 60fps 倍帧」，再按「清理物理 → 选 `0.8流畅`/`1.5完整` → 极速构建 → 烘焙缓存 / 清缓存」完成物理闭环。
 
-## 检查画面
+## v0.9.6 更新要点
 
-- **发黑或多出一层**　在「材质映射」单独取消异常的 `+` 叠层，例如 `髮+`。普通槽位请核对 JSON 或选择「保留 MMD 原材质」。
-- **预览后期**　切换到 Rendered 视图并打开「视口实时合成预览」，查看 LUT、Bloom 和边缘光。按 `F12` 确认最终双层眼透。
-- **导出展示**　「角色展示与转台」支持全场、当前或所选角色，可输出四视图、八视图和 72 帧转台。
+- **画面与后期升级**：屏幕边缘光支持按分辨率自适应与宽度调节（「屏幕边缘光宽度（全场）」），新增可选「镜头色散」（默认 `0.0` 零糊化，建议 `0.12–0.20`）与 **「绝区零实机」** 风格预设。
+- **渲染与播放提速**：默认免光追轻量渲染、GPU 后期合成与默认开启的 **「眼透层自动提速」**（不损画质降低渲染耗时与显存占用）；眼/眉透归零或点眼透「关闭」时自动休眠眼部视图层（显示「眼透层已自动休眠（渲染提速）」）；「播放时快速预览」同步跳过皮肤细分、实时光栅发影与描边焊接，并新增「视口仅快速发影（F12 光栅）」。
+- **15° 动态滚动背景与舞蹈闭环**：新增 **「绝区零动态斜纹」** 动态舞台（竖屏/方形等比不拉伸、保留辉光），以及 NLA 一键备份合并、特殊舞蹈骨提示与物理清理/极速构建/烘焙/清缓存闭环。
 
-[快速开始](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/docs/快速开始.md) 介绍旧档升级、回退点和常见问题。插件会在启用时检查更新，可在偏好设置关闭。使用 Goo Engine 4.4 请下载 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)。
+## 常见问题
 
-本插件为非官方同人工具，与米哈游无关。请自行准备有权使用的模型和素材。安装包不含角色模型、游戏贴图或解包数据。代码按 [GPL-3.0-or-later](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/LICENSE) 开源，内置 Toon 节点组按 [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader) 开源。纯 PMX 模式内置 3D 几何 JFA 脸部 SDF 烘焙内核的算法思路参考并致谢 [Timeless0720/Anime-Face-SDF-Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker)（GPL-3.0-or-later）。
+- **发黑或多出一层**：在「材质映射」取消异常 `+` 叠层复选框，普通槽核对 JSON 或改「保留原材质」。
+- **背面消失**：把该槽「背面剔除」改为 `关`。
+- **导出展示**：「角色展示与转台」支持交互预览与四视图、八视图、72 帧 360° 转台导出。
+
+插件会在启用时检查更新，可在偏好设置关闭。使用旧版 Goo Engine 4.4 请下载 [v0.6.0](https://github.com/Teyvat0/zzz-toon-plugin/releases/tag/v0.6.0)。
+
+本插件为非官方同人工具，与米哈游无关。请自行准备有权使用的模型和素材。安装包不含角色模型、游戏贴图或解包数据。代码按 [GPL-3.0-or-later](https://github.com/Teyvat0/zzz-toon-plugin/blob/main/LICENSE) 开源，内置卡通着色节点组按 [CC BY 4.0](https://github.com/Teyvat0/zzz-toon-shader) 开源。纯 PMX 模式的 3D 脸部阴影生成思路参考并致谢 [Timeless0720/Anime-Face-SDF-Baker](https://github.com/Timeless0720/Anime-Face-SDF-Baker)（GPL-3.0-or-later）。

@@ -276,7 +276,7 @@ def apply(parts, source_materials, rows, groups, directory, owner, outline_scale
                         scene=bpy.context.scene,
                     )
                     break
-            info = outline_geometry.attach(ob, specs, groups['LightHead'], owner, camera=camera)
+            info = outline_geometry.attach(ob, specs, groups['LightHead'], owner, camera=camera, scene=bpy.context.scene)
             entry = {'object': ob.name, 'per_face_outline': info}
             if smooth_info is not None:
                 entry['skin_smooth'] = smooth_info

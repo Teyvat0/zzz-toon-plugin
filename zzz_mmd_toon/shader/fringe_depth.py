@@ -183,6 +183,29 @@ def _sources(scene, owner=None):
             and obj.type == 'MESH' and obj.get('zzz_owner') == owner)
 
 
+def _should_skip_preview_raster(scene):
+    """视口快影或快速播放期间跳过 CPU 端光栅化，回落到内置快速发影。"""
+    settings = getattr(scene, 'zzz_toon', None)
+    if settings is None:
+        return False
+    return bool(
+        getattr(settings, 'fringe_viewport_fast', False)
+        or (getattr(settings, 'fast_preview', False) and getattr(settings, 'preview_playing', False))
+    )
+
+
+def _deactivate_raster_image(image, key):
+    """首次进入跳过状态时将光栅图清零以熄灭 Fringe Raster Active，避免残影粘脸；后续零开销短路。"""
+    if _last.get(key) == 'skipped':
+        return
+    if getattr(image, 'has_data', False) and len(image.pixels):
+        import numpy as np
+
+        image.pixels.foreach_set(np.zeros(len(image.pixels), dtype=np.float32))
+        image.update()
+    _last[key] = 'skipped'
+
+
 def refresh(scene, depsgraph, *, member=None, preview=False):
     holder = scene if member is None else member.root
     key = scene.as_pointer() if member is None else (scene.as_pointer(), member.char_id)
@@ -234,6 +257,9 @@ def refresh(scene, depsgraph, *, member=None, preview=False):
             or center_obj is None or center_obj.type != 'EMPTY' or center_obj.get('zzz_owner') != owner
             or sun is None or sun.name not in scene.objects):
         raise ValueError('角色光栅刘海图像、头部控制器或主光绑定无法确认')
+    if preview and _should_skip_preview_raster(scene):
+        _deactivate_raster_image(image, key)
+        return
     if depsgraph is None:
         return
     direction = sun.evaluated_get(depsgraph).matrix_world.to_quaternion() @ Vector((0, 0, 1))

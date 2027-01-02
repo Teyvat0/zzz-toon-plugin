@@ -49,5 +49,10 @@ def get_surface_blend_mode(mat):
     return NPR53Backend.get_surface_blend_mode(mat)
 
 
-def configure_eevee(scene, *, fast_mode=False, init_defaults=False):
-    return NPR53Backend.configure_eevee(scene, fast_mode=fast_mode, init_defaults=init_defaults)
+def configure_eevee(scene, *, fast_mode=False, init_defaults=False, enable_raytracing=False):
+    return NPR53Backend.configure_eevee(
+        scene,
+        fast_mode=fast_mode,
+        init_defaults=init_defaults,
+        enable_raytracing=enable_raytracing,
+    )

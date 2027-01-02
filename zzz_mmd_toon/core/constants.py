@@ -25,6 +25,12 @@ LIGHT_DEFAULT_KEY = 'zzz_default_light'
 LIGHT_FACE_KEY = 'zzz_face_light'
 LIGHT_CHANNELS = frozenset({'color.r', 'color.g', 'color.b', 'energy'})
 
+PAUSED_EYE_PROP = 'zzz_paused_eye_layer'
+EYE_SLEEP_EPSILON = 1e-4
+MANAGED_EYE_SAMPLES_PROP = 'zzz_managed_eye_samples'
+EYE_AUTO_EXCLUDED_PROP = 'zzz_eye_auto_excluded'
+EYE_LAYER_MAX_SAMPLES = 16
+
 # 参考 FBX 空间投射写入的自定义网格属性名（由 mmd/fbx_transfer 写入、shader/outline_geometry 条件读取）
 FBX_SMOOTH_NORMAL_LOCAL_ATTR = 'ZZZ_OutlineSmoothLocal'
 FBX_OUTLINE_WIDTH_MASK_ATTR = 'ZZZ_OutlineWidthMask'

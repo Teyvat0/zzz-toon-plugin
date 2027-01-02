@@ -10,7 +10,7 @@ try:
 except ImportError:
     np = None
 
-from .constants import MESH_GUARD_SCHEMA
+from .constants import EYE_SLEEP_EPSILON, MESH_GUARD_SCHEMA, PAUSED_EYE_PROP
 from .hashing import artifact, digest, file_hash
 from .queries import (
     current_face_light,
@@ -49,7 +49,7 @@ _MESH_SELECTION_ATTRIBUTES = {
     '.select_poly': ('BOOLEAN', 'FACE'), '.hide_vert': ('BOOLEAN', 'POINT'),
     '.hide_edge': ('BOOLEAN', 'EDGE'), '.hide_poly': ('BOOLEAN', 'FACE'),
 }  # Mesh/UV editor selection and hide UI, not shader/object hide_render.
-# Every generic Mesh attribute type exposed by the authoritative Goo 4.4.3 RNA.
+# Every generic Mesh attribute type exposed by Blender 4.4+/5.x RNA.
 # Unknown types/domains fail closed instead of falling back to repr/rounded JSON.
 _ATTRIBUTE_STORAGE = {
     'FLOAT': ('value', '<f'), 'INT': ('value', '<i'),
@@ -710,6 +710,61 @@ def shader_state_matches(parts, expected):
     return shader_state(parts, normalize_scene=False) == expected
 
 
+def _outgoing_links(comp_tree, node):
+    links = getattr(comp_tree, 'links', None)
+    if links is not None:
+        return [lk for lk in links if lk.from_node == node]
+    out = []
+    for socket in getattr(node, 'outputs', ()):
+        out.extend(getattr(socket, 'links', ()))
+    return out
+
+
+def is_managed_sleeping_eye_layer(scene, comp_tree, layer):
+    """判定眼部视图层是否处于插件受管的安全休眠态（仅在此态允许 layer.use=False）。"""
+    if layer is None or layer.use or not bool(layer.get(PAUSED_EYE_PROP)) or not bool(layer.use_pass_z):
+        return False
+    if comp_tree is None or comp_tree.get('zzz_role') != 'ZZZ_Compositor':
+        return False
+    if getattr(getattr(getattr(scene, 'render', None), 'image_settings', None), 'file_format', '') == 'OPEN_EXR_MULTILAYER':
+        return False
+    matched = [
+        n for n in comp_tree.nodes
+        if n.type == 'R_LAYERS' and n.scene == scene and n.layer == layer.name
+    ]
+    if len(matched) != 1:
+        return False
+    out_links = _outgoing_links(comp_tree, matched[0])
+    if not out_links:
+        return False
+    target_names = set()
+    target_node = None
+    for lk in out_links:
+        to_node = getattr(lk, 'to_node', None)
+        if to_node is None or getattr(to_node, 'type', None) != 'GROUP':
+            return False
+        if not (to_node.name == 'ZZZ_EyeThrough' or to_node.name.startswith('ZZZ_EyeThrough_')):
+            return False
+        target_names.add(to_node.name)
+        target_node = to_node
+    if len(target_names) != 1 or target_node is None:
+        return False
+    inputs = getattr(target_node, 'inputs', None)
+    if inputs is None:
+        return False
+    for socket_name in ('EyeOpacity', 'BrowOpacity'):
+        sock = inputs.get(socket_name)
+        if sock is None or getattr(sock, 'is_linked', False):
+            return False
+        try:
+            value = float(sock.default_value)
+        except (TypeError, ValueError, AttributeError):
+            return False
+        if not math.isfinite(value) or value > EYE_SLEEP_EPSILON:
+            return False
+    return True
+
+
 def _check_render_compositor(scene, compositor):
     comp_tree = scene_compositor_tree(scene)
     if not scene.render.use_compositing or comp_tree is None:
@@ -719,8 +774,14 @@ def _check_render_compositor(scene, compositor):
                     if layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))
     for name in required:
         layer = scene.view_layers.get(name)
-        if layer is None or not layer.use or not layer.use_pass_z:
-            raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
+        if name == 'ViewLayer':
+            if layer is None or not layer.use or not layer.use_pass_z:
+                raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
+        else:
+            if layer is None or not layer.use_pass_z:
+                raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
+            if not layer.use and not is_managed_sleeping_eye_layer(scene, comp_tree, layer):
+                raise RuntimeError('必需渲染层或深度通道被关闭: ' + name)
     if compositor and digest(graph_state(comp_tree)) != compositor:
         raise RuntimeError('已配置的双层合成链路被修改；请回退后重新配置')
     rlayers = [n for n in comp_tree.nodes if n.type == 'R_LAYERS']

@@ -310,12 +310,15 @@ class ShaderBackendTests(unittest.TestCase):
         self.assertEqual(shader_backend.get_surface_blend_mode(mat_5x), 'BLENDED')
 
     def test_configure_eevee_handles_5x_without_legacy_flags(self):
-        scene_53 = types.SimpleNamespace(eevee=types.SimpleNamespace(use_fast_gi=False, use_shadows=False, use_raytracing=False))
+        scene_53 = types.SimpleNamespace(eevee=types.SimpleNamespace(use_fast_gi=True, use_shadows=False, use_raytracing=True))
         shader_backend.configure_eevee(scene_53, init_defaults=True)
-        self.assertTrue(scene_53.eevee.use_fast_gi)
+        self.assertFalse(scene_53.eevee.use_fast_gi)
         self.assertTrue(scene_53.eevee.use_shadows)
+        self.assertFalse(scene_53.eevee.use_raytracing)
+        shader_backend.configure_eevee(scene_53, init_defaults=True, enable_raytracing=True)
+        self.assertTrue(scene_53.eevee.use_fast_gi)
         self.assertTrue(scene_53.eevee.use_raytracing)
-        shader_backend.configure_eevee(scene_53, fast_mode=True)
+        shader_backend.configure_eevee(scene_53, fast_mode=True, enable_raytracing=True)
         self.assertFalse(scene_53.eevee.use_fast_gi)
         self.assertFalse(scene_53.eevee.use_raytracing)
 

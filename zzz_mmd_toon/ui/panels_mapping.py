@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import bpy
-from ..core.constants import is_additive_overlay
+from ..core.constants import PAUSED_EYE_PROP, is_additive_overlay
 from ..mmd import game_bridge, mmd_adapter
 from ..scene import compositor_post, lighting
 from . import live_tune, slot_highlight, ui_text
@@ -203,12 +203,20 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         box.label(text='前刘海眼透与边缘光', icon='HIDE_OFF')
         box.prop(settings, 'eye_opacity', text='眼睛透刘海', slider=True)
         box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
+        if configured:
+            box.prop(settings, 'eye_layer_optimize')
+        if any((layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))
+               and not layer.use and bool(layer.get(PAUSED_EYE_PROP))
+               for layer in getattr(scene, 'view_layers', ())):
+            box.label(text='眼透层已自动休眠（渲染提速）', icon='CHECKMARK')
         if configured and light_tree.get('zzz_viewport_eye'):
             box.prop(settings, 'viewport_eye_preview')
             if settings.viewport_eye_preview:
                 box.label(text='按头部眼区近似，F12 使用双层眼透')
         if configured and rim is not None and 'Brightness' in rim.inputs:
             box.prop(settings, 'rim_brightness', text='屏幕边缘光强度（全场）', slider=True)
+        if configured and rim is not None and 'Width' in rim.inputs:
+            box.prop(settings, 'rim_width', text='屏幕边缘光宽度（全场）', slider=True)
         if not configured:
             _wrapped(box, context, '配置前可预设眼透；完成配置后此处将实时解锁灯光、描边、3D LUT 与 Bloom（眼透/LUT/Bloom 需 F12 渲染后查看）。', 'INFO', limit=3)
 
@@ -280,11 +288,18 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
             if 'Tint' in bloom.inputs:
                 box.prop(settings, 'bloom_tint', text='光晕色调')
 
+        grade = live_tune._comp_node(scene, 'ZZZ_ArtGrade')
+        if grade is not None and 'Chromatic' in grade.inputs:
+            box = layout.box()
+            box.label(text='镜头后期效果', icon='CAMERA_DATA')
+            box.prop(settings, 'chromatic', text='镜头色散', slider=True)
+
         box = layout.box()
         box.label(text='近景皮肤轮廓平滑', icon='MOD_SUBSURF')
         box.prop(settings, 'fast_preview')
         if settings.fast_preview:
-            box.label(text='播放时跳过视口皮肤细分，保留描边')
+            box.label(text='播放时跳过皮肤细分、光栅发影与描边焊接（F12 仍全精度）')
+        box.prop(settings, 'fringe_viewport_fast')
         box.prop(settings, 'skin_smooth', text='启用皮肤剪影平滑（特写推荐）')
         if settings.skin_smooth:
             box.prop(settings, 'skin_smooth_strength', text='平滑强度', slider=True)

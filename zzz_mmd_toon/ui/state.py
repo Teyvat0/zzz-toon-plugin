@@ -277,12 +277,24 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     rim_brightness: FloatProperty(name='屏幕边缘光强度', min=0.0, max=10.0, soft_max=3.0, default=1.0,
                                   get=live_tune._get_rim_brightness, set=live_tune._set_rim_brightness,
                                   description='屏幕空间深度边缘光亮度：沿受光一侧轮廓勾勒亮边，0=关闭，1.0=默认，逆光/夜景可调高至 1.5~2.0（F12 渲染后调节实时刷新）')
+    rim_width: FloatProperty(name='屏幕边缘光宽度', min=0.0, max=12.0, default=6.0,
+                             get=live_tune._get_rim_width, set=live_tune._set_rim_width,
+                             description='屏幕空间深度边缘光宽度：按输出高度自动归一化，0=关闭，6.0=默认，12.0=最宽（F12 渲染后调节实时刷新）')
+    chromatic: FloatProperty(name='镜头色散', min=0.0, max=1.0, default=0.0, subtype='FACTOR',
+                             get=live_tune._get_chromatic, set=live_tune._set_chromatic,
+                             description='镜头径向色散强度：0=完全关闭零糊化；切换「绝区零实机 / 角色展示」或手动调节启用')
     eye_opacity: FloatProperty(name='眼睛透刘海', min=0.0, max=1.0, default=0.30, subtype='FACTOR',
                                get=live_tune._get_eye_opacity, set=live_tune._set_eye_opacity,
                                description='前刘海区域眼睛（虹膜/高光）的透出程度；0=不透，1=全透；默认 0.30；需 F12 渲染后查看')
     brow_opacity: FloatProperty(name='眉毛透刘海', min=0.0, max=1.0, default=0.20, subtype='FACTOR',
                                 get=live_tune._get_brow_opacity, set=live_tune._set_brow_opacity,
                                 description='前刘海区域眉毛/睫毛线条的透出程度；0=不透，1=全透；默认 0.20；需 F12 渲染后查看')
+    eye_layer_optimize: BoolProperty(
+        name='眼透层自动提速',
+        default=True,
+        update=live_tune._on_eye_layer_optimize_change,
+        description='在眼透视图层自动排除外部场景/物理集合并将眼层采样封顶在 16（肉眼零差异，带房间场景大幅提速）',
+    )
     show_unproven_overlays: BoolProperty(name='显示未证明的加法叠层', default=True,
         update=_toggle_unproven_overlays,
         description='名字以 + 结尾、但无法证明是重复绘制的层。默认渲染（画错可关掉）；取消勾选可一次性隐藏，避免出现黑块')
@@ -324,7 +336,14 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
     rows: CollectionProperty(type=ZZZ_MappingRow)
     row_index: IntProperty(default=0, update=slot_highlight.redraw_on_row_change)
     viewport_eye_preview: BoolProperty(name='视口近似眼透', default=False, update=viewport_preview.refresh_settings)
-    fast_preview: BoolProperty(name='播放时快速预览', default=False, update=viewport_preview.refresh_settings)
+    fast_preview: BoolProperty(
+        name='播放时快速预览', default=False, update=viewport_preview.refresh_settings,
+        description='播放时跳过视口皮肤细分、CPU 光栅发影与描边焊接，静止帧与 F12 渲染保持完整画质',
+    )
+    fringe_viewport_fast: BoolProperty(
+        name='视口仅快速发影（F12 光栅）', default=False, update=viewport_preview.refresh_fringe_mode,
+        description='开启后视口跳过 CPU 光栅发影以提升交互帧率，F12 渲染仍使用完整光栅发影',
+    )
     preview_playing: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     choice: EnumProperty(name='候选JSON', items=_choice_items)
     scan_directory: StringProperty()

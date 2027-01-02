@@ -485,15 +485,21 @@ def build_pmx_metal_mask_image(meshes, mat, owner, *, relaxed: bool = False, mas
         if mask is None:
             return None, stats
         sz = int(mask.shape[0])
-        img = bpy.data.images.new(f'ZZZ_PMXMetalMask_{owner[:6]}_{mat.name[:16]}', width=sz, height=sz, alpha=False, float_buffer=False)
+        # 写入后切换色彩空间会让 Blender 重新载入空白像素，同时清掉待打包标记。
+        img = bpy.data.images.new(f'ZZZ_PMXMetalMask_{owner[:6]}_{mat.name[:16]}',
+                                  width=sz, height=sz, alpha=False, float_buffer=False, is_data=True)
+        img.colorspace_settings.name = 'Non-Color'
         rgba = np.empty((sz, sz, 4), dtype=np.float32)
         rgba[..., 0] = mask
         rgba[..., 1] = mask
         rgba[..., 2] = mask
         rgba[..., 3] = 1.0
         img.pixels.foreach_set(rgba.ravel())
-        img.colorspace_settings.name = 'Non-Color'
+        img.update()
         img.pack()
+        if not img.packed_file or not img.packed_file.size:
+            bpy.data.images.remove(img)
+            return None, {'selected_islands': 0, 'reason': 'pack_failed'}
         img['zzz_owned'] = True
         img['zzz_owner'] = owner
         return img, stats

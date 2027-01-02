@@ -15,7 +15,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import compositor_post, renderer, renderer_rim, stage, stage_presets
 from .shader import fringe_depth, hair_shadow, materials, outline_geometry, viewport_preview
 
-VERSION = '0.9.7'
+VERSION = '0.9.7.1'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 
@@ -192,6 +192,13 @@ def _mapping(plan, mapping):
                     row['face_shade_mode'] = override['face_shade_mode']
                 if 'face_sdf_path' in override:
                     row['face_sdf_path'] = str(override['face_sdf_path'] or '').strip()
+                if 'pmx_hair_spec_mode' in override:
+                    hm = str(override['pmx_hair_spec_mode'] or 'AUTO').upper()
+                    if hm not in {'AUTO', 'PROCEDURAL', 'TEXTURE'}:
+                        raise RuntimeError('无效头发高光模式: ' + hm)
+                    row['pmx_hair_spec_mode'] = hm
+                if 'pmx_auto_metal_parts' in override:
+                    row['pmx_auto_metal_parts'] = bool(override['pmx_auto_metal_parts'])
                 for key in ('outline', 'palette', 'cull', 'transparency', 'render_overlay'):
                     if key in override:
                         row[key] = override[key]
@@ -234,6 +241,8 @@ def _mapping(plan, mapping):
             if row.get('face_shade_mode') not in pmx_classify.FACE_SHADE_MODES:
                 row['face_shade_mode'] = 'AUTO'
             row['face_sdf_path'] = str(row.get('face_sdf_path') or '').strip()
+            row.setdefault('pmx_hair_spec_mode', 'AUTO')
+            row.setdefault('pmx_auto_metal_parts', preset in {'cloth', 'leather', 'stocking'})
             if row.get('keep_original'):
                 row.update(backend='MMD_ORIGINAL', stem='', keep_original=True, preserve_source_texture=False)
             else:
@@ -282,6 +291,11 @@ def _mapping_digest(rows):
             d['pmx_preset'] = r.get('pmx_preset')
             d['face_shade_mode'] = r.get('face_shade_mode')
             d['face_sdf_path'] = r.get('face_sdf_path') or ''
+            if (r.get('pmx_hair_spec_mode') or 'AUTO') != 'AUTO':
+                d['pmx_hair_spec_mode'] = str(r['pmx_hair_spec_mode']).upper()
+            default_metal = r.get('pmx_preset') in {'cloth', 'leather', 'stocking'}
+            if 'pmx_auto_metal_parts' in r and bool(r['pmx_auto_metal_parts']) != default_metal:
+                d['pmx_auto_metal_parts'] = bool(r['pmx_auto_metal_parts'])
         elif (r.get('face_sdf_source') or 'AUTO') != 'AUTO':
             d['face_sdf_source'] = r.get('face_sdf_source')
             d['face_sdf_path'] = r.get('face_sdf_path') or ''
@@ -422,6 +436,26 @@ def sync_member_ui(scene, member):
             if skin_state is not None:
                 settings.skin_smooth = bool(skin_state['enabled'])
                 settings.skin_smooth_strength = float(skin_state['strength'])
+        if hasattr(settings, 'eye_through_mode'):
+            from .shader import hair_veil
+            if hair_veil.is_enabled(scene, member.owner):
+                settings.eye_through_mode = 'LIGHTWEIGHT'
+            else:
+                comp = queries.scene_compositor_tree(scene)
+                eye_node = comp.nodes.get(characters.eye_node_name(scene, member.owner)) if comp else None
+                if eye_node is not None:
+                    e_sock = eye_node.inputs.get('EyeOpacity')
+                    b_sock = eye_node.inputs.get('BrowOpacity')
+                    e_val = float(e_sock.default_value) if e_sock is not None and not e_sock.is_linked else 1.0
+                    b_val = float(b_sock.default_value) if b_sock is not None and not b_sock.is_linked else 1.0
+                    settings.eye_through_mode = 'OFF' if (e_val <= 1e-4 and b_val <= 1e-4) else 'HIGH_PRECISION'
+                else:
+                    settings.eye_through_mode = 'HIGH_PRECISION'
+        if hasattr(settings, 'prevent_inter_char_shadow'):
+            from .scene import lighting
+            settings.prevent_inter_char_shadow = bool(
+                lighting.character_shadow_isolation_status(scene).get('enabled', False)
+            )
     finally:
         ui_hooks.set_populating(False)
 

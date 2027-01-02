@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Persistent member references, with a read-only adapter for legacy single-character scenes."""
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 import json
 import re
 from typing import Any
@@ -12,7 +14,7 @@ ACTIVE = 'zzz_active_char_id'
 _ROOT_PREFIX = 'zzz_member_root_'
 _SCHEMA = 1
 _LIMIT = 3
-_RUN_VERSIONS = frozenset({'0.8.29', '0.8.39', '0.8.40', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.4.1', '0.9.4.2', '0.9.5', '0.9.6', '0.9.7'})
+_RUN_VERSIONS = frozenset({'0.8.29', '0.8.39', '0.8.40', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.4.1', '0.9.4.2', '0.9.5', '0.9.6', '0.9.7', '0.9.7.1'})
 SUPPORTED_RUN_VERSIONS = _RUN_VERSIONS
 
 
@@ -46,7 +48,7 @@ class Character:
 _RUN_META_CACHE = {}
 
 
-def _run_meta(holder):
+def run_meta(holder):
     raw = holder.get('zzz_run')
     if not isinstance(raw, str):
         raise ValueError('zzz_run 记录缺失')
@@ -66,12 +68,12 @@ def _run_meta(holder):
 
 def _check_root(scene, root, owner):
     try:
-        if root is None or getattr(root, 'mmd_type', None) != 'ROOT' or scene.objects.get(root.name) != root:
+        if root is None or getattr(root, 'mmd_type', None) != 'ROOT' or scene_object(scene, root.name) != root:
             return '原生 MMD 根缺失或已移出场景'
     except ReferenceError:
         return '原生 MMD 根已被删除或失效'
     try:
-        run_owner, run_version = _run_meta(root)
+        run_owner, run_version = run_meta(root)
     except (ValueError, ReferenceError) as exc:
         return str(exc)
     if run_owner != owner:
@@ -83,8 +85,44 @@ def _check_root(scene, root, owner):
     return ''
 
 
+_PANEL_READ = ContextVar('zzz_panel_read', default=None)
+
+
+def reuse_panel_members(draw):
+    """只在一次 draw 及其同步 RNA getter 内复用角色校验，不影响编辑和算子。"""
+    @wraps(draw)
+    def wrapped(self, context):
+        token = _PANEL_READ.set((context.scene, getattr(context, 'view_layer', None), {}))
+        try:
+            return draw(self, context)
+        finally:
+            _PANEL_READ.reset(token)
+    return wrapped
+
+
+def scene_object(scene, name):
+    """仅绘制时优先使用视图层的名称索引。排除的物体和非绘制查询仍以场景为准。"""
+    read = _PANEL_READ.get()
+    if read is not None and read[0] == scene and read[1] is not None:
+        ob = read[1].objects.get(name)
+        if ob is not None:
+            return ob
+    return scene.objects.get(name)
+
+
 def list_characters(scene):
     """Read persistent references without deriving new IDs or changing the file."""
+    read = _PANEL_READ.get()
+    if read is None:
+        return _read_characters(scene)
+    cache = read[2]
+    key = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
+    if key not in cache:
+        cache[key] = _read_characters(scene)
+    return cache[key]
+
+
+def _read_characters(scene):
     if REGISTRY not in scene:
         owner = scene.get('zzz_owner')
         if not scene.get('zzz_run'):

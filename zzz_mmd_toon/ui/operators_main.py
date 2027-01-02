@@ -471,6 +471,26 @@ class ZZZ_OT_restore(bpy.types.Operator):
 
     def execute(self, context):
         try:
+            scene = getattr(context, 'scene', None)
+            if scene is not None and scene.get('zzz_run') and getattr(getattr(scene, 'zzz_toon', None), 'carry_slot_tweaks', True):
+                try:
+                    from ..mapping import dir_memory
+                    from ..scene import look_profiles
+                    owner = characters.active_owner(scene)
+                    if owner:
+                        fp = ''
+                        for member in characters.list_characters(scene):
+                            if member.owner == owner and not member.error and member.root is not None:
+                                fp = str(member.root.get('zzz_model_fingerprint') or '')
+                                if not fp and member.root.get('zzz_run'):
+                                    fp = str(json.loads(member.root['zzz_run']).get('model_fingerprint') or '')
+                                break
+                        if fp:
+                            tweaks = look_profiles.capture_material_tweaks(scene, owner=owner, only_modified=True)
+                            if tweaks:
+                                dir_memory.remember_slot_tweaks(fp, tweaks)
+                except Exception:
+                    pass
             path = context.scene.zzz_toon.checkpoint_path or context.scene.get('zzz_checkpoint', '')
             transaction.restore(path)
             return {'FINISHED'}

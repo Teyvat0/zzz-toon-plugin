@@ -99,6 +99,40 @@ class TestV097PmxDetectAndMemory(unittest.TestCase):
             self.assertEqual(dir_memory.recall(fp, store_path=store), str(res_dir))
             self.assertEqual(dir_memory.recall('0' * 64, store_path=store), '')
 
+    def test_slot_tweaks_memory_atomic_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / 'slot_tweaks.json'
+            fp = 'a' * 64
+            sample = {'头发': {'core': {'Hair Spec': 0.42}, 'outline': {}}}
+            self.assertFalse(dir_memory.remember_slot_tweaks(fp, {}, store_path=store))
+            self.assertTrue(dir_memory.remember_slot_tweaks(fp, sample, store_path=store))
+            self.assertEqual(dir_memory.recall_slot_tweaks(fp, store_path=store), sample)
+            self.assertEqual(dir_memory.recall_slot_tweaks('b' * 64, store_path=store), {})
+
+    def test_pmx_mapping_forwards_hair_spec_and_auto_metal_options(self):
+        from test_v096_ui_and_version import _ui_import_env
+        import importlib
+        with _ui_import_env():
+            wf_helpers = importlib.import_module('zzz_mmd_toon.workflow_helpers')
+            plan = {
+                'mode': 'PMX_STYLIZED',
+                'material_names': ['头发', '上衣'],
+                'rows': [
+                    {'slot': 0, 'name': '头发', 'role': 'hair', 'pmx_preset': 'hair', 'alpha': 1.0},
+                    {'slot': 1, 'name': '上衣', 'role': 'body', 'pmx_preset': 'cloth', 'alpha': 1.0},
+                ],
+            }
+            overrides = [
+                {'slot': 0, 'pmx_hair_spec_mode': 'TEXTURE'},
+                {'slot': 1, 'pmx_auto_metal_parts': False},
+            ]
+            out = wf_helpers._mapping(plan, overrides)
+            self.assertEqual(out[0]['pmx_hair_spec_mode'], 'TEXTURE')
+            self.assertFalse(out[1]['pmx_auto_metal_parts'])
+            self.assertNotEqual(wf_helpers._mapping_digest(plan['rows']), wf_helpers._mapping_digest(out))
+            with self.assertRaises(RuntimeError):
+                wf_helpers._mapping(plan, [{'slot': 0, 'pmx_hair_spec_mode': 'INVALID'}])
+
 
 if __name__ == '__main__':
     unittest.main()

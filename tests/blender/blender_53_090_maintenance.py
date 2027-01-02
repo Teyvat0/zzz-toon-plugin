@@ -19,7 +19,7 @@ import testenv
 sys.path.append(str(testenv.mmd_parent()))
 import mmd_tools
 import zzz_mmd_toon
-from zzz_mmd_toon import workflow
+from zzz_mmd_toon import workflow, workflow_helpers
 from zzz_mmd_toon.core import queries, validation
 from zzz_mmd_toon.mmd import motion_60fps as motion
 from zzz_mmd_toon.scene import stage, lighting
@@ -93,12 +93,15 @@ def check_output(scene, out):
     with open(image, 'rb') as f:
         assert struct.unpack('>II', f.read(24)[16:24]) == (228, 128)
     assert before == (render.filepath, render.resolution_x, render.resolution_y, render.image_settings.color_depth)
-    with patch.object(workflow, 'bpy') as fake:
+    # _render 在 workflow_helpers 定义，workflow 只重导出函数。
+    with patch.object(workflow_helpers, 'bpy') as fake:
+        fake.context = bpy.context
         fake.ops.render.render.return_value = {'CANCELLED'}
         try:
             workflow._render(scene, out, 3, 128, aspect_ratio='16:9')
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            assert '渲染未完成' in str(exc), exc
+            fake.ops.render.render.assert_called_once_with(write_still=True, scene=scene.name)
         else:
             raise AssertionError('cancelled render claimed success')
     assert before == (render.filepath, render.resolution_x, render.resolution_y, render.image_settings.color_depth)
@@ -134,7 +137,12 @@ def check_fringe(scene):
     foreign['zzz_owner'] = 'OTHER'
     foreign['zzz_dynamic_fringe_depth'] = True
     foreign.pixels[2] = 1.
-    for broken in ('{', '{}', json.dumps({**binding, 'center': 'Missing control'})):
+    # 旧名称失效仍可从 LightHead 节点找回控制器。错误类型的现存对象则必须拒绝。
+    scene[fringe_depth.CONFIG] = json.dumps({**binding, 'center': 'Missing control'})
+    fringe_depth.refresh(scene, deps())
+    assert image.pixels[2] == 1. and foreign.pixels[2] == 1.
+    scene[fringe_depth.CONFIG] = raw
+    for broken in ('{', '{}', json.dumps({**binding, 'center': scene.camera.name})):
         fringe_depth.refresh(scene, deps())
         assert image.pixels[2] == 1.
         scene[fringe_depth.CONFIG] = broken

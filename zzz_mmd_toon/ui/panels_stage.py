@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """舞台/构图/灯光出图预设面板与 60fps 舞蹈倍帧面板。"""
 import bpy
+from ..core import characters, ui_hooks
 from ..mmd import mmd_adapter, motion_60fps
 from ..scene import lighting, stage, stage_presets
 from . import live_tune
@@ -14,6 +15,7 @@ class ZZZ_PT_stage(bpy.types.Panel):
     bl_category = '仿ZZZ渲染'
     bl_parent_id = 'ZZZ_PT_render'
 
+    @characters.reuse_panel_members
     def draw(self, context):
         layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
         configured = lighting.group_for(scene) is not None and bool(scene.get('zzz_owner'))
@@ -73,7 +75,10 @@ class ZZZ_PT_stage(bpy.types.Panel):
             col_sun.prop(settings, 'sun_azimuth', slider=True)
             col_sun.prop(settings, 'sun_elevation', slider=True)
             box.prop(settings, 'prevent_inter_char_shadow')
-            light_info = lighting.inspect_scene_lights(scene)
+            light_info = ui_hooks.panel_summary(
+                context, 'lights', (scene.get('zzz_owner'), len(scene.objects),
+                                    len(getattr(scene, 'view_layers', ())), scene.get('zzz_eye_excluded_cols')),
+                lambda: lighting.inspect_scene_lights(scene))
             box.separator(factor=0.3)
             if light_info['external_total'] > 0 or light_info['eye_external_total'] > 0:
                 if light_info['external_total'] > 0:
@@ -103,6 +108,23 @@ class ZZZ_PT_stage(bpy.types.Panel):
                 _wrapped(warn, context, 'H.264 MP4 不支持 Alpha 透明通道，导出将为黑底；如需透明底请改选「PNG 序列帧」。', 'ERROR', limit=3)
         if configured:
             box.operator('zzz_toon.apply_render_preset', text='应用当前渲染参数到场景', icon='CHECKMARK').preset = ''
+            box.operator('zzz_toon.optimize_render', icon='MODIFIER')
+
+
+def _physics_summary(context, info):
+    scene = context.scene
+    cache = getattr(getattr(scene, 'rigidbody_world', None), 'point_cache', None)
+    signature = (scene.get(characters.REGISTRY), len(scene.objects), info['physics_built'],
+                 info['physics_baked'], getattr(cache, 'frame_start', info['frame_start']),
+                 getattr(cache, 'frame_end', info['frame_end']))
+
+    def read():
+        status = mmd_adapter.inspect_physics_status(scene)
+        if not status['total_rigids']:
+            status['total_rigids'] = sum(1 for ob in scene.objects if getattr(ob, 'mmd_type', '') == 'RIGID_BODY')
+        return status
+
+    return ui_hooks.panel_summary(context, 'physics', signature, read)
 
 
 class ZZZ_PT_motion_60fps(bpy.types.Panel):
@@ -165,10 +187,12 @@ class ZZZ_PT_motion_60fps(bpy.types.Panel):
 
         pbox = layout.box()
         pbox.label(text='极速物理构建（替代 MMD Tools Build）', icon='PHYSICS')
-        pstat = mmd_adapter.inspect_physics_status(context.scene)
-        rb_count = pstat['total_rigids'] or sum(
-            1 for o in context.scene.objects if getattr(o, 'mmd_type', '') == 'RIGID_BODY'
-        )
+        try:
+            pstat = _physics_summary(context, info)
+        except (ValueError, ReferenceError, RuntimeError) as exc:
+            _wrapped(pbox, context, f'物理状态不可用，检查同场角色记录。{exc}', 'ERROR', limit=3)
+            return
+        rb_count = pstat['total_rigids']
         bake_label = '已烘焙(%d–%d)' % (pstat['cache_start'], pstat['cache_end']) if pstat['is_baked'] else '未烘焙'
         pbox.label(
             text='已构建 %d/%d 角色 · 刚体 %d · %s' % (

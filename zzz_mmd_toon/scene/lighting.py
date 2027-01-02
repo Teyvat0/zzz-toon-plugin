@@ -145,10 +145,10 @@ def _obj_ptr(obj):
     return obj.as_pointer() if hasattr(obj, 'as_pointer') else id(obj)
 
 
-def _plugin_light_ptrs(scene):
+def _plugin_light_ptrs(scene, lights=None):
     """收集当前场景内全部插件自有灯光（带标记或被 ZZZ_LightHead* 引用）。"""
     ptrs = set()
-    for ob in getattr(scene, 'objects', ()):
+    for ob in lights if lights is not None else getattr(scene, 'objects', ()):
         if getattr(ob, 'type', None) == 'LIGHT' and (ob.get('zzz_owner') or ob.get('zzz_stage')):
             ptrs.add(_obj_ptr(ob))
     node_groups = getattr(getattr(bpy, 'data', None), 'node_groups', ())
@@ -162,16 +162,15 @@ def _plugin_light_ptrs(scene):
     return ptrs
 
 
+def _is_character_mesh(ob):
+    return (getattr(ob, 'type', None) == 'MESH' and bool(ob.get('zzz_owner'))
+            and not ob.get('zzz_stage') and not ob.get('zzz_collider')
+            and getattr(ob, 'rigid_body', None) is None)
+
+
 def _character_meshes(scene):
     """收集当前场景中属于仿ZZZ角色的渲染网格（排除舞台、碰撞体与刚体）。"""
-    return [
-        ob for ob in getattr(scene, 'objects', ())
-        if getattr(ob, 'type', None) == 'MESH'
-        and bool(ob.get('zzz_owner'))
-        and not ob.get('zzz_stage')
-        and not ob.get('zzz_collider')
-        and getattr(ob, 'rigid_body', None) is None
-    ]
+    return [ob for ob in getattr(scene, 'objects', ()) if _is_character_mesh(ob)]
 
 
 def _external_lights(scene):
@@ -224,7 +223,7 @@ def _iter_collection_objects(col):
         cur = stack.pop()
         if cur is None:
             continue
-        cid = id(cur)
+        cid = _obj_ptr(cur)
         if cid in visited:
             continue
         visited.add(cid)
@@ -267,9 +266,8 @@ def _load_eye_excluded_record(scene):
     return result
 
 
-def _inspect_eye_external_collections(scene):
+def _inspect_eye_external_collections(scene, plugin_ptrs):
     """统计 Eye 视图层中可排除的外部场景集合总数与已全部排除数。"""
-    plugin_ptrs = _plugin_light_ptrs(scene)
     seen_counts = {}
     excluded_counts = {}
     for vl in _eye_view_layers(scene):
@@ -348,17 +346,24 @@ def inspect_scene_lights(scene):
             'eye_external_total': 0,
             'eye_external_excluded': 0,
         }
-    ext = _external_lights(scene)
+    lights = []
+    mesh_count = 0
+    for ob in getattr(scene, 'objects', ()):
+        if getattr(ob, 'type', None) == 'LIGHT':
+            lights.append(ob)
+        elif _is_character_mesh(ob):
+            mesh_count += 1
+    plugin_ptrs = _plugin_light_ptrs(scene, lights)
+    ext = [ob for ob in lights if _obj_ptr(ob) not in plugin_ptrs]
     isolated = sum(
         1 for ob in ext
         if ob.get('zzz_ll_managed') or ob.get('zzz_ll_appended')
     )
-    chars = _character_meshes(scene)
-    eye_total, eye_excluded = _inspect_eye_external_collections(scene)
+    eye_total, eye_excluded = _inspect_eye_external_collections(scene, plugin_ptrs)
     return {
         'external_total': len(ext),
         'isolated': isolated,
-        'character_meshes': len(chars),
+        'character_meshes': mesh_count,
         'eye_external_total': eye_total,
         'eye_external_excluded': eye_excluded,
     }
@@ -513,6 +518,21 @@ def character_shadow_isolation_status(scene):
     }
 
 
+def release_managed_char_shadow_isolation_on_light(light):
+    """切换主光前释放旧主光上的受管角色分离投影 Light Linking 引用。"""
+    if light is None:
+        return
+    ll = getattr(light, 'light_linking', None)
+    if ll is None:
+        return
+    recv = getattr(ll, 'receiver_collection', None)
+    if recv is not None and recv.get(_CHAR_SHADOW_ISO_PROP):
+        ll.receiver_collection = None
+    blk = getattr(ll, 'blocker_collection', None)
+    if blk is not None and blk.get(_CHAR_SHADOW_ISO_PROP):
+        ll.blocker_collection = None
+
+
 def sync_character_shadow_isolation(scene, enabled):
     """利用 Light Linking 实现多人角色间互不投脏影，同时保留角色向舞台/环境的真投影。
 
@@ -581,7 +601,9 @@ def sync_character_shadow_isolation(scene, enabled):
             scene.collection.objects.link(proj)
         proj.data = key.data
         proj.parent = key
-        proj.matrix_parent_inverse = key.matrix_world.inverted() if hasattr(key, 'matrix_world') else proj.matrix_parent_inverse
+        # 单位矩阵让环境投影太阳与父级主光的世界位置和朝向严格重合（M_world = key.matrix_world）。
+        if hasattr(proj, 'matrix_parent_inverse') and hasattr(proj.matrix_parent_inverse, 'identity'):
+            proj.matrix_parent_inverse.identity()
         proj.location = (0.0, 0.0, 0.0)
         proj.rotation_euler = (0.0, 0.0, 0.0)
         proj.hide_select = True

@@ -6,6 +6,7 @@ from bpy.props import PointerProperty
 from .. import workflow
 from ..core import dependencies, ui_hooks, update_check
 from ..core.ui_hooks import _POPULATING
+from ..mapping import pmx_surface_detect
 from ..mmd import motion_60fps
 from ..shader import fringe_depth, viewport_preview
 from ..scene import lighting, preview_studio
@@ -50,6 +51,7 @@ CLASSES = (
     operators_stage.ZZZ_OT_apply_framing,
     operators_stage.ZZZ_OT_apply_light_preset,
     operators_stage.ZZZ_OT_apply_render_preset,
+    operators_stage.ZZZ_OT_optimize_render,
     operators_stage.ZZZ_OT_scale_60fps,
     operators_stage.ZZZ_OT_restore_30fps,
     operators_stage.ZZZ_OT_merge_nla_to_actions,
@@ -96,6 +98,7 @@ def _clear_caches_on_load(_unused=None):
     motion_60fps.clear_inspect_cache()
     lighting.clear_cache()
     appearance.clear_cache()
+    pmx_surface_detect.clear_cache()
     dependencies.invalidate_image_cache()
 
 
@@ -145,6 +148,8 @@ def register():
     _hook(bpy.app.handlers.load_pre, preview_studio.stop_all)
     _hook(bpy.app.handlers.load_pre, fringe_depth.clear)
     _hook(bpy.app.handlers.load_pre, _clear_caches_on_load)
+    _hook(bpy.app.handlers.undo_post, motion_60fps.clear_inspect_cache)
+    _hook(bpy.app.handlers.redo_post, motion_60fps.clear_inspect_cache)
     _hook(bpy.app.handlers.depsgraph_update_post, fringe_depth.update_preview)
     _hook(bpy.app.handlers.depsgraph_update_post, slot_highlight.mark_dirty)
     _hook(bpy.app.handlers.frame_change_post, fringe_depth.update_preview)
@@ -164,6 +169,7 @@ def unregister():
     motion_60fps.clear_inspect_cache()
     lighting.clear_cache()
     appearance.clear_cache()
+    pmx_surface_detect.clear_cache()
     dependencies.invalidate_image_cache()
     slot_highlight.clear()
     _unhook(bpy.app.handlers.load_pre, slot_highlight.clear_on_load)
@@ -171,6 +177,8 @@ def unregister():
     _unhook(bpy.app.handlers.load_pre, preview_studio.stop_all)
     _unhook(bpy.app.handlers.load_pre, fringe_depth.clear)
     _unhook(bpy.app.handlers.load_pre, _clear_caches_on_load)
+    _unhook(bpy.app.handlers.undo_post, motion_60fps.clear_inspect_cache)
+    _unhook(bpy.app.handlers.redo_post, motion_60fps.clear_inspect_cache)
     _unhook(bpy.app.handlers.depsgraph_update_post, fringe_depth.update_preview)
     _unhook(bpy.app.handlers.depsgraph_update_post, slot_highlight.mark_dirty)
     _unhook(bpy.app.handlers.frame_change_post, fringe_depth.update_preview)

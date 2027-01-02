@@ -3,7 +3,7 @@
 from pathlib import Path
 import bpy
 from bpy.props import FloatProperty, StringProperty
-from ..core.ui_hooks import _POPULATING
+from ..core.ui_hooks import _POPULATING, clear_panel_cache
 from ..mmd import mmd_adapter, motion_60fps
 from ..scene import lighting, stage, stage_presets
 from ..shader import outline_geometry
@@ -28,6 +28,7 @@ class ZZZ_OT_apply_stage(bpy.types.Operator):
                 shadow_strength=settings.stage_shadow_strength,
                 floor_collider=settings.floor_collider,
             )
+            clear_panel_cache()
             self.report({'INFO'}, '舞台已更新: ' + res['stage'])
             return {'FINISHED'}
         except Exception as exc:
@@ -57,6 +58,7 @@ class ZZZ_OT_clear_stage(bpy.types.Operator):
                 stage.apply_stage(context, scene, 'NONE', floor_collider=settings.floor_collider)
             else:
                 stage.clear_stage(scene, keep_collider=True)
+            clear_panel_cache()
             self.report({'INFO'}, '已清空舞台预设')
             return {'FINISHED'}
         except Exception as exc:
@@ -121,11 +123,52 @@ class ZZZ_OT_apply_light_preset(bpy.types.Operator):
         settings = context.scene.zzz_toon
         try:
             stage.apply_light_preset(context.scene, settings.light_preset)
+            clear_panel_cache()
             self.report({'INFO'}, '已应用灯光氛围: ' + settings.light_preset)
             return {'FINISHED'}
         except Exception as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
+
+
+class ZZZ_OT_optimize_render(bpy.types.Operator):
+    bl_idname = 'zzz_toon.optimize_render'
+    bl_label = '一键提速 · 眼透层与阴影池'
+    bl_description = ('精简眼透层集合，保留原有采样，2048 MB 阴影池改为 1024 MB。'
+                      '眼眉光照可能略有变化，阴影缺失时请撤销（简单说：一键给老工程精简眼透层并减半阴影显存占用，更快更省显存）')
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        scene = context.scene
+        return bool(scene and scene.get('zzz_owner') and scene.render.engine == 'BLENDER_EEVEE'
+                    and scene.render.image_settings.file_format != 'OPEN_EXR_MULTILAYER'
+                    and not bpy.app.is_job_running('RENDER'))
+
+    def execute(self, context):
+        from ..scene import renderer
+        from ..core.constants import MANAGED_EYE_SAMPLES_PROP
+        scene = context.scene
+        settings = scene.zzz_toon
+        # 旧工程保留跟随主层的采样，已受管的 16 采样不主动抬高。
+        managed = any(layer.get(MANAGED_EYE_SAMPLES_PROP) == layer.samples
+                      for layer in scene.view_layers
+                      if layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))
+        previous = _POPULATING[0]
+        _POPULATING[0] = True
+        try:
+            if not managed:
+                settings.eye_layer_limit_samples = False
+            settings.eye_layer_optimize = True
+        finally:
+            _POPULATING[0] = previous
+        changed = renderer.sync_eye_layer(scene)
+        if scene.eevee.shadow_pool_size == '2048':
+            scene.eevee.shadow_pool_size = '1024'
+        clear_panel_cache()
+        scene.update_tag()
+        self.report({'INFO'}, f'眼透层更新 {changed} 处，阴影池 {scene.eevee.shadow_pool_size} MB')
+        return {'FINISHED'}
 
 
 class ZZZ_OT_apply_render_preset(bpy.types.Operator):
@@ -228,6 +271,7 @@ class ZZZ_OT_isolate_scene_lights(bpy.types.Operator):
     def execute(self, context):
         try:
             res = lighting.isolate_scene_lights(context.scene)
+            clear_panel_cache()
             msg = '已隔离 %d 盏外部灯光（保护 %d 个角色部件）' % (
                 res['isolated'], res['character_meshes'])
             if res.get('eye_excluded'):
@@ -251,6 +295,7 @@ class ZZZ_OT_restore_scene_lights(bpy.types.Operator):
     def execute(self, context):
         try:
             res = lighting.restore_scene_lights(context.scene)
+            clear_panel_cache()
             msg = '已恢复 %d 盏外部灯光关联' % res['restored']
             if res.get('eye_restored'):
                 msg += '，并恢复 %d 个眼透外部集合' % res['eye_restored']

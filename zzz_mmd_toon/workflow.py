@@ -59,7 +59,7 @@ from .workflow_members import (
     upgrade_character_scene,
 )
 
-VERSION = '0.9.7'
+VERSION = '0.9.7.1'
 
 
 def scan(context, resource_dir='', *, mode='GAME_JSON', force=False, use_shared_mapping=True):
@@ -246,6 +246,12 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
         # build a renderer depsgraph before that native cleanup has completed.
         print('ZZZ_STAGE native_separation_before_template', flush=True)
         source_materials=mmd_adapter.original_materials(meshes)
+        try:
+            from .mapping import dir_memory
+            model_fp = dir_memory.model_fingerprint(meshes, plan.get('material_names') or [])
+            root['zzz_model_fingerprint'] = model_fp
+        except Exception:
+            model_fp = ''
         # Native MMD Tools lazily assigns negative material IDs on first Morph
         # use. Do it explicitly via its own API after the full-file checkpoint,
         # so later normal binding is not mistaken for external corruption.
@@ -395,6 +401,7 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
             _progress(context,80,'校验网格/材质/着色未被改动')
             report['gate']=validation.scene_gate(scene,parts,groups,keep,cols,root,arm,eye_layer=eye_layer.name)
             data={'version':VERSION,'mode':mode,'mesh_guard_schema':validation.MESH_GUARD_SCHEMA,'render_policy':game_bridge.RENDER_POLICY,'owner':owner,'output':str(output),'scene':scene.name,'resource_dir':plan['resource_dir'],
+                  'model_fingerprint':model_fp,
                   'resource_hashes':used_hashes,'retained_images':report['retained_images'],'outline_scale':float(outline_scale),'mapping':rows,
                   'skeleton':prep['skeleton'],'mesh':prep['mesh'],'shader':validation.shader_state(parts),
                    'material_targets':material_targets,
@@ -477,17 +484,9 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
             new_member = characters.Character(owner, root, owner, 1)
             characters.commit_members(scene, (*members, new_member), active=owner)
             renderer.sync_eye_layer(scene)
-            if getattr(getattr(scene, 'zzz_toon', None), 'carry_slot_tweaks', True):
-                raw_tweaks = root.get('zzz_saved_slot_tweaks')
-                if raw_tweaks:
-                    try:
-                        from .scene import look_profiles
-                        snap = json.loads(raw_tweaks) if isinstance(raw_tweaks, str) else dict(raw_tweaks)
-                        carried = look_profiles.carry_material_tweaks(scene, snap, owner=owner)
-                        if carried:
-                            report['carried_slot_tweaks'] = carried
-                    except (ValueError, TypeError):
-                        pass
+            if joining and scene.get('zzz_char_shadow_iso'):
+                from .scene import lighting
+                lighting.sync_character_shadow_isolation(scene, True)
             if joining:
                 from .scene import look_profiles
 
@@ -499,6 +498,28 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
                 from .scene import look_profiles
 
                 look_profiles.save(scene, '__auto__', owner=owner)
+            if getattr(getattr(scene, 'zzz_toon', None), 'carry_slot_tweaks', True):
+                snap = None
+                raw_tweaks = root.get('zzz_saved_slot_tweaks')
+                if raw_tweaks:
+                    try:
+                        snap = json.loads(raw_tweaks) if isinstance(raw_tweaks, str) else dict(raw_tweaks)
+                    except (ValueError, TypeError):
+                        snap = None
+                if not snap and model_fp:
+                    try:
+                        from .mapping import dir_memory
+                        snap = dir_memory.recall_slot_tweaks(model_fp) or None
+                    except Exception:
+                        snap = None
+                if snap:
+                    try:
+                        from .scene import look_profiles
+                        carried = look_profiles.carry_material_tweaks(scene, snap, owner=owner)
+                        if carried:
+                            report['carried_slot_tweaks'] = carried
+                    except (ValueError, TypeError):
+                        pass
         report['artifact'] = _save_new(output/'仿ZZZ渲染_通用配置.blend')
         saved = True
         try:

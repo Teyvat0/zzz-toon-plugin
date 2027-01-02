@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import bpy
+from ..core import characters
 from ..core.constants import PAUSED_EYE_PROP, is_additive_overlay
 from ..mmd import game_bridge, mmd_adapter
 from ..scene import compositor_post, lighting
@@ -177,7 +178,7 @@ def _draw_row_diagnostics(box, context, row):
 def _draw_eye_shadow_tint(box, context, row):
     try:
         settings = context.scene.zzz_toon
-        _, _, root, _, meshes = mmd_adapter.selected(context)
+        _, _, root, _, meshes = mmd_adapter.selected(context, for_display=True)
         if settings.scan_root is not None and root != settings.scan_root:
             return
         part = next((ob for ob in meshes if int(ob.get('zzz_source_slot', ob.get('zzz_slot', -1))) == row.slot), None)
@@ -196,6 +197,7 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
     bl_category = '仿ZZZ渲染'
     bl_parent_id = 'ZZZ_PT_render'
 
+    @characters.reuse_panel_members
     def draw(self, context):
         layout, settings, scene = self.layout, context.scene.zzz_toon, context.scene
         layout.use_property_split = True
@@ -214,6 +216,8 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
             box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
         if configured:
             box.prop(settings, 'eye_layer_optimize')
+            if getattr(settings, 'eye_layer_optimize', True):
+                box.prop(settings, 'eye_layer_limit_samples')
         if configured and eye_mode == 'LIGHTWEIGHT':
             box.label(text='轻眼透已启用：眼透层已休眠（视口实时可见）', icon='CHECKMARK')
         elif any((layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))

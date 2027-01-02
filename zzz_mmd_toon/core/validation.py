@@ -10,7 +10,7 @@ try:
 except ImportError:
     np = None
 
-from .constants import EYE_SLEEP_EPSILON, MESH_GUARD_SCHEMA, PAUSED_EYE_PROP
+from .constants import EYE_SLEEP_EPSILON, LIGHT_VEIL_NODE, MESH_GUARD_SCHEMA, PAUSED_EYE_PROP
 from .hashing import artifact, digest, file_hash
 from .queries import (
     current_face_light,
@@ -608,6 +608,83 @@ def _graph_cached(tree, cache, contents, *, normalize_scene=True):
     return hit
 
 
+def _managed_light_veil(mat):
+    """严格白名单识别插件受管的 ZZZ_LightVeil 节点；任一条件不符则 fail-closed 返回 None。"""
+    if mat.get('preview_role') != 'hair':
+        return None
+    tree = getattr(mat, 'node_tree', None)
+    if tree is None:
+        return None
+    veil = tree.nodes.get(LIGHT_VEIL_NODE)
+    if veil is None:
+        return None
+    if getattr(veil, 'type', None) != 'GROUP':
+        return None
+    ng = getattr(veil, 'node_tree', None)
+    if ng is None:
+        return None
+    if (ng.get('zzz_toon_role') != 'ZZZ_LightVeil'
+            or ng.get('zzz_owner') != mat.get('zzz_owner')
+            or str(ng.get('zzz_version')) != '2'):
+        return None
+    strength = veil.inputs.get('Strength')
+    if strength is None or getattr(strength, 'is_linked', False):
+        return None
+    try:
+        sv = float(strength.default_value)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(sv) and 0.0 <= sv <= 1.0):
+        return None
+    sh_in = veil.inputs.get('Shader')
+    sh_out = veil.outputs.get('Shader')
+    if sh_in is None or sh_out is None:
+        return None
+    in_links = list(getattr(sh_in, 'links', ()))
+    out_links = list(getattr(sh_out, 'links', ()))
+    if len(in_links) != 1 or len(out_links) != 1:
+        return None
+    up_link = in_links[0]
+    dn_link = out_links[0]
+    out_node = dn_link.to_node
+    out_sock = dn_link.to_socket
+    if (getattr(out_node, 'type', None) != 'OUTPUT_MATERIAL'
+            or not getattr(out_node, 'is_active_output', True)
+            or getattr(out_sock, 'name', '') != 'Surface'
+            or len(list(getattr(out_sock, 'links', ()))) != 1):
+        return None
+    bc_in = veil.inputs.get('Base Color')
+    if bc_in is not None and getattr(bc_in, 'is_linked', False):
+        bc_links = list(getattr(bc_in, 'links', ()))
+        if len(bc_links) != 1:
+            return None
+        bc_from = bc_links[0].from_node
+        if bc_from is None or getattr(bc_from, 'id_data', tree) != tree:
+            return None
+        bc_name = getattr(bc_from, 'name', '')
+        if bc_name not in {'mmd_shader', 'mmd_base_tex'} and bc_from not in set(tree.nodes):
+            return None
+    raw_prev = mat.get('zzz_veil_prev_state')
+    if not raw_prev:
+        return None
+    try:
+        prev_state = json.loads(raw_prev) if isinstance(raw_prev, str) else dict(raw_prev)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(prev_state, dict):
+        return None
+    if hasattr(mat, 'blend_method'):
+        prev_blend = prev_state.get('blend_method') or prev_state.get('surface_render_method')
+    elif hasattr(mat, 'surface_render_method'):
+        prev_blend = prev_state.get('surface_render_method') or prev_state.get('blend_method')
+    else:
+        prev_blend = 'OPAQUE'
+    if prev_blend is None:
+        return None
+    prev_cull = bool(prev_state.get('use_backface_culling', mat.use_backface_culling))
+    return (veil, up_link.from_node, up_link.from_socket, out_node, out_sock, prev_blend, prev_cull)
+
+
 def shader_state_data(parts, *, normalize_scene=True):
     """Authored renderer contract; native Morph INSTANCE inputs remain live."""
     rows = []
@@ -658,7 +735,9 @@ def shader_state_data(parts, *, normalize_scene=True):
             tint_control = eye_shadow_tint_input(mat)
             if tint_control is not None and not all(math.isfinite(float(x)) and 0. <= float(x) <= 1. for x in tint_control.default_value):
                 raise RuntimeError('目影透射颜色必须是有限的0..1 RGB(A): ' + mat.name)
-            nodes = sorted((n for n in mat.node_tree.nodes if n.name.startswith('ZZZ_')), key=lambda n: n.name)
+            veil_info = _managed_light_veil(mat)
+            veil_node = veil_info[0] if veil_info is not None else None
+            nodes = sorted((n for n in mat.node_tree.nodes if n.name.startswith('ZZZ_') and n != veil_node), key=lambda n: n.name)
             mat_sidxs = _socket_index_map(mat.node_tree)
             authored = []
             for n in nodes:
@@ -683,10 +762,25 @@ def shader_state_data(parts, *, normalize_scene=True):
                          'vector_type','mute','domain','transform_space','is_active_output','attribute_name') if hasattr(n,p)}
                 authored.append((n.name, n.bl_idname, props, defaults,
                                  _graph_cached(n.node_tree, graph_cache, graph_contents, normalize_scene=normalize_scene) if getattr(n,'node_tree',None) else None))
-            rows.append((slot, mat.name, 'live_morph_wrapper', surface_blend_mode(mat), mat.use_backface_culling,
-                         authored, sorted((l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
-                                           l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
-                                          for l in mat.node_tree.links if l.from_node in nodes or l.to_node in nodes)))
+            node_set = set(nodes)
+            link_rows = [
+                (l.from_node.name, _fast_socket_key(l.from_socket, mat_sidxs),
+                 l.to_node.name, _fast_socket_key(l.to_socket, mat_sidxs))
+                for l in mat.node_tree.links
+                if (l.from_node in node_set or l.to_node in node_set)
+                and l.from_node != veil_node and l.to_node != veil_node
+            ]
+            if veil_info is not None:
+                _, up_node, up_sock, out_node, out_sock, eff_blend, eff_cull = veil_info
+                if up_node in node_set or out_node in node_set:
+                    link_rows.append((
+                        up_node.name, _fast_socket_key(up_sock, mat_sidxs),
+                        out_node.name, _fast_socket_key(out_sock, mat_sidxs),
+                    ))
+            else:
+                eff_blend, eff_cull = surface_blend_mode(mat), mat.use_backface_culling
+            rows.append((slot, mat.name, 'live_morph_wrapper', eff_blend, eff_cull,
+                         authored, sorted(link_rows)))
         for mod in ob.modifiers:
             if mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner'):
                 mod_editable = editable_inputs_spec(mod.node_group)

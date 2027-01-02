@@ -302,6 +302,16 @@ def _attach_veil_to_material(mat, veil_tree, strength):
         bc_sock = core.inputs['Base Color']
         if bc_sock.is_linked and bc_sock.id_data == tree:
             tree.links.new(bc_sock.links[0].from_socket, node.inputs['Base Color'])
+        elif bc_sock.id_data != tree:
+            # game_bridge 合并材质：核心位于 ZZZ_GameEnhancement 内部，从外层原生节点取发色
+            native = tree.nodes.get('mmd_shader')
+            base_tex = tree.nodes.get('mmd_base_tex')
+            if native is not None and 'ZZZ_BaseColor' in getattr(native, 'outputs', ()):
+                tree.links.new(native.outputs['ZZZ_BaseColor'], node.inputs['Base Color'])
+            elif base_tex is not None and 'Color' in getattr(base_tex, 'outputs', ()):
+                tree.links.new(base_tex.outputs['Color'], node.inputs['Base Color'])
+            elif not bc_sock.is_linked:
+                node.inputs['Base Color'].default_value = tuple(bc_sock.default_value)
         elif not bc_sock.is_linked:
             node.inputs['Base Color'].default_value = tuple(bc_sock.default_value)
     tree.links.remove(orig_link)

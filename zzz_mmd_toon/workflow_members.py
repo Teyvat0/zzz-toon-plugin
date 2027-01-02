@@ -124,6 +124,9 @@ def remove_character(context, char_id, output_dir=''):
         active = scene.get(characters.ACTIVE)
         characters.commit_members(scene, others, active=active if active != char_id else None)
         renderer.sync_eye_layer(scene)
+        if scene.get('zzz_char_shadow_iso'):
+            from .scene import lighting
+            lighting.sync_character_shadow_isolation(scene, True)
         new_active_id = scene.get(characters.ACTIVE)
         new_active = characters.resolve_character(scene, new_active_id) if new_active_id else others[0]
         render_layer = scene.view_layers.get('ViewLayer')
@@ -228,6 +231,9 @@ def rejoin_character(context, scene, root, output_dir=''):
             characters.commit_members(scene, (*current, new_member), active=new_member.char_id)
             committed = True
             renderer.sync_eye_layer(scene)
+            if scene.get('zzz_char_shadow_iso'):
+                from .scene import lighting
+                lighting.sync_character_shadow_isolation(scene, True)
             del root['zzz_member_detached_from']
             _set_checkpoint(context, root, cp['path'], scene=scene)
             sync_member_ui(scene, new_member)

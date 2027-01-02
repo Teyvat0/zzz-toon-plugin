@@ -199,18 +199,19 @@ def _ui_import_env():
 
 
 class TestV096VersionConsistency(unittest.TestCase):
-    def test_all_version_sources_unified_to_096(self):
+    def test_all_version_sources_match_runtime(self):
         init_tree = ast.parse((ROOT / 'zzz_mmd_toon' / '__init__.py').read_text(encoding='utf-8'))
         bl_info = next(
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 9, 7))
+        from build_release import manifest_version
+        expected = '.'.join(map(str, bl_info['version']))
 
         manifest = (ROOT / 'zzz_mmd_toon' / 'blender_manifest.toml').read_text(encoding='utf-8')
         m = re.search(r'^version\s*=\s*"([^"]+)"', manifest, flags=re.MULTILINE)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), '0.9.7')
+        self.assertEqual(m.group(1), manifest_version(bl_info['version']))
 
         for rel in ('zzz_mmd_toon/workflow.py', 'zzz_mmd_toon/workflow_helpers.py'):
             tree = ast.parse((ROOT / rel).read_text(encoding='utf-8'))
@@ -218,17 +219,20 @@ class TestV096VersionConsistency(unittest.TestCase):
                 ast.literal_eval(n.value) for n in tree.body
                 if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
             )
-            self.assertEqual(ver, '0.9.7', msg=rel)
+            self.assertEqual(ver, expected, msg=rel)
 
         from zzz_mmd_toon.core import characters
+        self.assertIn(expected, characters.SUPPORTED_RUN_VERSIONS)
         self.assertIn('0.9.7', characters._RUN_VERSIONS)
         self.assertIn('0.9.6', characters._RUN_VERSIONS)
         self.assertIn('0.9.6', characters.SUPPORTED_RUN_VERSIONS)
         self.assertIn('0.9.5', characters._RUN_VERSIONS)
 
-        self.assertIn('0.9.7', (ROOT / 'zzz_mmd_toon' / 'README.md').read_text(encoding='utf-8'))
-        self.assertIn('**0.9.7**', (ROOT / 'README.md').read_text(encoding='utf-8'))
-        self.assertIn('v0.9.7', (ROOT / 'docs' / 'README.en.md').read_text(encoding='utf-8'))
+        self.assertIn(expected, (ROOT / 'zzz_mmd_toon' / 'README.md').read_text(encoding='utf-8').splitlines()[0])
+        self.assertIn(f'**{expected}**', (ROOT / 'README.md').read_text(encoding='utf-8'))
+        self.assertIn(f'v{expected}　', (ROOT / 'docs' / 'README.en.md').read_text(encoding='utf-8'))
+        self.assertIn(f'v{expected} 快速开始', (ROOT / 'docs' / '快速开始.md').read_text(encoding='utf-8'))
+        self.assertTrue((ROOT / 'docs' / 'CONTRACT.md').read_text(encoding='utf-8').startswith(f'# v{expected} '))
         self.assertIn('v0.9.6', (ROOT / 'docs' / 'ROADMAP.md').read_text(encoding='utf-8'))
 
 

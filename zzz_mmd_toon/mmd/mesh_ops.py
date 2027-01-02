@@ -5,6 +5,20 @@ import sys
 import bpy
 
 
+def indexed_children():
+    """一次性建立父子索引。Object.children 每次都会遍历整个文件，不能在递归中读取。"""
+    objects = getattr(getattr(bpy, 'data', None), 'objects', None)
+    if not objects:
+        return None
+    by_parent = {}
+    for obj in objects:
+        parent = obj.parent
+        if parent is not None:
+            by_parent.setdefault(parent.as_pointer(), []).append(obj)
+    # 只在本次查询内使用，禁止跨撤销或文件加载持有 RNA 引用。
+    return lambda obj: by_parent.get(obj.as_pointer(), ())
+
+
 def native():
     names = [n for n in sys.modules if n == 'mmd_tools' or n.endswith('.mmd_tools')]
     names += [n for n in bpy.context.preferences.addons.keys() if n == 'mmd_tools' or n.endswith('.mmd_tools')]

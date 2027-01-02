@@ -4,7 +4,7 @@ import logging
 import bpy
 from ..core import characters
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
-from ..core.ui_hooks import _POPULATING
+from ..core.ui_hooks import _POPULATING, clear_panel_cache
 from ..scene import compositor_post, lighting, renderer, stage, stage_presets
 from ..shader import hair_veil, skin_smooth_gn
 from . import ui_text
@@ -26,6 +26,7 @@ def _set_main_light(self, context):
             light = self.main_light
             if light is not None and scene.objects.get(light.name) != light:
                 raise ValueError('主光必须属于当前场景')
+            prev_light = lighting.current(gn, gn.get(lighting.DEFAULT_KEY))
             if scene.get(characters.REGISTRY):
                 resolved = [lighting.group_for(scene, member.owner) for member in characters.list_characters(scene)
                             if not member.error]
@@ -35,6 +36,11 @@ def _set_main_light(self, context):
                     lighting.set_main_light(group, light if light is not None else gn.get(lighting.DEFAULT_KEY))
             else:
                 lighting.set_main_light(gn, light)
+            if scene.get('zzz_char_shadow_iso'):
+                new_light = lighting.current(gn, gn.get(lighting.DEFAULT_KEY))
+                if prev_light != new_light:
+                    lighting.release_managed_char_shadow_isolation_on_light(prev_light)
+                lighting.sync_character_shadow_isolation(scene, True)
     except Exception as exc:
         self.status, self.status_kind = '切换主光失败：%s' % exc, 'warn'
         if gn is not None:
@@ -152,7 +158,7 @@ def _first_outline_scale_socket(scene, owner=None):
     cached = _OUTLINE_FIRST_CACHE.get(cache_key)
     if cached is not None:
         obj_name, mod_name, ident = cached
-        ob = scene.objects.get(obj_name)
+        ob = characters.scene_object(scene, obj_name)
         if ob is not None and ob.type == 'MESH' and ob.get('zzz_owner') == owner:
             mod = ob.modifiers.get(mod_name)
             if mod is not None and mod.type == 'NODES' and mod.node_group and mod.node_group.get('zzz_owner') == owner:
@@ -675,6 +681,7 @@ def _on_eye_layer_optimize_change(self, context):
     scene = _owner_scene(self)
     if scene is not None:
         renderer.sync_eye_layer(scene)
+        clear_panel_cache()
         scene.update_tag()
 
 
@@ -688,6 +695,7 @@ def _on_char_shadow_iso_change(self, context):
     if res.get('status') == 'skipped_custom_ll':
         self.status = '主光已配置自定义灯光链接，已跳过自动隔离以保护你的原设置。'
         self.status_kind = 'warn'
+    clear_panel_cache()
     scene.update_tag()
 
 

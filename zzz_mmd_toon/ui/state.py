@@ -319,7 +319,13 @@ class ZZZ_Settings(bpy.types.PropertyGroup):
         name='眼透层自动提速',
         default=True,
         update=live_tune._on_eye_layer_optimize_change,
-        description='在眼透视图层自动排除外部场景/物理集合并将眼层采样封顶在 16（简单说：肉眼无差别，带房间场景出图更快）',
+        description='在眼透视图层自动排除无关的外部场景集合，主层保留场景；外部光照或遮挡可能微调眼眉效果（简单说：让透明眼层少算背景房间，显著加快渲染）',
+    )
+    eye_layer_limit_samples: BoolProperty(
+        name='眼透层采样上限 16',
+        default=True,
+        update=live_tune._on_eye_layer_optimize_change,
+        description='仅限制自动管理的眼透层采样上限为 16；关闭后跟随主层采样，保留手动指定的采样值（简单说：透明眼层不用拉满采样，画质几乎不变但出图更快）',
     )
     prevent_inter_char_shadow: BoolProperty(
         name='多人角色不互投阴影',

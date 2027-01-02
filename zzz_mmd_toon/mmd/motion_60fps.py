@@ -13,6 +13,7 @@ import bpy
 from ..core import ui_hooks
 from ..core.queries import action_fcurve_groups, action_fcurves
 from ..core.hashing import digest
+from .mesh_ops import indexed_children
 
 SCALED_FLAG = 'zzz_scaled_60fps'
 PIVOT_PROP = 'zzz_scale_pivot'
@@ -26,8 +27,9 @@ _INSPECT_CACHE = {}
 _INSPECT_TTL = 0.5
 
 
-def clear_inspect_cache():
+def clear_inspect_cache(_unused=None):
     _INSPECT_CACHE.clear()
+    ui_hooks.clear_panel_cache()
 
 
 def estimate_scaled_frame_end(frame_start, frame_end, factor):
@@ -118,26 +120,27 @@ def _root_owner(root):
     return None
 
 
-def _iter_descendants(obj, *, skip_physics_helpers=False):
-    stack = list(getattr(obj, 'children', ()))
+def _iter_descendants(obj, children, *, skip_physics_helpers=False):
+    stack = list(children(obj))
     seen = set()
     while stack:
         cur = stack.pop()
         if skip_physics_helpers and getattr(cur, 'mmd_type', None) in _PHYSICS_HELPER_TYPES:
             continue
-        ptr = id(cur)
+        ptr = _id_key(cur)
         if ptr in seen:
             continue
         seen.add(ptr)
         yield cur
-        stack.extend(getattr(cur, 'children', ()))
+        stack.extend(children(cur))
 
 
-def _find_character_objects(scene, root):
+def _find_character_objects(scene, root, children=None):
     if root is not None:
         rig_owner = _root_owner(root)
-        descendants = list(_iter_descendants(root, skip_physics_helpers=True))
-        arms = [c for c in root.children if c.type == 'ARMATURE']
+        children = children or indexed_children() or (lambda ob: getattr(ob, 'children', ()))
+        descendants = list(_iter_descendants(root, children, skip_physics_helpers=True))
+        arms = [c for c in children(root) if c.type == 'ARMATURE']
         arm_ptrs = {c.as_pointer() if hasattr(c, 'as_pointer') else id(c) for c in arms}
         for c in descendants:
             if c.type == 'ARMATURE':
@@ -173,7 +176,7 @@ def _find_character_objects(scene, root):
     return arms, meshes
 
 
-def collect_mmd_actions(scene, root=None, *, include_camera=False):
+def collect_mmd_actions(scene, root=None, *, include_camera=False, parts=None):
     """Collect deduplicated actions for armature, mesh ShapeKeys, root/materials, and optional camera."""
     actions = {}
 
@@ -191,7 +194,7 @@ def collect_mmd_actions(scene, root=None, *, include_camera=False):
                 row['holders'].append(holder)
             row['owners'].extend(owners)
 
-    arms, meshes = _find_character_objects(scene, root)
+    arms, meshes = parts if parts is not None else _find_character_objects(scene, root)
     collect(root, 'root')
     for arm in arms:
         collect(arm, 'armature')
@@ -209,11 +212,10 @@ def collect_mmd_actions(scene, root=None, *, include_camera=False):
         if scene.camera is not None:
             cameras.append(scene.camera)
         for ob in scene.objects:
-            if any(_id_key(ob) == _id_key(cam) for cam in cameras):
-                continue
             if getattr(ob, 'mmd_type', None) == 'CAMERA' or (
                     ob.type == 'CAMERA' and ob.parent is not None and getattr(ob.parent, 'mmd_type', None) == 'CAMERA'):
-                cameras.append(ob)
+                if scene.camera is None or _id_key(ob) != _id_key(scene.camera):
+                    cameras.append(ob)
         stack = list(cameras)
         seen = set()
         while stack:
@@ -250,11 +252,13 @@ def _scene_roots(scene):
     return [obj for obj in scene.objects if getattr(obj, 'mmd_type', None) == 'ROOT']
 
 
-def _scene_actions(scene, include_camera, *, source=None):
+def _scene_actions(scene, include_camera, *, source=None, roles=None):
     actions = {}
     for scan_scene in (scene,) if source is None else (scene, source):
-        for index, root in enumerate(_scene_roots(scan_scene) or [None]):
-            for row in collect_mmd_actions(scan_scene, root, include_camera=include_camera and index == 0):
+        targets = roles if roles is not None and scan_scene is scene else [
+            (root, None) for root in _scene_roots(scan_scene) or [None]]
+        for index, (root, parts) in enumerate(targets):
+            for row in collect_mmd_actions(scan_scene, root, parts=parts, include_camera=include_camera and index == 0):
                 key = row['action'].as_pointer()
                 if key not in actions:
                     actions[key] = row
@@ -780,6 +784,10 @@ def inspect_special_dance_tracks(scene, roots=None):
     """只读诊断动作 FCurve 引用的特殊舞蹈骨骼缺失或上半身1/2 叠加风险。"""
     if roots is None:
         roots = _scene_roots(scene) or [None]
+    return _special_track_warnings(_find_character_objects(scene, root)[0] for root in roots)
+
+
+def _special_track_warnings(arm_groups):
     warnings = []
     seen = set()
 
@@ -788,8 +796,7 @@ def inspect_special_dance_tracks(scene, roots=None):
             seen.add(msg)
             warnings.append(msg)
 
-    for root in roots:
-        arms, _ = _find_character_objects(scene, root)
+    for arms in arm_groups:
         for arm in arms:
             arm_name = getattr(arm, 'name', 'Armature')
             pose_bones = getattr(getattr(arm, 'pose', None), 'bones', None) or ()
@@ -1086,11 +1093,14 @@ def inspect_motion_status(context, *, include_camera=True):
     )
     now = time.monotonic()
     cached = _INSPECT_CACHE.get(scene_ptr)
-    if cached is not None and cached[0] == sig and (now - cached[1]) < _INSPECT_TTL:
+    playing = getattr(getattr(context, 'screen', None), 'is_animation_playing', False)
+    if cached is not None and cached[0] == sig and (playing or now - cached[1] < _INSPECT_TTL):
         return dict(cached[2])
 
     roots = _scene_roots(scene)
-    items = _scene_actions(scene, include_camera)
+    children = indexed_children() if roots else None
+    roles = [(root, _find_character_objects(scene, root, children)) for root in roots or [None]]
+    items = _scene_actions(scene, include_camera, roles=roles)
     scaled = sum(1 for it in items if it['action'].get(SCALED_FLAG))
     camera_actions = sum(1 for it in items if it['is_camera'])
     role_actions = len(items) - camera_actions
@@ -1116,7 +1126,7 @@ def inspect_motion_status(context, *, include_camera=True):
         'physics_built': physics_built,
         'has_batch': has_batch,
         'timebase_mismatch': timebase_mismatch,
-        'special_bone_warnings': inspect_special_dance_tracks(scene, roots),
+        'special_bone_warnings': _special_track_warnings(parts[0] for root, parts in roles if root is not None),
     }
-    _INSPECT_CACHE[scene_ptr] = (sig, now, result)
+    _INSPECT_CACHE[scene_ptr] = (sig, time.monotonic(), result)
     return dict(result)

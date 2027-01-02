@@ -146,6 +146,8 @@ def clear_stage(scene, owner=None, *, keep_collider=False):
             scene.collection.children.unlink(col)
         if col.users == 0:
             bpy.data.collections.remove(col)
+    if scene.get('zzz_char_shadow_iso'):
+        lighting.sync_character_shadow_isolation(scene, True)
     return removed
 
 
@@ -1013,6 +1015,8 @@ def apply_stage(context, scene, preset_key, *, stage_color=None, accent_color=No
     if floor_collider is not None:
         sync_floor_collider(scene, owner, bool(floor_collider), ground_z=ground_z, center_xy=center_xy, scale=scale)
     scene['zzz_stage_preset'] = preset['id']
+    if scene.get('zzz_char_shadow_iso'):
+        lighting.sync_character_shadow_isolation(scene, True)
     if context and getattr(context, 'view_layer', None):
         context.view_layer.update()
     return {'stage': preset['id'], 'objects': [o.name for o in created], 'film_transparent': scene.render.film_transparent}
@@ -1089,6 +1093,8 @@ def update_stage_look(scene, *, stage_color=None, accent_color=None, shadow_stre
                     if 'zzz_prev_diffuse_factor' not in main_sun:
                         main_sun['zzz_prev_diffuse_factor'] = float(main_sun.data.diffuse_factor)
                     main_sun.data.diffuse_factor = 0.0
+            if scene.get('zzz_char_shadow_iso'):
+                lighting.sync_character_shadow_isolation(scene, True)
 
 
 def _current_sun(scene):
@@ -1096,7 +1102,7 @@ def _current_sun(scene):
     if gn is None:
         return None
     sun = lighting.current(gn, None)
-    if sun is not None and scene.objects.get(sun.name) == sun:
+    if sun is not None and characters.scene_object(scene, sun.name) == sun:
         return sun
     owner = characters.active_owner(scene) or scene.get('zzz_owner')
     default_sun = next((o for o in scene.objects

@@ -42,9 +42,10 @@ def rules(old, new):
         ('zzz_mmd_toon/core/characters.py', r"^(_RUN_VERSIONS = frozenset\(\{.*'%s')\}\)" % re.escape(o),
          r"\1, '%s'})" % n, 1),
         ('README.md', r'当前版本 \*\*%s\*\*' % re.escape(o), '当前版本 **%s**' % n, 1),
+        ('README.md', r'（v%s 完整流程）' % re.escape(o), '（v%s 完整流程）' % n, 1),
         ('docs/README.en.md', r'　v%s　' % re.escape(o), '　v%s　' % n, 1),
         ('docs/CONTRACT.md', r'\A# v%s ' % re.escape(o), '# v%s ' % n, 1),
-        # docs/快速开始.md 没有版本行，跳过（曾因缺这一行让 bump 整体失败）
+        ('docs/快速开始.md', r'（v%s 快速开始）' % re.escape(o), '（v%s 快速开始）' % n, 1),
         ('tests/unit/test_v08_npr53_backend.py', r"bl_info\['version'\], %s\)" % re.escape(ot),
          "bl_info['version'], %s)" % nt, 1),
         ('tests/unit/test_v08_npr53_backend.py', r"self\.assertEqual\(wf_ver, '%s'\)" % re.escape(o),

@@ -1,6 +1,6 @@
 # ZZZ-style rendering for MMD
 
-[简体中文](../README.md) · English　|　v0.9.7　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+[简体中文](../README.md) · English　|　v0.9.7.1　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 Render PMX models in the style of *Zenless Zone Zero* in official Blender 5.3. The add-on sets up toon materials, outlines, lighting, stages, and post-processing automatically—no manual node wiring or template `.blend` files required.
 

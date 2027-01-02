@@ -70,6 +70,8 @@ def active(context):
 def slot_edges(mesh, material):
     """只收集这个材质 ID 的面边，合并同一网格中重复的边。"""
     slots = {i for i, mat in enumerate(mesh.materials) if mat == material}
+    if not slots:
+        return set()
     return {tuple(sorted(edge)) for poly in mesh.polygons if poly.material_index in slots
             for edge in poly.edge_keys}
 
@@ -104,15 +106,18 @@ def _current(context):
     if not 0 <= settings.row_index < len(settings.rows):
         raise RuntimeError('请先扫描材质并选择一行')
     row = settings.rows[settings.row_index]
-    _, _, root, _, meshes = mmd_adapter.selected(context)
+    _, _, root, _, meshes = mmd_adapter.selected(context, for_display=True)
+    if settings.scan_root is not None and root != settings.scan_root:
+        raise RuntimeError('当前模型与材质清单不一致，请重新扫描')
     materials = mmd_adapter.original_materials(meshes)
     mat = next((m for m in materials if m.get('zzz_source_slot') == row.slot), None)
     if mat is None and row.slot < len(materials):
         mat = materials[row.slot]
     if mat is None or mmd_adapter.material_name(mat) != row.source_name:
         raise RuntimeError('当前模型与材质清单不一致，请重新扫描')
-    visible = [ob for ob in meshes if ob.visible_get(view_layer=context.view_layer)]
-    hidden_count = max(0, len(meshes) - len(visible))
+    matching = [ob for ob in meshes if any(m == mat for m in ob.data.materials)]
+    visible = [ob for ob in matching if ob.visible_get(view_layer=context.view_layer)]
+    hidden_count = len(matching) - len(visible)
     return root, row, mat, visible, hidden_count
 
 
@@ -186,8 +191,13 @@ def _refresh(context):
     global _cache, _dirty
     if _cache is None:
         return None
-    root, row, mat, meshes, hidden_count = _current(context)
+    try:
+        root, row, mat, meshes, hidden_count = _current(context)
+    except (RuntimeError, ReferenceError, ValueError):
+        _cache.update(key=None, label='')
+        return None
     if root.as_pointer() != _cache['root']:
+        _cache.update(key=None, label='')
         return None
     import gpu
     from gpu_extras.batch import batch_for_shader

@@ -1,6 +1,6 @@
 # 仿 ZZZ 渲染 · MMD
 
-简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.7**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+简体中文 · [English](docs/README.en.md)　|　当前版本 **0.9.7.1**　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 在官方 Blender 5.3 里把 PMX 模型一键渲染成《绝区零》风格。插件自动配置卡通材质、屏幕等宽描边、前刘海眼透、舞台灯光与后期调色，无需手动连节点或下载模板工程。
 
@@ -48,7 +48,7 @@
 
 ---
 
-## 保姆级上手教程（v0.9.7 完整流程）
+## 保姆级上手教程（v0.9.7.1 完整流程）
 
 下文按 **安装准备 → 首张出图 → 画面精调 → 舞台构图 → 舞蹈与物理 → 批量导出** 编排，所有按钮和参数名称均与 Blender 侧边栏界面完全一致，可直接照着一步步操作。
 

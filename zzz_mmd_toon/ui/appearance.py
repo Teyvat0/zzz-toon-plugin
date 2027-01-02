@@ -47,10 +47,65 @@ MATERIAL = ('Additional Band', 'Light Edge', 'Softness', 'Skin Protection', 'Sha
 
 
 _AUTO_PROFILE_CACHE = {}
+_SLOT_CORE_CACHE = {}
 
 
 def clear_cache():
     _AUTO_PROFILE_CACHE.clear()
+    _SLOT_CORE_CACHE.clear()
+
+
+def _core_from_material(mat, owner):
+    tree = getattr(mat, 'node_tree', None)
+    if tree is None:
+        return None
+    wrapper = tree.nodes.get('ZZZ_GameEnhancement')
+    inner = wrapper.node_tree if wrapper is not None and wrapper.type == 'GROUP' else tree
+    core = inner.nodes.get('ZZZ_Toon') if inner is not None else None
+    if core is None or core.type != 'GROUP' or core.node_tree.get('zzz_owner') != owner:
+        return None
+    return core
+
+
+def _find_slot_core(scene, owner, slot):
+    """按场景、角色与槽号缓存 (obj_name, mat_name) 查找，避免侧栏每次滚轮全场景扫描。"""
+    if not owner or scene is None:
+        return []
+    scene_ptr = scene.as_pointer() if hasattr(scene, 'as_pointer') else id(scene)
+    key = (scene_ptr, owner, int(slot), len(getattr(scene, 'objects', ())))
+    cached = _SLOT_CORE_CACHE.get(key)
+    if cached is not None:
+        resolved = []
+        valid = True
+        for obj_name, mat_name in cached:
+            ob = characters.scene_object(scene, obj_name)
+            mat = bpy.data.materials.get(mat_name)
+            if (ob is None or getattr(ob, 'type', None) != 'MESH'
+                    or ob.get('zzz_owner') != owner
+                    or ob.get('zzz_source_slot') != slot
+                    or mat is None or mat not in getattr(getattr(ob, 'data', None), 'materials', ())):
+                valid = False
+                break
+            core = _core_from_material(mat, owner)
+            if core is None:
+                valid = False
+                break
+            resolved.append((ob, mat, core))
+        if valid:
+            return resolved
+        _SLOT_CORE_CACHE.pop(key, None)
+
+    matches = []
+    names = []
+    for ob, mat, core in look_profiles.material_cores(scene, owner):
+        if ob.get('zzz_source_slot') != slot:
+            continue
+        matches.append((ob, mat, core))
+        names.append((ob.name, mat.name))
+    if len(_SLOT_CORE_CACHE) >= 64:
+        _SLOT_CORE_CACHE.clear()
+    _SLOT_CORE_CACHE[key] = tuple(names)
+    return matches
 
 
 def _has_auto_profile(scene):
@@ -150,6 +205,23 @@ class ZZZ_OT_look_action(bpy.types.Operator):
                 if not name or name == '__auto__':
                     raise ValueError('请填写外观名称')
                 look_profiles.save(scene, name)
+                if getattr(settings, 'carry_slot_tweaks', True):
+                    try:
+                        from ..mapping import dir_memory
+                        owner = characters.active_owner(scene)
+                        fp = ''
+                        for member in characters.list_characters(scene):
+                            if member.owner == owner and not member.error and member.root is not None:
+                                fp = str(member.root.get('zzz_model_fingerprint') or '')
+                                if not fp and member.root.get('zzz_run'):
+                                    fp = str(json.loads(member.root['zzz_run']).get('model_fingerprint') or '')
+                                break
+                        if fp:
+                            tweaks = look_profiles.capture_material_tweaks(scene, owner=owner, only_modified=True)
+                            if tweaks:
+                                dir_memory.remember_slot_tweaks(fp, tweaks)
+                    except Exception:
+                        pass
             elif self.action == 'LOAD':
                 _report_result(self, look_profiles.apply(scene, _profile(scene, name), settings.look_categories))
             elif self.action == 'DIFF':
@@ -162,6 +234,11 @@ class ZZZ_OT_look_action(bpy.types.Operator):
             elif self.action == 'EYE':
                 eye, brow, front = {'自然': (.30, .20, .30), '强化': (.56, .44, .25),
                                     '仅正面': (.30, .20, .73), '关闭': (0., 0., .30)}[name]
+                if hasattr(settings, 'eye_through_mode'):
+                    if name == '关闭' and settings.eye_through_mode != 'OFF':
+                        settings.eye_through_mode = 'OFF'
+                    elif name != '关闭' and settings.eye_through_mode == 'OFF':
+                        settings.eye_through_mode = 'HIGH_PRECISION'
                 settings.eye_opacity, settings.brow_opacity = eye, brow
                 renderer.sync_eye_layer_sleep(scene)
                 for _, _, core in look_profiles.material_cores(scene):
@@ -467,6 +544,7 @@ class ZZZ_PT_look_profiles(bpy.types.Panel):
     def poll(cls, context):
         return bool(context.scene.get('zzz_run'))
 
+    @characters.reuse_panel_members
     def draw(self, context):
         scene, layout = context.scene, self.layout
         settings = scene.zzz_toon
@@ -479,7 +557,7 @@ class ZZZ_PT_look_profiles(bpy.types.Panel):
                 rows_match_active = False
             elif active_owner:
                 try:
-                    rows_match_active = json.loads(scan_root['zzz_run']).get('owner') == active_owner
+                    rows_match_active = characters.run_meta(scan_root)[0] == active_owner
                 except (ValueError, TypeError):
                     rows_match_active = False
         index = settings.row_index
@@ -488,9 +566,7 @@ class ZZZ_PT_look_profiles(bpy.types.Panel):
             hint_box.label(text='当前材质列表属于新导入/非活动角色，完成配置或切换编辑角色后再调整材质调色。', icon='INFO')
         elif 0 <= index < len(settings.rows):
             slot = settings.rows[index].slot
-            for obj, mat, core in look_profiles.material_cores(scene):
-                if obj.get('zzz_source_slot') != slot:
-                    continue
+            for obj, mat, core in _find_slot_core(scene, active_owner, slot):
                 role = mat.get('preview_role')
                 box = layout.box()
                 box.label(text='当前槽调色 · ' + settings.rows[index].source_name, icon='MATERIAL')
@@ -587,6 +663,7 @@ class ZZZ_PT_showcase(bpy.types.Panel):
     bl_options = {'DEFAULT_CLOSED'}
     poll = classmethod(lambda cls, context: bool(context.scene.get('zzz_run')))
 
+    @characters.reuse_panel_members
     def draw(self, context):
         layout = self.layout
         box = layout.box()

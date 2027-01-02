@@ -221,7 +221,8 @@ def sync_eye_layer_samples(scene):
     """在启用眼透层自动提速时，将未手工改写的受管眼层采样封顶至 EYE_LAYER_MAX_SAMPLES。"""
     if scene is None or getattr(scene, 'view_layers', None) is None:
         return 0
-    optimize = _eye_layer_optimize_enabled(scene)
+    settings = getattr(scene, 'zzz_toon', None)
+    optimize = _eye_layer_optimize_enabled(scene) and getattr(settings, 'eye_layer_limit_samples', True)
     main_spp = int(getattr(getattr(scene, 'eevee', None), 'taa_render_samples', 64) or 64)
     target_names = [
         vl.name for vl in scene.view_layers

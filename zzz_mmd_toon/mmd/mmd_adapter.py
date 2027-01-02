@@ -6,11 +6,11 @@ import time
 import bpy
 from ..core import characters, validation
 from ..core.queries import head_bone
-from .mesh_ops import native
+from .mesh_ops import indexed_children, native
 from .native_split import separate
 
 
-def selected(context):
+def selected(context, *, for_display=False):
     module, Model = native()
     active = context.view_layer.objects.active
     root = Model.findRoot(active) if active else None
@@ -25,7 +25,11 @@ def selected(context):
         raise RuntimeError('请先切换对象模式')
     rig = Model(root)
     arm = rig.armature()
-    meshes = list(rig.meshes())
+    if for_display and arm is not None and hasattr(type(arm), 'children_recursive'):
+        # 与 MMD Tools 的模型网格筛选和先序遍历一致，避开逐节点查询 children。
+        meshes = [ob for ob in arm.children_recursive if ob.type == 'MESH' and ob.mmd_type == 'NONE']
+    else:
+        meshes = list(rig.meshes())
     if not meshes:
         raise RuntimeError('所选 MMD 根节点没有模型网格')
     return module, rig, root, arm, meshes
@@ -460,17 +464,44 @@ def _iter_scene_physics_targets(scene):
     return targets
 
 
+def _physics_counts(root, children, built):
+    """按 MMD Tools 的组归属统计。构建后部分刚体转到骨架下，关节仍在关节组内。"""
+    top = children(root)
+
+    def count(group_type, kind):
+        group = next((ob for ob in top if ob.type == 'EMPTY' and ob.mmd_type == group_type), None)
+        stack = list(children(group)) if group is not None else []
+        if built and kind == 'RIGID_BODY':
+            arm = next((ob for ob in top if ob.type == 'ARMATURE'), None)
+            if arm is not None:
+                stack.extend(children(arm))
+        total = 0
+        while stack:
+            ob = stack.pop()
+            total += ob.mmd_type == kind
+            stack.extend(children(ob))
+        return total
+
+    return count('RIGID_GRP_OBJ', 'RIGID_BODY'), count('JOINT_GRP_OBJ', 'JOINT')
+
+
 def inspect_physics_status(scene):
     """只读统计场景物理构建与烘焙状态（供 UI 状态条与算子前置校验使用）。"""
     targets = _iter_scene_physics_targets(scene)
     built_roles = 0
     total_rigids = 0
     total_joints = 0
+    children = indexed_children() if any(rig is not None for _, rig, _ in targets) else None
     for root, rig, _ in targets:
         mmd_root = getattr(root, 'mmd_root', None)
-        if getattr(mmd_root, 'is_built', False):
+        built = getattr(mmd_root, 'is_built', False)
+        if built:
             built_roles += 1
-        if rig is not None:
+        if rig is not None and children is not None:
+            rigids, joints = _physics_counts(root, children, built)
+            total_rigids += rigids
+            total_joints += joints
+        elif rig is not None:
             try:
                 total_rigids += len(list(rig.rigidBodies()))
             except Exception:

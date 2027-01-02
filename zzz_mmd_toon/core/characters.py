@@ -12,7 +12,7 @@ ACTIVE = 'zzz_active_char_id'
 _ROOT_PREFIX = 'zzz_member_root_'
 _SCHEMA = 1
 _LIMIT = 3
-_RUN_VERSIONS = frozenset({'0.8.29', '0.8.39', '0.8.40', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.4.1', '0.9.4.2', '0.9.5', '0.9.6'})
+_RUN_VERSIONS = frozenset({'0.8.29', '0.8.39', '0.8.40', '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.4.1', '0.9.4.2', '0.9.5', '0.9.6', '0.9.7'})
 SUPPORTED_RUN_VERSIONS = _RUN_VERSIONS
 
 

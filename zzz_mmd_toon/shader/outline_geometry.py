@@ -16,6 +16,7 @@ from .toon_outline import WIDTH_K, WELD, SMALL_ISLAND, VIEW_PLANE_FACTOR, HAIR_Z
 from . import viewport_preview
 
 SHELL_ATTRIBUTE = 'ZZZ_OutlineShell'
+OUTLINE_DIR_ATTRIBUTE = 'ZZZ_OutlineDir'
 GLOBAL_SCALE_SOCKET = 'Global Scale'
 OUTLINE_CONTROLS = {
     GLOBAL_SCALE_SOCKET: (1., .05, 5.),
@@ -294,14 +295,32 @@ def attach(ob, slot_specs, light_group, owner, camera=None, *, scene=None):
         ref_n_out = None
         if has_ref_smooth:
             shell_geo, ref_n_out = _capture_rebuilt_smooth_normal(nodes, links, shell_geo, pos.outputs['Position'])
+        # 在合并焊缝与删面之前捕获形变后平滑顶点法线，剔除反转内衬错面（不碰源网格）
+        cap_smooth = nodes.new('GeometryNodeCaptureAttribute')
+        cap_smooth.domain = 'POINT'
+        cap_smooth.capture_items.new('VECTOR', 'pre_weld_normal')
+        n_pre = nodes.new('GeometryNodeInputNormal')
+        links.new(shell_geo, cap_smooth.inputs['Geometry'])
+        links.new(n_pre.outputs['Normal'], cap_smooth.inputs['pre_weld_normal'])
+        shell_geo = cap_smooth.outputs['Geometry']
+        true_n_pre = nodes.new('GeometryNodeInputNormal')
+        n_dot_true = nodes.new('ShaderNodeVectorMath'); n_dot_true.operation = 'DOT_PRODUCT'
+        links.new(cap_smooth.outputs['pre_weld_normal'], n_dot_true.inputs[0])
+        links.new(true_n_pre.outputs['True Normal'], n_dot_true.inputs[1])
+        inverted_face = nodes.new('ShaderNodeMath'); inverted_face.operation = 'LESS_THAN'
+        inverted_face.inputs[1].default_value = -0.15
+        links.new(n_dot_true.outputs['Value'], inverted_face.inputs[0])
         weld = nodes.new('GeometryNodeMergeByDistance'); weld.inputs['Distance'].default_value = WELD
         links.new(shell_geo, weld.inputs['Geometry'])
         smooth_shell = nodes.new('GeometryNodeSetShadeSmooth')
         smooth_shell.inputs['Shade Smooth'].default_value = True
         links.new(weld.outputs['Geometry'], smooth_shell.inputs[0])
+        drop_sel = nodes.new('ShaderNodeMath'); drop_sel.operation = 'MAXIMUM'
+        links.new(_small_islands(nodes, links, ratio_frame), drop_sel.inputs[0])
+        links.new(inverted_face.outputs[0], drop_sel.inputs[1])
         drop = nodes.new('GeometryNodeDeleteGeometry'); drop.domain = 'FACE'; drop.mode = 'ALL'
         links.new(smooth_shell.outputs[0], drop.inputs['Geometry'])
-        links.new(_small_islands(nodes, links, ratio_frame), drop.inputs['Selection'])
+        links.new(drop_sel.outputs[0], drop.inputs['Selection'])
         flip = nodes.new('GeometryNodeFlipFaces')
         if fast_bypass_out is not None:
             # 视口快速播放时跳过逐帧焊缝与碎面剔除，静止帧与 F12 渲染仍走完整焊接路径
@@ -397,8 +416,19 @@ def attach(ob, slot_specs, light_group, owner, camera=None, *, scene=None):
             add_off = nodes.new('ShaderNodeVectorMath'); add_off.operation = 'ADD'
             links.new(final_offset, add_off.inputs[0]); links.new(z_push.outputs['Vector'], add_off.inputs[1])
             final_offset = add_off.outputs['Vector']
+        # 将局部外扩方向写入求值期描边壳顶点属性（不改源网格），供着色器做发片穿插渐隐
+        out_dir_neg = nodes.new('ShaderNodeVectorMath'); out_dir_neg.operation = 'SCALE'
+        out_dir_neg.inputs['Scale'].default_value = -1.0
+        links.new(extrude_dir, out_dir_neg.inputs[0])
+        out_dir_u = nodes.new('ShaderNodeVectorMath'); out_dir_u.operation = 'NORMALIZE'
+        links.new(out_dir_neg.outputs['Vector'], out_dir_u.inputs[0])
+        store_dir = nodes.new('GeometryNodeStoreNamedAttribute')
+        store_dir.data_type = 'FLOAT_VECTOR'; store_dir.domain = 'POINT'
+        store_dir.inputs['Name'].default_value = OUTLINE_DIR_ATTRIBUTE
+        links.new(flip.outputs['Mesh'], store_dir.inputs['Geometry'])
+        links.new(out_dir_u.outputs['Vector'], store_dir.inputs['Value'])
         setpos = nodes.new('GeometryNodeSetPosition')
-        links.new(flip.outputs['Mesh'], setpos.inputs['Geometry']); links.new(final_offset, setpos.inputs['Offset'])
+        links.new(store_dir.outputs['Geometry'], setpos.inputs['Geometry']); links.new(final_offset, setpos.inputs['Offset'])
         # Retain the selected faces' ORIGINAL material index and SAME material ID.
         links.new(mark(setpos.outputs['Geometry'], True), join.inputs['Geometry'])
         fr_slot = _frame(

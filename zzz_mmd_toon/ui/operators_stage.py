@@ -111,7 +111,7 @@ class ZZZ_OT_apply_framing(bpy.types.Operator):
 class ZZZ_OT_apply_light_preset(bpy.types.Operator):
     bl_idname = 'zzz_toon.apply_light_preset'
     bl_label = '应用灯光氛围'
-    bl_description = '一键设置当前主光角度/颜色与屏幕边缘光、Bloom 氛围'
+    bl_description = '一键设置当前主光角度/颜色与屏幕边缘光、Bloom 氛围（简单说：一键换打光和整体辉光感觉）'
 
     @classmethod
     def poll(cls, context):
@@ -131,7 +131,7 @@ class ZZZ_OT_apply_light_preset(bpy.types.Operator):
 class ZZZ_OT_apply_render_preset(bpy.types.Operator):
     bl_idname = 'zzz_toon.apply_render_preset'
     bl_label = '应用出图预设'
-    bl_description = '同步应用分辨率、画幅、采样、帧率与 EEVEE 轻量化性能参数'
+    bl_description = '同步应用分辨率、画幅、采样、帧率与 EEVEE 轻量化性能参数（简单说：一键切画质和出图流畅度档位）'
 
     preset: StringProperty(default='')
 
@@ -168,7 +168,7 @@ class ZZZ_OT_apply_render_preset(bpy.types.Operator):
 class ZZZ_OT_scale_60fps(bpy.types.Operator):
     bl_idname = 'zzz_toon.scale_60fps'
     bl_label = '30 → 60fps 安全倍帧'
-    bl_description = '将全部骨骼、表情 ShapeKey、材质动画与可选相机同步关键帧 ×2，并设场景为 60fps（带防重复锁与硬切保护）'
+    bl_description = '将全部骨骼、表情 ShapeKey、材质动画与可选相机同步关键帧 ×2，并设场景为 60fps（带防重复锁与硬切保护）（简单说：把 30 帧舞蹈变丝滑 60 帧）'
 
     def execute(self, context):
         settings = context.scene.zzz_toon
@@ -199,7 +199,7 @@ class ZZZ_OT_scale_60fps(bpy.types.Operator):
 class ZZZ_OT_restore_30fps(bpy.types.Operator):
     bl_idname = 'zzz_toon.restore_30fps'
     bl_label = '还原 30fps'
-    bl_description = '将已倍帧的关键帧、相机插值与场景帧率安全缩回原始 30fps'
+    bl_description = '将已倍帧的关键帧、相机插值与场景帧率安全缩回原始 30fps（简单说：恢复回原来的 30 帧动作）'
 
     def execute(self, context):
         settings = context.scene.zzz_toon
@@ -219,7 +219,7 @@ class ZZZ_OT_restore_30fps(bpy.types.Operator):
 class ZZZ_OT_isolate_scene_lights(bpy.types.Operator):
     bl_idname = 'zzz_toon.isolate_scene_lights'
     bl_label = '隔离外部场景'
-    bl_description = '使用 Light Linking 排除外部灯光防角色过曝，并在 Eye 眼透视图层排除外部场景集合避免双倍渲染'
+    bl_description = '使用 Light Linking 排除外部灯光防角色过曝，并在 Eye 眼透视图层排除外部场景集合避免双倍渲染（简单说：挡掉房间杂灯避免发白，还能加快渲染）'
 
     @classmethod
     def poll(cls, context):
@@ -242,7 +242,7 @@ class ZZZ_OT_isolate_scene_lights(bpy.types.Operator):
 class ZZZ_OT_restore_scene_lights(bpy.types.Operator):
     bl_idname = 'zzz_toon.restore_scene_lights'
     bl_label = '恢复外部场景'
-    bl_description = '撤销插件添加的外部灯光排除关联与眼透视图层集合排除'
+    bl_description = '撤销插件添加的外部灯光排除关联与眼透视图层集合排除（简单说：恢复房间原来的打光设置）'
 
     @classmethod
     def poll(cls, context):
@@ -264,7 +264,7 @@ class ZZZ_OT_restore_scene_lights(bpy.types.Operator):
 class ZZZ_OT_sync_outline_camera(bpy.types.Operator):
     bl_idname = 'zzz_toon.sync_outline_camera'
     bl_label = '同步当前相机到描边'
-    bl_description = '将当前活动相机同步到全部仿ZZZ描边几何节点，重绑场景驱动器并修复异常全 1 深度偏移'
+    bl_description = '将当前活动相机同步到全部仿ZZZ描边几何节点，重绑场景驱动器并修复异常全 1 深度偏移（简单说：换相机后点一下，让描边重新对准新镜头）'
 
     @classmethod
     def poll(cls, context):
@@ -286,7 +286,7 @@ class ZZZ_OT_sync_outline_camera(bpy.types.Operator):
 class ZZZ_OT_merge_nla_to_actions(bpy.types.Operator):
     bl_idname = 'zzz_toon.merge_nla_to_actions'
     bl_label = '备份并合并 NLA 为标准 Action'
-    bl_description = '先保存合并前回退副本，再将场景内 NLA 条带无损提升或采样烘焙为标准 Action，便于安全 60fps 倍帧'
+    bl_description = '先保存合并前回退副本，再将场景内 NLA 条带无损提升或采样烘焙为标准 Action，便于安全 60fps 倍帧（简单说：把锁住的动作轨道整理成普通动作，方便倍帧）'
 
     @classmethod
     def poll(cls, context):
@@ -319,7 +319,7 @@ class ZZZ_OT_merge_nla_to_actions(bpy.types.Operator):
 class ZZZ_OT_clean_physics(bpy.types.Operator):
     bl_idname = 'zzz_toon.clean_physics'
     bl_label = '清理物理'
-    bl_description = '自动清除旧刚体缓存并清理场景内全部已构建 MMD 角色的刚体物理'
+    bl_description = '自动清除旧刚体缓存并清理场景内全部已构建 MMD 角色的刚体物理（简单说：删掉旧物理，方便重新做）'
 
     @classmethod
     def poll(cls, context):
@@ -346,7 +346,7 @@ class ZZZ_OT_clean_physics(bpy.types.Operator):
 class ZZZ_OT_bake_physics(bpy.types.Operator):
     bl_idname = 'zzz_toon.bake_physics'
     bl_label = '烘焙缓存'
-    bl_description = '同步刚体缓存帧范围至当前场景帧范围，并烘焙全场景 MMD 物理缓存'
+    bl_description = '同步刚体缓存帧范围至当前场景帧范围，并烘焙全场景 MMD 物理缓存（简单说：提前算好整段舞蹈的裙摆头发飘动）'
 
     @classmethod
     def poll(cls, context):
@@ -374,7 +374,7 @@ class ZZZ_OT_bake_physics(bpy.types.Operator):
 class ZZZ_OT_free_physics_bake(bpy.types.Operator):
     bl_idname = 'zzz_toon.free_physics_bake'
     bl_label = '清缓存'
-    bl_description = '安全清除当前场景刚体世界的点缓存烘焙结果'
+    bl_description = '安全清除当前场景刚体世界的点缓存烘焙结果（简单说：删掉预存的物理结果，改动作前先点它）'
 
     @classmethod
     def poll(cls, context):

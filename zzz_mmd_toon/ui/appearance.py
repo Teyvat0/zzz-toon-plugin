@@ -196,7 +196,7 @@ def _select_file(operator, context, filename=''):
 class ZZZ_OT_look_export(bpy.types.Operator):
     bl_idname = 'zzz_toon.look_export'
     bl_label = '导出当前外观'
-    bl_description = '将当前角色（及勾选类别）的外观调色参数导出为 JSON 文件，便于备份或复用到其他工程'
+    bl_description = '将当前角色（及勾选类别）的外观调色参数导出为 JSON 文件，便于备份或复用到其他工程（简单说：把调好的参数存成文件分享或复用）'
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.json', options={'HIDDEN'})
 
@@ -222,7 +222,7 @@ class ZZZ_OT_look_export(bpy.types.Operator):
 class ZZZ_OT_look_import(bpy.types.Operator):
     bl_idname = 'zzz_toon.look_import'
     bl_label = '导入并应用外观'
-    bl_description = '读取外部外观 JSON 文件，并按勾选的类别安全应用到当前角色或场景（不会替换材质绑定）'
+    bl_description = '读取外部外观 JSON 文件，并按勾选的类别安全应用到当前角色或场景（不会替换材质绑定）（简单说：一键套用别人分享或存好的调色方案）'
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.json', options={'HIDDEN'})
 
@@ -246,7 +246,7 @@ class ZZZ_OT_look_import(bpy.types.Operator):
 class ZZZ_OT_mapping_report(bpy.types.Operator):
     bl_idname = 'zzz_toon.mapping_report'
     bl_label = '导出材质映射报告'
-    bl_description = '将当前所有材质槽的识别依据、手动映射和警告明细导出为 JSON 文件，便于排查问题'
+    bl_description = '将当前所有材质槽的识别依据、手动映射和警告明细导出为 JSON 文件，便于排查问题（简单说：导出一份材质检查单方便排错）'
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.json', options={'HIDDEN'})
 

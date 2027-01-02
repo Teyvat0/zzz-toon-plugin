@@ -6,7 +6,7 @@ from ..core import characters
 from ..core.queries import gn_mod_get_input, gn_mod_has_input, gn_mod_set_input, scene_compositor_tree
 from ..core.ui_hooks import _POPULATING
 from ..scene import compositor_post, lighting, renderer, stage, stage_presets
-from ..shader import skin_smooth_gn
+from ..shader import hair_veil, skin_smooth_gn
 from . import ui_text
 
 def _is_sun(self, ob):
@@ -315,6 +315,9 @@ def _set_bloom_enabled(self, value):
 
 def _get_eye_opacity(self):
     scene = _owner_scene(self)
+    owner = characters.active_owner(scene) if scene is not None else None
+    if scene is not None and owner and hair_veil.is_enabled(scene, owner):
+        return hair_veil.get_light_veil_strength(scene, owner)
     node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'EyeOpacity' in node.inputs:
         return float(node.inputs['EyeOpacity'].default_value)
@@ -325,6 +328,12 @@ def _set_eye_opacity(self, value):
     val = max(0.0, min(1.0, float(value)))
     self['_eye_opacity'] = val
     scene = _owner_scene(self)
+    owner = characters.active_owner(scene) if scene is not None else None
+    if scene is not None and owner and hair_veil.is_enabled(scene, owner):
+        hair_veil.set_light_veil_strength(scene, owner, val)
+        if hasattr(scene, 'update_tag'):
+            scene.update_tag()
+        return
     node = _comp_node(scene, characters.eye_node_name(scene))
     if node is not None and 'EyeOpacity' in node.inputs:
         node.inputs['EyeOpacity'].default_value = val
@@ -666,6 +675,59 @@ def _on_eye_layer_optimize_change(self, context):
     scene = _owner_scene(self)
     if scene is not None:
         renderer.sync_eye_layer(scene)
+        scene.update_tag()
+
+
+def _on_char_shadow_iso_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if scene is None:
+        return
+    res = lighting.sync_character_shadow_isolation(scene, bool(self.prevent_inter_char_shadow))
+    if res.get('status') == 'skipped_custom_ll':
+        self.status = '主光已配置自定义灯光链接，已跳过自动隔离以保护你的原设置。'
+        self.status_kind = 'warn'
+    scene.update_tag()
+
+
+def _on_eye_through_mode_change(self, context):
+    if _POPULATING[0]:
+        return
+    scene = _owner_scene(self)
+    if scene is None:
+        return
+    owner = characters.active_owner(scene)
+    if not owner:
+        return
+    mode = str(self.eye_through_mode or 'HIGH_PRECISION')
+    if mode == 'LIGHTWEIGHT':
+        strength = max(0.05, float(self.get('_eye_opacity', 0.45)))
+        hair_veil.apply_light_veil(scene, owner, True, strength=strength)
+        renderer.sync_eye_layer_sleep(scene)
+    elif mode == 'OFF':
+        hair_veil.apply_light_veil(scene, owner, False)
+        node = _comp_node(scene, characters.eye_node_name(scene))
+        if node is not None:
+            for sname in ('EyeOpacity', 'BrowOpacity'):
+                sock = node.inputs.get(sname)
+                if sock is not None and not sock.is_linked:
+                    sock.default_value = 0.0
+        renderer.sync_eye_layer_sleep(scene)
+        _tag_compositor(scene)
+    else:
+        hair_veil.apply_light_veil(scene, owner, False)
+        node = _comp_node(scene, characters.eye_node_name(scene))
+        if node is not None:
+            e_sock = node.inputs.get('EyeOpacity')
+            b_sock = node.inputs.get('BrowOpacity')
+            if e_sock is not None and not e_sock.is_linked and float(e_sock.default_value) <= 1e-4:
+                e_sock.default_value = max(0.05, float(self.get('_eye_opacity', 0.30)))
+            if b_sock is not None and not b_sock.is_linked and float(b_sock.default_value) <= 1e-4:
+                b_sock.default_value = max(0.05, float(self.get('_brow_opacity', 0.20)))
+        renderer.sync_eye_layer_sleep(scene)
+        _tag_compositor(scene)
+    if hasattr(scene, 'update_tag'):
         scene.update_tag()
 
 

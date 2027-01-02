@@ -464,12 +464,24 @@ def plan_pmx(materials, meshes, arm) -> dict:
                 or any(k in name_norm for k in ('add', 'glow', 'flame', 'spark', 'beam', 'energy', 'laser', '光', '焰', '雷', '电', '发光'))
             )
         )
+        hair_painted_band = False
+        if role == 'hair':
+            try:
+                from . import pmx_surface_detect
+                hair_painted_band = bool(pmx_surface_detect.detect_hair_painted_band(meshes, item['mat'], arm))
+            except Exception:
+                hair_painted_band = False
+            if hair_painted_band:
+                notes.append('检测到原图自带手绘高光带：自动抑制程序天使环防过曝（可切「强制程序高光」）')
         row = {
             'slot': item['slot'],
             'name': item['name'],
             'stem': 'PMX:' + preset,
             'role': role,
             'pmx_preset': preset,
+            'pmx_hair_spec_mode': 'AUTO',
+            'hair_painted_band': hair_painted_band,
+            'pmx_auto_metal_parts': preset in {'cloth', 'leather', 'stocking'},
             'face_shade_mode': 'AUTO',
             'face_sdf_path': '',
             'role_evidence': 'pmx-semantic-heuristic',

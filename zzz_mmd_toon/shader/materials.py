@@ -1072,6 +1072,8 @@ def build_material(resource_stem: str, role: str = "body", name: str | None = No
         outline_shader.name, outline_shader.label, outline_shader.location = "OutlineShader", "ZZZ_Toon_Outline", (0, 0)
         outline_shader.width = 250
         _set(outline_shader, "Domain", domain, diagnostics, "same semantic role as surface")
+        if role == 'hair' and 'Is Hair' in outline_shader.inputs:
+            _set(outline_shader, "Is Hair", 1.0, diagnostics, "hair outline anti-intersection fade")
         for i in range(1, 6):
             socket = "OutlineColor" + _suffix(i)
             value = tuple(p[socket])

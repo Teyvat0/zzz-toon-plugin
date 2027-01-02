@@ -14,11 +14,11 @@ SMALL_ISLAND = 0.0055 # connected pieces smaller than (this x frame size)^2 get 
 DARK_K = 0.35        # the line is never brighter than DARK_K x the surface brightness (dark cloth keeps a darker line)
 VIEW_PLANE_FACTOR = 0.75  # 描边挤出法线向相机视平面压平的权重（缓解斜角变细/断裂）
 HAIR_Z_OFFSET = 0.0020    # 头发描边壳沿视线微后推系数（乘以画面尺度，减少额前碎发描边黑糊）
-VERSION = '7'
-C, I = 'NodeSocketColor', 'NodeSocketInt'
+VERSION = '8'
+C, I, F = 'NodeSocketColor', 'NodeSocketInt', 'NodeSocketFloat'
 INS = [('Domain', I, 3), ('OtherDataTex', C, (1, 0, 0, 1))] + [
     ('OutlineColor' + (str(k) if k > 1 else ''), C, (0.05, 0.05, 0.05, 1)) for k in range(1, 6)]
-INS_EXTRA = [('Base Color', C, (1, 1, 1, 1))]
+INS_EXTRA = [('Base Color', C, (1, 1, 1, 1)), ('Is Hair', F, 0.0)]
 
 
 def _find_owned_outline(owner):
@@ -44,11 +44,14 @@ def shader_group(owner, name=SHADER):
         sock.default_value = default
         if kind == I:
             sock.min_value, sock.max_value = 1, 3
+        elif sname == 'Is Hair':
+            sock.min_value, sock.max_value = 0.0, 1.0
 
     g = G(ng)
     fr_pal = g.frame('01 · Material ID Palette (5 Slots)', color=(0.24, 0.18, 0.14))
     fr_dark = g.frame('02 · Dark Surface Luma Clamp', color=(0.16, 0.20, 0.26))
     fr_lit = g.frame('03 · Lit-Side Dynamic Factor', color=(0.18, 0.24, 0.18))
+    fr_gate = g.frame('04 · 阴影门控与发片防穿插', color=(0.26, 0.18, 0.22))
     go = g.n('NodeGroupOutput')
 
     g.parent_frame = fr_pal
@@ -89,12 +92,50 @@ def shader_group(owner, name=SHADER):
     surf_n = g.vmath('SCALE', o_geo.outputs['Normal'], -1.0, label='Outward Surface Normal').outputs[0]
     ndotl = g.math('MAXIMUM', g.vmath('DOT_PRODUCT', surf_n, l_unit).outputs['Value'], 0.0, clamp=True, label='sat(N·L)')
     lit_k = g.mix(has_l, 1.0, g.math('MULTIPLY_ADD', ndotl, 0.45, 0.55), kind='FLOAT', label='Lit Dynamic Scale [0.55..1.0]')
+    outline_rgb = g.vmath('SCALE', shaped, g.math('MULTIPLY', ratio, lit_k), label='Final Outline Color').outputs[0]
+
+    g.parent_frame = fr_gate
+    gi_g = g.sub_input(label='Hair Gate Inputs')
+    g_geo = g.n('ShaderNodeNewGeometry', label='TrueNormal / Incoming')
+    # 发片穿插柔和渐隐：仅在头发外壳且存在 ZZZ_OutlineDir 求值属性时生效
+    dir_attr = g.n('ShaderNodeAttribute', attribute_type='GEOMETRY', attribute_name='ZZZ_OutlineDir', label='ZZZ_OutlineDir')
+    has_dir = g.math('GREATER_THAN', g.vmath('LENGTH', dir_attr.outputs['Vector']).outputs['Value'], 0.01, label='Has OutlineDir')
+    vt = g.n('ShaderNodeVectorTransform', label='OutlineDir OBJ→WORLD')
+    vt.vector_type = 'NORMAL'
+    vt.convert_from = 'OBJECT'
+    vt.convert_to = 'WORLD'
+    g.L(dir_attr.outputs['Vector'], vt.inputs['Vector'])
+    dir_ws = g.vmath('NORMALIZE', vt.outputs['Vector']).outputs[0]
+    dir_dot = g.vmath('DOT_PRODUCT', dir_ws, g_geo.outputs['Incoming']).outputs['Value']
+    tn_abs = g.math('ABSOLUTE', g.vmath('DOT_PRODUCT', g_geo.outputs['True Normal'], g_geo.outputs['Incoming']).outputs['Value'])
+    risk = g.math('MULTIPLY', dir_dot, tn_abs, label='发片穿插风险值')
+    mr = g.n('ShaderNodeMapRange', label='穿插渐隐 [0.43..0.84]')
+    mr.interpolation_type = 'SMOOTHSTEP'
+    mr.clamp = True
+    mr.inputs['From Min'].default_value = 0.43
+    mr.inputs['From Max'].default_value = 0.84
+    mr.inputs['To Min'].default_value = 0.0
+    mr.inputs['To Max'].default_value = 0.85
+    g.L(risk, mr.inputs['Value'])
+    hair_active = g.math('MULTIPLY', g.math('GREATER_THAN', gi_g.outputs['Is Hair'], 0.5), has_dir, label='Hair & Dir Active')
+    fade_fac = g.math('MULTIPLY', mr.outputs['Result'], hair_active, clamp=True, label='Fade To Base')
+    # 渐隐区间先把描边混回头发底色，超过 0.84 才切透明，避免硬切黑条/闪烁
+    faded_rgb = g.mix(fade_fac, outline_rgb, gi_g.outputs['Base Color'], label='Hair Faded Outline')
+    hair_hide = g.math('MULTIPLY', g.math('GREATER_THAN', risk, 0.84), hair_active, label='Hide Front Intersect')
+
     em = g.n('ShaderNodeEmission', label='Outline Emission')
-    g.L(g.vmath('SCALE', shaped, g.math('MULTIPLY', ratio, lit_k), label='Final Outline Color').outputs[0], em.inputs['Color'])
+    g.L(faded_rgb, em.inputs['Color'])
+    lp = g.n('ShaderNodeLightPath', label='Light Path')
+    hide_fac = g.math('MAXIMUM', lp.outputs['Is Shadow Ray'], hair_hide, clamp=True, label='Shadow Or Hair Hide')
+    transp = g.n('ShaderNodeBsdfTransparent', label='Shadow Transparent')
+    mix_sh = g.n('ShaderNodeMixShader', label='Shadow / Hair Gate')
+    g.L(hide_fac, mix_sh.inputs['Fac'])
+    g.L(em.outputs[0], mix_sh.inputs[1])
+    g.L(transp.outputs[0], mix_sh.inputs[2])
     g.parent_frame = None
 
-    g.L(em.outputs[0], go.inputs['Shader'])
-    layout_group(ng, frame_order=[fr_pal, fr_dark, fr_lit], x_gap=110.0, y_pad=56.0, frame_gap=150.0)
+    g.L(mix_sh.outputs[0], go.inputs['Shader'])
+    layout_group(ng, frame_order=[fr_pal, fr_dark, fr_lit, fr_gate], x_gap=110.0, y_pad=56.0, frame_gap=150.0)
 
     ng['zzz_toon_role'] = SHADER
     ng['zzz_toon_version'] = VERSION

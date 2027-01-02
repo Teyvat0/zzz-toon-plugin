@@ -117,6 +117,11 @@ class ZZZ_PT_mapping(bpy.types.Panel):
         _draw_row_diagnostics(box, context, row)
         if row.role in game_bridge.EYE_SHADOW_ROLES:
             _draw_eye_shadow_tint(box, context, row)
+        if settings.no_resource_mode and not row.keep_original:
+            if row.role == 'hair':
+                box.prop(row, 'pmx_hair_spec_mode', text='头发高光')
+            elif row.pmx_preset in ('cloth', 'leather', 'stocking') and row.role != 'face':
+                box.prop(row, 'pmx_auto_metal_parts')
 
 
 def _draw_row_diagnostics(box, context, row):
@@ -201,13 +206,19 @@ class ZZZ_PT_live_tune(bpy.types.Panel):
         rim = live_tune._comp_node(scene, 'Group')
         box = layout.box()
         box.label(text='前刘海眼透与边缘光', icon='HIDE_OFF')
+        eye_mode = getattr(settings, 'eye_through_mode', 'HIGH_PRECISION')
+        if configured:
+            box.prop(settings, 'eye_through_mode', text='眼透模式')
         box.prop(settings, 'eye_opacity', text='眼睛透刘海', slider=True)
-        box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
+        if eye_mode != 'LIGHTWEIGHT' or not configured:
+            box.prop(settings, 'brow_opacity', text='眉毛透刘海', slider=True)
         if configured:
             box.prop(settings, 'eye_layer_optimize')
-        if any((layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))
-               and not layer.use and bool(layer.get(PAUSED_EYE_PROP))
-               for layer in getattr(scene, 'view_layers', ())):
+        if configured and eye_mode == 'LIGHTWEIGHT':
+            box.label(text='轻眼透已启用：眼透层已休眠（视口实时可见）', icon='CHECKMARK')
+        elif any((layer.name == 'Eye' or layer.name.startswith('ZZZ_Eye_'))
+                 and not layer.use and bool(layer.get(PAUSED_EYE_PROP))
+                 for layer in getattr(scene, 'view_layers', ())):
             box.label(text='眼透层已自动休眠（渲染提速）', icon='CHECKMARK')
         if configured and light_tree.get('zzz_viewport_eye'):
             box.prop(settings, 'viewport_eye_preview')

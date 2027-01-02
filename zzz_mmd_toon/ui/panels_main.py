@@ -253,6 +253,7 @@ class ZZZ_PT_advanced(bpy.types.Panel):
         col_d = box_disk.column(align=True)
         col_d.prop(settings, 'keep_runs')
         col_d.prop(settings, 'rollback_archives')
+        col_d.prop(settings, 'carry_slot_tweaks')
         box_disk.use_property_split = False
         box_disk.operator('zzz_toon.run', text='仅配置，不渲染', icon='MATERIAL').render = False
 

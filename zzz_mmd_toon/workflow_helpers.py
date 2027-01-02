@@ -15,7 +15,7 @@ from .mmd import game_bridge, mmd_adapter, normal_audit
 from .scene import compositor_post, renderer, renderer_rim, stage, stage_presets
 from .shader import fringe_depth, hair_shadow, materials, outline_geometry, viewport_preview
 
-VERSION = '0.9.6'
+VERSION = '0.9.7'
 ROLE_SET = {'face','body','hair','wing','stocking','weapon','fx','eye','eyebrow','face_decal','eye_shadow','eye_shadow_texture','eye_highlight','mouth'}
 
 

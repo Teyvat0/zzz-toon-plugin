@@ -205,12 +205,12 @@ class TestV096VersionConsistency(unittest.TestCase):
             ast.literal_eval(n.value) for n in init_tree.body
             if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'bl_info' for t in n.targets)
         )
-        self.assertEqual(bl_info['version'], (0, 9, 6))
+        self.assertEqual(bl_info['version'], (0, 9, 7))
 
         manifest = (ROOT / 'zzz_mmd_toon' / 'blender_manifest.toml').read_text(encoding='utf-8')
         m = re.search(r'^version\s*=\s*"([^"]+)"', manifest, flags=re.MULTILINE)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), '0.9.6')
+        self.assertEqual(m.group(1), '0.9.7')
 
         for rel in ('zzz_mmd_toon/workflow.py', 'zzz_mmd_toon/workflow_helpers.py'):
             tree = ast.parse((ROOT / rel).read_text(encoding='utf-8'))
@@ -218,16 +218,17 @@ class TestV096VersionConsistency(unittest.TestCase):
                 ast.literal_eval(n.value) for n in tree.body
                 if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VERSION' for t in n.targets)
             )
-            self.assertEqual(ver, '0.9.6', msg=rel)
+            self.assertEqual(ver, '0.9.7', msg=rel)
 
         from zzz_mmd_toon.core import characters
+        self.assertIn('0.9.7', characters._RUN_VERSIONS)
         self.assertIn('0.9.6', characters._RUN_VERSIONS)
         self.assertIn('0.9.6', characters.SUPPORTED_RUN_VERSIONS)
         self.assertIn('0.9.5', characters._RUN_VERSIONS)
 
-        self.assertIn('0.9.6', (ROOT / 'zzz_mmd_toon' / 'README.md').read_text(encoding='utf-8'))
-        self.assertIn('**0.9.6**', (ROOT / 'README.md').read_text(encoding='utf-8'))
-        self.assertIn('v0.9.6', (ROOT / 'docs' / 'README.en.md').read_text(encoding='utf-8'))
+        self.assertIn('0.9.7', (ROOT / 'zzz_mmd_toon' / 'README.md').read_text(encoding='utf-8'))
+        self.assertIn('**0.9.7**', (ROOT / 'README.md').read_text(encoding='utf-8'))
+        self.assertIn('v0.9.7', (ROOT / 'docs' / 'README.en.md').read_text(encoding='utf-8'))
         self.assertIn('v0.9.6', (ROOT / 'docs' / 'ROADMAP.md').read_text(encoding='utf-8'))
 
 

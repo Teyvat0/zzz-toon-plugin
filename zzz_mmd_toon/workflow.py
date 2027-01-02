@@ -59,7 +59,7 @@ from .workflow_members import (
     upgrade_character_scene,
 )
 
-VERSION = '0.9.6'
+VERSION = '0.9.7'
 
 
 def scan(context, resource_dir='', *, mode='GAME_JSON', force=False, use_shared_mapping=True):
@@ -115,7 +115,18 @@ def scan(context, resource_dir='', *, mode='GAME_JSON', force=False, use_shared_
         _scan_cache_clear()
     else:
         _scan_cache_put(signature, plan)
+    if mode == 'GAME_JSON' and plan.get('resource_dir') and not fatal_dir_error(plan):
+        try:
+            from .mapping import dir_memory
+            fp = dir_memory.model_fingerprint(meshes, plan.get('material_names') or [])
+            dir_memory.remember(fp, plan['resource_dir'])
+        except Exception:
+            pass
     return plan
+
+
+def fatal_dir_error(plan):
+    return any(e not in set(plan.get('slot_errors', [])) for e in plan.get('errors', []))
 
 
 
@@ -466,6 +477,17 @@ def run(context, resource_dir='', output_dir='', render=True, mapping=None, outl
             new_member = characters.Character(owner, root, owner, 1)
             characters.commit_members(scene, (*members, new_member), active=owner)
             renderer.sync_eye_layer(scene)
+            if getattr(getattr(scene, 'zzz_toon', None), 'carry_slot_tweaks', True):
+                raw_tweaks = root.get('zzz_saved_slot_tweaks')
+                if raw_tweaks:
+                    try:
+                        from .scene import look_profiles
+                        snap = json.loads(raw_tweaks) if isinstance(raw_tweaks, str) else dict(raw_tweaks)
+                        carried = look_profiles.carry_material_tweaks(scene, snap, owner=owner)
+                        if carried:
+                            report['carried_slot_tweaks'] = carried
+                    except (ValueError, TypeError):
+                        pass
             if joining:
                 from .scene import look_profiles
 

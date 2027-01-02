@@ -1,6 +1,6 @@
 # ZZZ-style rendering for MMD
 
-[简体中文](../README.md) · English　|　v0.9.6　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
+[简体中文](../README.md) · English　|　v0.9.7　|　Blender 5.3 · [MMD Tools](https://github.com/MMD-Blender/blender_mmd_tools)
 
 Render PMX models in the style of *Zenless Zone Zero* in official Blender 5.3. The add-on sets up toon materials, outlines, lighting, stages, and post-processing automatically—no manual node wiring or template `.blend` files required.
 
@@ -59,11 +59,12 @@ Each comparison shows PMX only on the left and game assets on the right.
 
 </details>
 
-## What's new in v0.9.6
+## What's new in v0.9.7
 
-- **Sharper looks & instant grading**: Resolution-adaptive screen-space rim with adjustable width (**屏幕边缘光宽度（全场）**), optional lens chromatic dispersion (**镜头色散**, off by default at `0.0`, recommended `0.12–0.20`), and the new **绝区零实机** one-click grading preset.
-- **Faster rendering & smoother viewport playback**: Lightweight non-raytraced defaults, GPU compositing, and the default-on **眼透层自动提速** toggle (auto-excludes external scenes and physics and caps eye-layer sampling for faster renders with unchanged visual quality); setting eye/brow transparency to zero (or clicking **关闭**) automatically puts the eye render layer to sleep; **播放时快速预览** now also skips viewport fringe rasterization and outline welding during playback, paired with a **视口仅快速发影（F12 光栅）** toggle (final `F12` renders stay full quality).
-- **15° scrolling dynamic stage & complete dance workflow**: Added the **绝区零动态斜纹** dynamic scrolling stage (keeps proportions in `9:16` / `1:1` and preserves bloom), one-click **备份并合并 NLA 为标准 Action**, special dance bone warnings, and built-in **清理物理 / 极速构建 / 烘焙缓存 / 清缓存** physics controls.
+- **Cleaner outlines without shadow artifacts**: Outline shells ignore shadow rays, drop inverted inner-lining faces, and gently fade front-hair intersection artifacts while preserving the exact ZZZ outline look.
+- **X-ray material highlight & multi-character shadow isolation**: Highlighting a material slot now draws two-pass X-ray faces with 2D corner brackets and an auto-avoiding floating label; added optional **多人角色不互投阴影** (characters still cast shadows on the stage, but do not cast messy shadows onto each other).
+- **Lightweight eye-through & pure-PMX auto-detection**: Added a three-mode **眼透模式** switcher (`高精度双层` / `轻眼透` / `关闭`), automatic painted-band detection on pure-PMX hair (avoids double specular blowouts), and automatic small-metal-island splitting for buttons/zippers on shared cloth atlases.
+- **Directory memory, tweak carry-over & plain-language tooltips**: Remembers the last resource folder per model fingerprint, keeps manual slot tweaks on reconfigure by default, and adds plain-language bracketed summaries to technical UI tooltips.
 
 ## Animate two or three dancers
 

@@ -72,6 +72,7 @@ class ZZZ_PT_stage(bpy.types.Panel):
             col_sun = box.column(align=True)
             col_sun.prop(settings, 'sun_azimuth', slider=True)
             col_sun.prop(settings, 'sun_elevation', slider=True)
+            box.prop(settings, 'prevent_inter_char_shadow')
             light_info = lighting.inspect_scene_lights(scene)
             box.separator(factor=0.3)
             if light_info['external_total'] > 0 or light_info['eye_external_total'] > 0:

@@ -408,3 +408,75 @@ def read(path):
 def write(path, profile):
     _decode(profile)
     Path(path).write_text(json.dumps(profile, indent=2, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+
+
+def capture_material_tweaks(scene, owner=None):
+    """按槽名与可编辑参数抓取当前角色的单槽手调快照（用于重配时自动继承）。"""
+    owner = characters.active_owner(scene) if owner is None else owner
+    if not owner or scene is None:
+        return {}
+    tweaks = {}
+    for obj, mat, core in material_cores(scene, owner):
+        slot_name = str(obj.get('zzz_source_name') or '')
+        if not slot_name:
+            continue
+        outline = core.id_data.nodes.get('ZZZ_Outline_OutlineShader')
+        bucket = tweaks.setdefault(slot_name, {'core': {}, 'outline': {}})
+        for label, node in (('core', core), ('outline', outline)):
+            if node is None:
+                continue
+            for name, spec in validation.editable_inputs_spec(node.node_tree).items():
+                sock = node.inputs.get(name)
+                if sock is not None and not sock.is_linked:
+                    val = sock.default_value
+                    bucket[label][name] = val if isinstance(val, (int, float, bool)) else [float(x) for x in val]
+    return tweaks
+
+
+def _clamp_tweak_value(val, spec):
+    t = spec.get('type')
+    lo, hi = spec.get('min'), spec.get('max')
+    if t == 'BOOL':
+        return bool(val)
+    if t == 'INT':
+        iv = int(round(float(val)))
+        return max(int(lo), min(int(hi), iv)) if lo is not None and hi is not None else iv
+    if t == 'FLOAT':
+        fv = float(val)
+        return max(float(lo), min(float(hi), fv)) if lo is not None and hi is not None else fv
+    if t in ('RGBA', 'VECTOR'):
+        out = [float(x) for x in val]
+        if lo is not None and hi is not None:
+            out = [max(float(lo), min(float(hi), x)) for x in out]
+        return out
+    return val
+
+
+def carry_material_tweaks(scene, snapshot, owner=None):
+    """将此前保存的单槽手调参数安全回写到新配置好的同槽材质（不替换材质绑定）。"""
+    owner = characters.active_owner(scene) if owner is None else owner
+    if not owner or scene is None or not isinstance(snapshot, dict) or not snapshot:
+        return 0
+    restored = 0
+    for obj, _mat, core in material_cores(scene, owner):
+        slot_name = str(obj.get('zzz_source_name') or '')
+        bucket = snapshot.get(slot_name)
+        if not isinstance(bucket, dict):
+            continue
+        outline = core.id_data.nodes.get('ZZZ_Outline_OutlineShader')
+        for label, node in (('core', core), ('outline', outline)):
+            entries = bucket.get(label)
+            if node is None or not isinstance(entries, dict):
+                continue
+            editable = validation.editable_inputs_spec(node.node_tree)
+            for name, raw_val in entries.items():
+                spec = editable.get(name)
+                sock = node.inputs.get(name)
+                if spec is None or sock is None or sock.is_linked:
+                    continue
+                try:
+                    sock.default_value = _clamp_tweak_value(raw_val, spec)
+                    restored += 1
+                except (TypeError, ValueError):
+                    continue
+    return restored

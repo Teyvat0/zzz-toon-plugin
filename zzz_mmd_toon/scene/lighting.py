@@ -450,3 +450,155 @@ def restore_scene_lights(scene):
     eye_restored = _restore_external_in_eye_layers(scene)
 
     return {'restored': restored, 'eye_restored': eye_restored}
+
+
+_CHAR_SHADOW_ISO_PROP = 'zzz_char_shadow_iso'
+_CHAR_ENV_PROJ_ROLE = 'char_env_projector'
+
+
+def _has_active_stage_shadow_sun(scene):
+    for ob in getattr(scene, 'objects', ()):
+        if getattr(ob, 'type', None) == 'LIGHT' and ob.get('zzz_stage_role') == 'shadow_sun':
+            if not getattr(ob, 'hide_render', False) and float(getattr(getattr(ob, 'data', None), 'energy', 0.0)) > 0.001:
+                return True
+    return False
+
+
+def _remove_env_projector(scene, owner):
+    removed = 0
+    for ob in list(getattr(scene, 'objects', ())):
+        if ob.get('zzz_stage_role') == _CHAR_ENV_PROJ_ROLE and (not owner or ob.get(_CHAR_SHADOW_ISO_PROP) == owner):
+            bpy.data.objects.remove(ob, do_unlink=True)
+            removed += 1
+    return removed
+
+
+def _cleanup_char_shadow_collections(owner):
+    cols = bpy.data.collections
+    for prefix in ('ZZZ_LL_CharExcl_', 'ZZZ_LL_CharRecv_'):
+        for name in [c.name for c in list(cols)
+                     if c.get(_CHAR_SHADOW_ISO_PROP) == owner and getattr(c, 'name', '').startswith(prefix)]:
+            col = cols.get(name)
+            if col is not None and getattr(col, 'users', 0) == 0:
+                cols.remove(col)
+
+
+def character_shadow_isolation_status(scene):
+    """查询当前场景多人角色分离投影状态。"""
+    if scene is None:
+        return {'enabled': False, 'status': 'no_scene', 'has_projector': False, 'custom_ll': False}
+    gn = group_for(scene)
+    key = current(gn, gn.get(DEFAULT_KEY)) if gn is not None else None
+    if key is None:
+        return {'enabled': False, 'status': 'no_main_light', 'has_projector': False, 'custom_ll': False}
+    ll = getattr(key, 'light_linking', None)
+    if ll is None:
+        return {'enabled': False, 'status': 'unsupported', 'has_projector': False, 'custom_ll': False}
+    recv = getattr(ll, 'receiver_collection', None)
+    blk = getattr(ll, 'blocker_collection', None)
+    custom = (
+        (recv is not None and not recv.get(_CHAR_SHADOW_ISO_PROP))
+        or (blk is not None and not blk.get(_CHAR_SHADOW_ISO_PROP))
+    )
+    enabled = bool(
+        (recv is not None and recv.get(_CHAR_SHADOW_ISO_PROP))
+        or (blk is not None and blk.get(_CHAR_SHADOW_ISO_PROP))
+    )
+    has_proj = any(ob.get('zzz_stage_role') == _CHAR_ENV_PROJ_ROLE for ob in getattr(scene, 'objects', ()))
+    return {
+        'enabled': enabled,
+        'status': 'custom_ll' if custom else ('active' if enabled else 'off'),
+        'has_projector': has_proj,
+        'custom_ll': custom,
+    }
+
+
+def sync_character_shadow_isolation(scene, enabled):
+    """利用 Light Linking 实现多人角色间互不投脏影，同时保留角色向舞台/环境的真投影。
+
+    安全守卫：若主光已配置用户自定义 light_linking（无托管标记），立即放弃接管。
+    """
+    if scene is None:
+        return {'status': 'no_scene'}
+    owner = str(scene.get('zzz_owner') or 'scene')
+    tag = owner[:8]
+    gn = group_for(scene)
+    key = current(gn, gn.get(DEFAULT_KEY)) if gn is not None else None
+    if key is None:
+        return {'status': 'no_main_light'}
+    ll = getattr(key, 'light_linking', None)
+    if ll is None:
+        return {'status': 'unsupported'}
+
+    recv = getattr(ll, 'receiver_collection', None)
+    blk = getattr(ll, 'blocker_collection', None)
+    if (recv is not None and not recv.get(_CHAR_SHADOW_ISO_PROP)) or (blk is not None and not blk.get(_CHAR_SHADOW_ISO_PROP)):
+        return {'status': 'skipped_custom_ll'}
+
+    if not enabled:
+        if recv is not None and recv.get(_CHAR_SHADOW_ISO_PROP):
+            ll.receiver_collection = None
+        if blk is not None and blk.get(_CHAR_SHADOW_ISO_PROP):
+            ll.blocker_collection = None
+        removed = _remove_env_projector(scene, owner)
+        _cleanup_char_shadow_collections(owner)
+        if _CHAR_SHADOW_ISO_PROP in scene:
+            del scene[_CHAR_SHADOW_ISO_PROP]
+        return {'status': 'disabled', 'removed_projector': removed}
+
+    chars = _character_meshes(scene)
+    if not chars:
+        return {'status': 'no_characters'}
+
+    recv_col = _ensure_collection(f'ZZZ_LL_CharRecv_{tag}', owner)
+    recv_col[_CHAR_SHADOW_ISO_PROP] = owner
+    char_set = set(chars)
+    for ob in list(recv_col.objects):
+        if ob not in char_set:
+            recv_col.objects.unlink(ob)
+    existing_objs = set(recv_col.objects)
+    for ob in chars:
+        if ob not in existing_objs:
+            recv_col.objects.link(ob)
+
+    excl_col = _ensure_collection(f'ZZZ_LL_CharExcl_{tag}', owner)
+    excl_col[_CHAR_SHADOW_ISO_PROP] = owner
+    _set_child_exclude(excl_col, recv_col)
+
+    ll.receiver_collection = recv_col
+    ll.blocker_collection = excl_col
+
+    projector_name = ''
+    if _has_active_stage_shadow_sun(scene):
+        _remove_env_projector(scene, owner)
+    else:
+        proj_name = f'ZZZ_环境投影太阳_{tag}'
+        proj = bpy.data.objects.get(proj_name)
+        if proj is None or getattr(proj, 'type', None) != 'LIGHT':
+            proj = bpy.data.objects.new(proj_name, key.data)
+            scene.collection.objects.link(proj)
+        elif proj.name not in scene.objects:
+            scene.collection.objects.link(proj)
+        proj.data = key.data
+        proj.parent = key
+        proj.matrix_parent_inverse = key.matrix_world.inverted() if hasattr(key, 'matrix_world') else proj.matrix_parent_inverse
+        proj.location = (0.0, 0.0, 0.0)
+        proj.rotation_euler = (0.0, 0.0, 0.0)
+        proj.hide_select = True
+        proj['zzz_owner'] = owner
+        proj['zzz_stage'] = True
+        proj['zzz_stage_role'] = _CHAR_ENV_PROJ_ROLE
+        proj[_CHAR_SHADOW_ISO_PROP] = owner
+        proj_ll = getattr(proj, 'light_linking', None)
+        if proj_ll is not None:
+            proj_ll.receiver_collection = excl_col
+        projector_name = proj.name
+
+    scene[_CHAR_SHADOW_ISO_PROP] = True
+    return {
+        'status': 'enabled',
+        'character_meshes': len(chars),
+        'recv_collection': recv_col.name,
+        'excl_collection': excl_col.name,
+        'projector': projector_name,
+    }

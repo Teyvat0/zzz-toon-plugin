@@ -60,6 +60,16 @@ class ZZZ_OT_find_resources(bpy.types.Operator):
 
 def _bound_scan(context, settings, mode, *, force=False):
     _, _, root, _, meshes = mmd_adapter.selected(context)
+    if mode == 'GAME_JSON' and not str(settings.resource_dir or '').strip():
+        try:
+            from ..mapping import dir_memory
+            mats = mmd_adapter.original_materials(meshes)
+            names = [mmd_adapter.material_name(m) for m in mats]
+            recalled = dir_memory.recall(dir_memory.model_fingerprint(meshes, names))
+            if recalled:
+                settings.resource_dir = recalled
+        except Exception:
+            pass
     plan = workflow.scan(context, settings.resource_dir, mode=mode, force=force,
                          use_shared_mapping=settings.use_shared_mapping)
     state.populate(settings, dict(plan, scan_root=root, scan_slots=workflow.material_slot_signature(meshes)))
@@ -68,7 +78,7 @@ def _bound_scan(context, settings, mode, *, force=False):
 class ZZZ_OT_join_scene(bpy.types.Operator):
     bl_idname = 'zzz_toon.join_scene'
     bl_label = '加入已有渲染场景'
-    bl_description = '把当前选中的原生 MMD 角色加入到已配置好的渲染场景（最多 3 人同场）；保留原有舞台、相机、主光与后期设置，并在写入前生成完整回退点'
+    bl_description = '把当前选中的原生 MMD 角色加入到已配置好的渲染场景（最多 3 人同场）；保留原有舞台、相机、主光与后期设置，并在写入前生成完整回退点（简单说：往现有场景再加一位舞伴一起跳）'
     scene_name: StringProperty(name='目标渲染场景')
 
     @classmethod
@@ -113,7 +123,7 @@ class ZZZ_OT_join_scene(bpy.types.Operator):
 class ZZZ_OT_select_member(bpy.types.Operator):
     bl_idname = 'zzz_toon.select_member'
     bl_label = '编辑角色'
-    bl_description = '切换为当前编辑的角色：后续材质映射、眼透强度、刘海发影、面部补光与外观快照都将仅作用于此角色'
+    bl_description = '切换为当前编辑的角色：后续材质映射、眼透强度、刘海发影、面部补光与外观快照都将仅作用于此角色（简单说：点谁就单独调谁）'
     char_id: StringProperty(options={'HIDDEN'})
 
     @classmethod
@@ -143,7 +153,7 @@ class ZZZ_OT_select_member(bpy.types.Operator):
 class ZZZ_OT_remove_member(bpy.types.Operator):
     bl_idname = 'zzz_toon.remove_member'
     bl_label = '移出角色并另存工程'
-    bl_description = '将此角色从当前渲染场景安全移出并另存新工程（先生成完整回退点）；原始 MMD 模型与动作会完整保留，其余角色不受影响'
+    bl_description = '将此角色从当前渲染场景安全移出并另存新工程（先生成完整回退点）；原始 MMD 模型与动作会完整保留，其余角色不受影响（简单说：暂时请出舞台，原模型不删还能恢复）'
     char_id: StringProperty(options={'HIDDEN'})
 
     @classmethod
@@ -172,7 +182,7 @@ class ZZZ_OT_remove_member(bpy.types.Operator):
 class ZZZ_OT_rejoin_member(bpy.types.Operator):
     bl_idname = 'zzz_toon.rejoin_member'
     bl_label = '恢复已移出角色'
-    bl_description = '将此前从当前渲染场景移出的角色重新接入，保留其原始材质、眼透设置与动作（先生成完整回退点）'
+    bl_description = '将此前从当前渲染场景移出的角色重新接入，保留其原始材质、眼透设置与动作（先生成完整回退点）（简单说：把之前请出去的舞伴接回舞台）'
     char_id: StringProperty(options={'HIDDEN'})
     root_name: StringProperty(options={'HIDDEN'})
 
@@ -219,7 +229,7 @@ class ZZZ_OT_rejoin_member(bpy.types.Operator):
 class ZZZ_OT_scene_physics(bpy.types.Operator):
     bl_idname = 'zzz_toon.scene_physics'
     bl_label = '构建全场角色物理并另存'
-    bl_description = '为同场所有原生 MMD 角色构建物理，共享 Bullet 时基，先保存完整回退点'
+    bl_description = '为同场所有原生 MMD 角色构建物理，共享 Bullet 时基，先保存完整回退点（简单说：一次算好全场角色的裙摆和头发飘动）'
 
     @classmethod
     def poll(cls, context):
@@ -255,7 +265,7 @@ class ZZZ_OT_scene_physics(bpy.types.Operator):
 class ZZZ_OT_set_ncc_scale(bpy.types.Operator):
     bl_idname = 'zzz_toon.set_ncc_scale'
     bl_label = '切换非碰撞距离倍率'
-    bl_description = '切换 MMD 刚体非碰撞约束检测距离倍率（0.8 流畅 / 1.5 完整）'
+    bl_description = '切换 MMD 刚体非碰撞约束检测距离倍率（0.8 流畅 / 1.5 完整）（简单说：刚体多的复杂模型选 0.8 算得更快）'
 
     scale: FloatProperty(default=1.5, min=0.3, max=2.0)
 
@@ -267,7 +277,7 @@ class ZZZ_OT_set_ncc_scale(bpy.types.Operator):
 class ZZZ_OT_fast_build_physics(bpy.types.Operator):
     bl_idname = 'zzz_toon.fast_build_physics'
     bl_label = '一键极速构建物理'
-    bl_description = '自动隔离无关场景集合并批量生成非碰撞约束，大幅提速 MMD 刚体构建（单人/多人通用）'
+    bl_description = '自动隔离无关场景集合并批量生成非碰撞约束，大幅提速 MMD 刚体构建（单人/多人通用）（简单说：更快更稳地做好裙摆头发物理）'
 
     @classmethod
     def poll(cls, context):
@@ -294,7 +304,7 @@ class ZZZ_OT_fast_build_physics(bpy.types.Operator):
 class ZZZ_OT_scan(bpy.types.Operator):
     bl_idname = 'zzz_toon.scan'
     bl_label = '扫描材质 / 自动映射'
-    bl_description = '只读扫描所选 MMD 与资源，保留所有 JSON 状态，不按主贴图合并'
+    bl_description = '只读扫描所选 MMD 与资源，保留所有 JSON 状态，不按主贴图合并（简单说：先检查模型各部位该用哪个材质，不改原模型）'
 
     def execute(self, context):
         settings = context.scene.zzz_toon
@@ -312,7 +322,7 @@ class ZZZ_OT_scan(bpy.types.Operator):
 class ZZZ_OT_run(bpy.types.Operator):
     bl_idname = 'zzz_toon.run'
     bl_label = '一键配置并渲染'
-    bl_description = '自动扫描、文件备份、准备材质、灯光、描边、双层合成并渲染；不导入PMX、不重建物理'
+    bl_description = '自动扫描、文件备份、准备材质、灯光、描边、双层合成并渲染；不导入PMX、不重建物理（简单说：一键配好全部卡通效果并出图）'
     render: BoolProperty(default=True)
 
     def execute(self, context):
@@ -405,7 +415,7 @@ class ZZZ_OT_run(bpy.types.Operator):
 class ZZZ_OT_choice(bpy.types.Operator):
     bl_idname = 'zzz_toon.apply_choice'
     bl_label = '使用所选JSON'
-    bl_description = '仅限该槽自己提供的候选JSON；选择是用户决定，会如实标记'
+    bl_description = '仅限该槽自己提供的候选JSON；选择是用户决定，会如实标记（简单说：手动指定这一块用的游戏材质文件）'
     keep: BoolProperty(default=False)
 
     def execute(self, context):
@@ -447,7 +457,7 @@ class ZZZ_OT_choice(bpy.types.Operator):
 class ZZZ_OT_restore(bpy.types.Operator):
     bl_idname = 'zzz_toon.restore'
     bl_label = '打开完整文件回退点'
-    bl_description = '重新打开备份 .blend，会放弃当前未保存改动；不是对象级假回滚'
+    bl_description = '重新打开备份 .blend，会放弃当前未保存改动；不是对象级假回滚（简单说：直接回到配置之前的备份工程）'
 
     @classmethod
     def poll(cls, context):
@@ -471,7 +481,7 @@ class ZZZ_OT_restore(bpy.types.Operator):
 class ZZZ_OT_load_lut(bpy.types.Operator):
     bl_idname = 'zzz_toon.load_lut'
     bl_label = '加载外部 3D LUT'
-    bl_description = '安全加载并打包 1024×32 (.dds / .exr / .png) 外部 3D LUT 到合成器白名单槽位'
+    bl_description = '安全加载并打包 1024×32 (.dds / .exr / .png) 外部 3D LUT 到合成器白名单槽位（简单说：导入你自己的电影调色滤镜表）'
 
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(default='*.dds;*.exr;*.png;*.tga;*.hdr', options={'HIDDEN'})
@@ -514,7 +524,7 @@ class ZZZ_OT_load_lut(bpy.types.Operator):
 class ZZZ_OT_toggle_viewport_compositor(bpy.types.Operator):
     bl_idname = 'zzz_toon.toggle_viewport_compositor'
     bl_label = '切换视口实时合成预览'
-    bl_description = '开启或关闭 3D 视口的实时合成器预览（用于实时查看 3D LUT / Bloom / 屏幕边缘光）'
+    bl_description = '开启或关闭 3D 视口的实时合成器预览（用于实时查看 3D LUT / Bloom / 屏幕边缘光）（简单说：在画面里直接看调色、发光和轮廓亮边）'
 
     def execute(self, context):
         space = getattr(context, 'space_data', None)
@@ -537,7 +547,7 @@ class ZZZ_OT_toggle_viewport_compositor(bpy.types.Operator):
 class ZZZ_OT_transfer_ref_fbx(bpy.types.Operator):
     bl_idname = 'zzz_toon.transfer_ref_fbx'
     bl_label = '投射参考 FBX 描边法线与顶点色'
-    bl_description = '配置前可选预处理：从同角色参考 FBX 投射平滑描边法线、逐顶点描边粗细/深度偏移及 UV2/UV3 到当前 PMX（不改变原渲染法线）'
+    bl_description = '配置前可选预处理：从同角色参考 FBX 投射平滑描边法线、逐顶点描边粗细/深度偏移及 UV2/UV3 到当前 PMX（不改变原渲染法线）（简单说：借原版模型让描边更顺滑整齐）'
 
     def execute(self, context):
         settings = context.scene.zzz_toon

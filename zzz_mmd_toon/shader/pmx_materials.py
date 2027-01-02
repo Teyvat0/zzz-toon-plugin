@@ -917,12 +917,38 @@ def build_material(
                 core.inputs['Receive Shadow'].default_value = 0.35
 
         elif domain == 3:
+            hair_spec_mode = str(row.get('pmx_hair_spec_mode') or 'AUTO').upper()
+            hair_has_painted = bool(row.get('hair_painted_band', False))
+            suppress_hair_spec = False
             if role == 'hair':
-                core.inputs['Hair Spec'].default_value = preset.get('HairSpec', 0.24)
+                if hair_spec_mode == 'TEXTURE':
+                    suppress_hair_spec = True
+                elif hair_spec_mode == 'AUTO' and hair_has_painted:
+                    suppress_hair_spec = True
+                core.inputs['Hair Spec'].default_value = 0.0 if suppress_hair_spec else preset.get('HairSpec', 0.24)
                 core.inputs['Hair Soft'].default_value = preset.get('HairSoft', 0.45)
                 core.inputs['Head Sphere'].default_value = preset.get('HeadSphere', 0.30)
-                _wire_procedural_hair_spec(tree, core, uv.outputs['UV'])
+                if not suppress_hair_spec:
+                    _wire_procedural_hair_spec(tree, core, uv.outputs['UV'])
                 _aov(tree, 'Hair', source=core.outputs['Hair Front'], location=(500, 620))
+
+            # 纯 PMX 共享图集五金小配件自动拆分（仅无自带金属贴图的布料/皮革/丝袜槽尝试）
+            metal_mask_img = None
+            metal_mask_stats = None
+            if (preset_name in {'cloth', 'leather', 'stocking'}
+                    and bool(row.get('pmx_auto_metal_parts', True))
+                    and role not in {'hair', 'face'}
+                    and face_mesh_parts is not None):
+                try:
+                    from ..mapping import pmx_surface_detect
+                    metal_mask_img, metal_mask_stats = pmx_surface_detect.build_pmx_metal_mask_image(
+                        face_mesh_parts, source, owner,
+                        relaxed=bool(row.get('pmx_metal_relaxed', False)),
+                    )
+                    if metal_mask_img is not None:
+                        created_images.append(metal_mask_img)
+                except Exception:
+                    metal_mask_img = None
 
             # 优先复用 PMX 原生 mmd_sphere_tex（仅读其图像指针，绝不改原图像属性），
             # 无自带 sphere 时，metal / leather 自动使用程序化工作室 MatCap。
@@ -941,7 +967,7 @@ def build_material(
                 else:
                     core.inputs['MatCap Mode'].default_value = 2.0
                     core.inputs['MatCap Alpha'].default_value = 0.65 if preset_name == 'metal' else 0.42
-            elif preset_name in {'metal', 'leather', 'weapon', 'stocking'}:
+            elif preset_name in {'metal', 'leather', 'weapon', 'stocking'} or metal_mask_img is not None:
                 mc_img = studio_matcap_image(owner)
                 mc_node = tree.nodes.new('ShaderNodeTexImage')
                 mc_node.name = 'PMX_StudioMatCap'
@@ -952,6 +978,33 @@ def build_material(
                 tree.links.new(mc_node.outputs['Color'], core.inputs['MatCap'])
                 core.inputs['MatCap Mode'].default_value = 2.0
                 core.inputs['MatCap Alpha'].default_value = preset['MatCapAlpha']
+
+            if metal_mask_img is not None:
+                mk = tree.nodes.new('ShaderNodeTexImage')
+                mk.name = 'PMX_AutoMetalMask'
+                mk.image = metal_mask_img
+                mk.extension = 'EXTEND'
+                mk.location = (-880, -680)
+                tree.links.new(uv.outputs['UV'], mk.inputs['Vector'])
+
+                def _blend_socket(sock_name, base_val, target_val):
+                    sock = core.inputs.get(sock_name)
+                    if sock is None:
+                        return
+                    mix_v = tree.nodes.new('ShaderNodeMapRange')
+                    mix_v.name = f'PMX_MetalMix_{sock_name.replace(" ", "")}'
+                    mix_v.clamp = True
+                    mix_v.inputs['From Min'].default_value = 0.0
+                    mix_v.inputs['From Max'].default_value = 1.0
+                    mix_v.inputs['To Min'].default_value = float(base_val)
+                    mix_v.inputs['To Max'].default_value = float(target_val)
+                    tree.links.new(mk.outputs['Color'], mix_v.inputs['Value'])
+                    tree.links.new(mix_v.outputs['Result'], sock)
+
+                _blend_socket('Metal', preset['Metal'], 0.88)
+                _blend_socket('Chrome', preset['Chrome'], 1.0)
+                _blend_socket('Spec Mask', preset['SpecMask'], 0.90)
+                _blend_socket('MatCap Alpha', preset['MatCapAlpha'], 0.75)
 
             if float(preset.get('EmissionStrength', 0.0)) > 0.0:
                 core.inputs['Emission Strength'].default_value = float(preset['EmissionStrength'])
@@ -999,6 +1052,8 @@ def build_material(
         o_grp.location = (0, 0)
         o_grp.width = 250
         o_grp.inputs['Domain'].default_value = domain
+        if role == 'hair' and 'Is Hair' in o_grp.inputs:
+            o_grp.inputs['Is Hair'].default_value = 1.0
         o_grp.inputs['OtherDataTex'].default_value = (1.0, 0.0, 0.0, 1.0)
         pal_lin = (*_srgb_to_linear(preset['OutlinePalette']), 1.0)
         for i in range(1, 6):
